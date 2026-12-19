@@ -2647,12 +2647,12 @@ paste -d, "$WORK/zin_sp_tl.csv" "$csv" | awk -F, 'NR > 1 {
 	printf "%-24s max rel diff=%.3e -> %s (<= 1e-12)\n", "sparam compress = dense", mx, ok ? "OK" : "NG";
 	exit ok ? 0 : 1
 }' || status=1
-# (5) 拒否 : 範囲外の周波数 / Y パラメータ / 拡張子とポート数の不一致 /
+# (5) 拒否 : 範囲外の周波数 / H パラメータ / 拡張子とポート数の不一致 /
 #     2.0 の 2 ポートで並びの指定なし / 周波数が増えない / ファイルが無い /
-#     [Matrix Format] Lower / spice = 1 との併用
+#     不正な [Matrix Format] / spice = 1 との併用
 nbad=0
 sed 's/^frequency = .*/frequency = 1e8 1.1e9 10/' "$SRC/sparam_line.peec" > "$WORK/sp_bad1.peec"
-sed 's/^# MHz S MA/# MHz Y MA/' "$SRC/sparam_line.s2p" > "$WORK/sp_y.s2p"
+sed 's/^# MHz S MA/# MHz H MA/' "$SRC/sparam_line.s2p" > "$WORK/sp_y.s2p"
 sed 's/^sparam = sparam_line.s2p/sparam = sp_y.s2p/' "$SRC/sparam_line.peec" > "$WORK/sp_bad2.peec"
 cp "$SRC/sparam_line.s2p" "$WORK/sp_ext.s3p"
 sed 's/^sparam = sparam_line.s2p/sparam = sp_ext.s3p/' "$SRC/sparam_line.peec" > "$WORK/sp_bad3.peec"
@@ -2661,7 +2661,7 @@ printf 'OpenPEEC 1 0\ntitle = bad\nsparam = sp_noord.ts 1 0 2 0\nport = 1 0 50\n
 printf '# Hz S RI R 50\n1e8 0.2 0\n1e8 0.6 0\n' > "$WORK/sp_dup.s1p"
 sed 's/^sparam = sp_int.s1p/sparam = sp_dup.s1p/' "$WORK/sp_int.peec" > "$WORK/sp_bad5.peec"
 sed 's/^sparam = sp_int.s1p/sparam = sp_missing.s1p/' "$WORK/sp_int.peec" > "$WORK/sp_bad6.peec"
-sed 's/^\[Network Data\]$/[Matrix Format] Lower\n[Network Data]/' "$WORK/sp_rt_c.ts" > "$WORK/sp_lower.ts"
+sed 's/^\[Network Data\]$/[Matrix Format] Diagonal\n[Network Data]/' "$WORK/sp_rt_c.ts" > "$WORK/sp_lower.ts"
 printf 'OpenPEEC 1 0\ntitle = bad\nsparam = sp_lower.ts 1 0 2 0 3 0\nport = 1 0 50\nfrequency = 1e8 3e8 2\nend\n' > "$WORK/sp_bad7.peec"
 awk '{print} /^title = /{print "spice = 1"}' "$SRC/sparam_line.peec" > "$WORK/sp_bad8.peec"
 for k in 1 2 3 4 5 6 7 8; do
@@ -2672,6 +2672,78 @@ if [ "$nbad" -eq 8 ]; then
 else
 	printf "%-24s -> NG (%d/8 invalid inputs rejected)\n" "sparam parser guard" "$nbad" >&2
 	status=1
+fi
+
+# (6) Y / Z パラメータ : ts2_star.peec の星形回路 (端子 - 中心 10 / 20 / 30 ohm、
+#     中心 - 基準 40 ohm || 10 pF) の閉形式
+#       Z_ij = R_i δ_ij + Z0 (Z0 = 1/(1/40 + j w 10 pF))
+#       Y_ij = G_i δ_ij - G_i G_j/(G_1 + G_2 + G_3 + Y0) (G_i = 1/R_i、中心節点の消去)
+#     を書式・版・行列形式を変えて書き、sparam で読んだ素子を基準抵抗 50 / 75 / 100 の
+#     ポートで解いた S (peec.ts) から ts2z で Z を組み直して閉形式と比べる。
+#     1.1 は R で規格化 (Z/R、Y R)、2.0 は規格化しない。Lower / Upper は三角だけ書く
+# zygen <Y|Z> <RI|MA|DB> <単位> <1|2> <Full|Lower|Upper> <R> : 標準出力へ
+zygen() {
+	awk -v ty="$1" -v fmt="$2" -v un="$3" -v ver="$4" -v mf="$5" -v rn="$6" 'BEGIN {
+		PI = atan2(0, -1); R[1] = 10; R[2] = 20; R[3] = 30;
+		sc = (un == "Hz") ? 1 : ((un == "kHz") ? 1e3 : ((un == "MHz") ? 1e6 : 1e9));
+		print "! star network (10/20/30 ohm to a centre node, 40 ohm || 10 pF to ground)";
+		if (ver == 2) print "[Version] 2.0";
+		printf "# %s %s %s R %s\n", un, ty, fmt, rn;
+		if (ver == 2) {
+			print "[Number of Ports] 3"; print "[Number of Frequencies] 3";
+			printf "[Matrix Format] %s\n", mf; print "[Reference] 50 75 100"; print "[Network Data]"
+		}
+		for (k = 0; k < 3; k++) {
+			f = 1e8 + (k * 4.5e8); w = 2 * PI * f;
+			# Y0 = 1/40 + j w C0、Z0 = 1/Y0
+			y0r = 1 / 40; y0i = w * 10e-12; yy = (y0r * y0r) + (y0i * y0i); z0r = y0r / yy; z0i = -y0i / yy;
+			# D = ΣG + Y0、1/D
+			dr = (1 / 10) + (1 / 20) + (1 / 30) + y0r; di = y0i; dd = (dr * dr) + (di * di); ir = dr / dd; ii = -di / dd;
+			out = sprintf("%.15g", f / sc);
+			for (i = 1; i <= 3; i++) for (j = 1; j <= 3; j++) {
+				if ((mf == "Lower") && (j > i)) continue;
+				if ((mf == "Upper") && (j < i)) continue;
+				if (ty == "Z") { pr = z0r + ((i == j) ? R[i] : 0); pi = z0i; nm = (ver == 1) ? (1 / rn) : 1 }
+				else { g = 1 / (R[i] * R[j]); pr = ((i == j) ? (1 / R[i]) : 0) - (g * ir); pi = -g * ii; nm = (ver == 1) ? rn : 1 }
+				pr *= nm; pi *= nm; mg = sqrt((pr * pr) + (pi * pi)); ph = atan2(pi, pr) * 180 / PI;
+				if (fmt == "RI") out = out sprintf(" %.15e %.15e", pr, pi);
+				else if (fmt == "MA") out = out sprintf(" %.15e %.12f", mg, ph);
+				else out = out sprintf(" %.15f %.12f", 20 * log(mg) / log(10), ph)
+			}
+			print out
+		}
+		if (ver == 2) print "[End]"
+	}'
+}
+# zyrun <label> <file> : 3 ポート (50 / 75 / 100 ohm) で解いて ts2z
+zyrun() {
+	printf 'OpenPEEC 1 0\ntitle = sparam Y/Z\ntouchstone = 2\nsparam = %s 1 0 2 0 3 0\nport = 1 0 50\nport = 2 0 75\nport = 3 0 100\nfrequency = 1e8 1e9 2\nend\n' "$2" > "$WORK/sp_zy.peec"
+	rm -f "$WORK/peec.ts"
+	if run sp_zy.peec; then
+		ts2z "$1" "$WORK/peec.ts" || status=1
+	else
+		printf "%-24s -> NG (run failed)\n" "$1" >&2
+		status=1
+	fi
+}
+zygen Z RI MHz 1 Full 50 > "$WORK/sp_z11.z3p"
+zyrun "sparam Z 1.1 (R 50)" sp_z11.z3p
+zygen Z MA kHz 2 Lower 50 > "$WORK/sp_z20.ts"
+zyrun "sparam Z 2.0 Lower" sp_z20.ts
+zygen Y DB GHz 2 Upper 50 > "$WORK/sp_y20.ts"
+zyrun "sparam Y 2.0 Upper" sp_y20.ts
+zygen Y RI Hz 1 Full 25 > "$WORK/sp_y11.y3p"
+zyrun "sparam Y 1.1 (R 25)" sp_y11.y3p
+# 規格化の感度 : 1.1 の Z を 2.0 と同じ (規格化なし) に読むと一致しない
+zygen Z RI MHz 2 Full 50 | sed 's/^\[Version\] 2.0$//; /^\[/d' > "$WORK/sp_znorm.z3p"
+st_save=$status
+zyrun "sparam Z (unnormalized)" sp_znorm.z3p > "$WORK/sp_znorm.out" 2>&1
+status=$st_save
+if grep -q -- '-> OK' "$WORK/sp_znorm.out"; then
+	printf "%-24s -> NG (unnormalized Z read as 1.1 still matched)\n" "sparam Z normalization" >&2
+	status=1
+else
+	printf "%-24s -> OK (1.1 Z without normalization rejected by the check)\n" "sparam Z normalization"
 fi
 
 echo "--- HDF5 converter (tools/peec2h5.py)"

@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、274 判定)
+# 検証 (解析解・文献値との比較、279 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 274 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 279 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -64,7 +64,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) の結合 K / X、平面波の右辺と遠方界の傾斜関数の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
-| `src/sparam.c` | Touchstone (1.1 / 2.0) の S パラメータ素子 (sparam) の読み込みと周波数補間 |
+| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (sparam) の読み込みと周波数補間 |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
 | `src/lu.c` | 複素 LU 分解 (部分ピボット) |
@@ -328,10 +328,14 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     √(Zr_i/Zr_j) は実の基準抵抗が異なるポート間の電力波の換算で、落とすと
     基準抵抗が混在するファイルが静かにずれる。1.1 の 2 ポートだけ列順が
     11 21 12 22 (2.0 は `[Two-Port Data Order]` に従う)。掃引周波数の S は隣接
-    2 点の線形補間で、範囲外は入力検査で拒否 (外挿しない)。
+    2 点の線形補間で、範囲外は入力検査で拒否 (外挿しない)。Y / Z のファイルは
+    `V_i − Σ Z_ij I_j = 0` / `Σ Y_ij V_j − I_i = 0` をそのまま組み、1.1 は R で
+    規格化された値 (Z = zR、Y = y/R)、2.0 は規格化しない値。`[Matrix Format]`
+    Lower / Upper は三角を対称に埋める。
     (`sparam line Zin` / `sparam 1.1 2-port RI` / `sparam 2.0 3-port DB` /
     `sparam interpolation` / `sparam = tline (dipole)` / `sparam compress = dense` /
-    `sparam parser guard`)
+    `sparam parser guard` / `sparam Z 1.1 (R 50)` / `sparam Y 2.0 Upper` /
+    `sparam Z normalization`)
 
 ## メモリ
 
