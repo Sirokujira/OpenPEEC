@@ -60,6 +60,18 @@ typedef struct {int n1, n2; double z0;} port_t;
 // (ポート j に 1 A、他は開放) を重み w_j = 振幅 e^{j 位相} で重ね合わせた電流・電荷で
 // 評価する。port は 0 始まり。行が無ければ従来どおり port #1 に 1 A
 typedef struct {int port; double amp, phase;} exc_t;
+// sparam : Touchstone ファイル (1.1 の .sNp / 2.0) の S パラメータを N ポートの素子にする
+#define SP_FNLEN 256
+typedef struct {
+	char   fn[SP_FNLEN];          // ファイル名 (カレントディレクトリからの相対 / 絶対)
+	int    np;                    // ポート数
+	int    *node;                 // [2*np] ポート i の端子 (node[2i] = +、node[2i+1] = -)
+	int    nf;                    // ファイルの周波数点数
+	double *freq;                 // [nf] 周波数 [Hz] (狭義単調増加)
+	d_complex_t *s;               // [nf*np*np] S_ij = s[(k*np + i)*np + j] (行 = 応答、列 = 励振)
+	double *zr;                   // [np] 基準抵抗 [ohm]
+	int    off;                   // ポート電流の未知数の先頭 index (offB + 累積ポート数)
+} sblock_t;
 // 伝送線路 : 端子対 1 = (n1, n2)、端子対 2 = (n3, n4)。
 //   tline = n1 n2 n3 n4 Z0 遅延 [損失dB]
 //     無損失または無ひずみ線路 (Heaviside、R/L = G/C) : Z0 は実数、att = 10^(-dB/20) は
@@ -234,6 +246,8 @@ typedef struct {
 	exc_t  *exc;                  // [nexc] 励振の重み
 	int    ntl;                   // tline の本数
 	tline_t *tl;                  // [ntl] 伝送線路
+	int    nsb;                   // sparam の個数
+	sblock_t *sb;                 // [nsb] Touchstone の S パラメータ素子 (sparam.c)
 	port_t *port;
 	wire_t *wire;
 	int    *ncid;                 // node = : ノード id
@@ -278,6 +292,7 @@ typedef struct {
 	int    *nodemap;              // [maxid+1] : id -> 行列 index / -1 = 基準 / -2 = 未使用
 	int    offL, offV, offS;      // 枝電流の先頭 index (L 素子 / 電圧源 / ワイヤ区間)
 	int    offT;                  // 伝送線路の端子電流の先頭 index (線路 i は offT+2i, offT+2i+1)
+	int    offB;                  // sparam のポート電流の先頭 index (素子 b は sb[b].off から np 個)
 	int    offQ;                  // セル電荷の先頭 index (compression = 1 の容量性
 	                              // PEEC のみ。それ以外は nunknown と同値 = 未使用)
 	int    nunknown;
@@ -360,6 +375,12 @@ static inline double freq_at(const peec_t *p, int ifreq)
 	}
 	return p->f0 + (p->f1 - p->f0) * ifreq / (p->nfreq - 1);
 }
+
+// sparam.c
+int  sp_read(sblock_t *b, char *msg, size_t nmsg);
+void sp_interp(const sblock_t *b, double f, d_complex_t *s);
+int  sp_covers(const sblock_t *b, double f);
+void sp_free(sblock_t *b);
 
 // utils.c
 int  tokenize(char *str, const char *tokensep, char *token[], int maxtoken);

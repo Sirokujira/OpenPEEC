@@ -130,7 +130,7 @@ int input_data(FILE *fp, peec_t *p)
 	const char sep[] = " \t";
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
-	int    ctl = 0, cexcit = 0;
+	int    ctl = 0, cexcit = 0, csb = 0;
 	int    cplate = 0, cpanel = 0, cdiel = 0, cnf = 0, chelix = 0;
 
 	// initialize (既定値 : キー省略時は従来動作)
@@ -257,6 +257,37 @@ int input_data(FILE *fp, peec_t *p)
 			}
 			if (err) {
 				printf(errfmt2, "excitation");
+				return 1;
+			}
+		}
+		else if (!strcmp(strkey, "sparam")) {
+			// sparam = Touchstone ファイル n1+ n1- [n2+ n2- ...] (端子対の数 = ポート数)
+			if ((ntoken < 5) || (((ntoken - 3) % 2) != 0) || (strlen(token[2]) >= SP_FNLEN)) err = 1;
+			else {
+				APPEND(p->sb, p->nsb, csb, sblock_t);
+				sblock_t *e = &p->sb[p->nsb];
+				memset(e, 0, sizeof(sblock_t));
+				strcpy(e->fn, token[2]);
+				e->np = (ntoken - 3) / 2;
+				e->node = (int *)malloc((size_t)(2 * e->np) * sizeof(int));
+				for (int i = 0; i < 2 * e->np; i++) {
+					e->node[i] = nodeid(token[3 + i], &err);
+					updatemax(p, e->node[i]);
+				}
+				for (int i = 0; !err && (i < e->np); i++) {
+					if (e->node[2 * i] == e->node[(2 * i) + 1]) err = 1;
+				}
+				p->nsb++;     // 失敗しても peec_free() が node を解放できるように数える
+				if (!err) {
+					char msg[512];
+					if (sp_read(e, msg, sizeof(msg))) {
+						printf("*** sparam : %s\n", msg);
+						return 1;
+					}
+				}
+			}
+			if (err) {
+				printf(errfmt2, "sparam");
 				return 1;
 			}
 		}
@@ -992,9 +1023,20 @@ int input_data(FILE *fp, peec_t *p)
 			return 1;
 		}
 	}
-	if ((p->nres + p->ncap + p->nind + p->ntl + p->nwire + p->nplate + p->npanel) <= 0) {
-		printf("%s\n", "*** no element data (resistor/capacitor/inductor/tline/wire/bar/plate/polygon/disk)");
+	if ((p->nres + p->ncap + p->nind + p->ntl + p->nsb + p->nwire + p->nplate + p->npanel) <= 0) {
+		printf("%s\n", "*** no element data (resistor/capacitor/inductor/tline/sparam/wire/bar/plate/polygon/disk)");
 		return 1;
+	}
+	// sparam : 掃引の全周波数がファイルの範囲内であること (外挿しない)
+	for (int b = 0; b < p->nsb; b++) {
+		for (int k = 0; k < p->nfreq; k++) {
+			const double f = freq_at(p, k);
+			if (!sp_covers(&p->sb[b], f)) {
+				printf("*** sparam : %g Hz is outside the frequency range of %s (%g - %g Hz)\n",
+					f, p->sb[b].fn, p->sb[b].freq[0], p->sb[b].freq[p->sb[b].nf - 1]);
+				return 1;
+			}
+		}
 	}
 	// 誘電体は電位係数 (束縛電荷) が無いと意味を持たない
 	if ((p->ndiel > 0) && !p->capacitance) {
@@ -1022,6 +1064,7 @@ int input_data(FILE *fp, peec_t *p)
 		for (int i = 0; (why == NULL) && (i < p->ntl); i++) {
 			if (p->tl[i].rlgc || (p->tl[i].att != 1)) why = "lossless tline (Z0 / delay)";
 		}
+		if ((why == NULL) && (p->nsb > 0)) why = "no sparam (S-parameter blocks have no SPICE equivalent here)";
 		if (why != NULL) {
 			printf("*** spice = 1 requires %s\n", why);
 			return 1;
@@ -1073,6 +1116,10 @@ void peec_free(peec_t *p)
 	free(p->mut);
 	free(p->src);
 	free(p->tl);
+	for (int b = 0; b < p->nsb; b++) {
+		sp_free(&p->sb[b]);
+	}
+	free(p->sb);
 	free(p->exc);
 	free(p->port);
 	free(p->wire);

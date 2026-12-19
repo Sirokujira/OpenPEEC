@@ -1,0 +1,37 @@
+# 検証 (bp) : Touchstone の S パラメータ素子 (sparam) — 線路の S を 50 ohm 基準で読む
+#   sparam_line.s2p は無損失線路 (Z0 = 75 ohm、片道遅延 td = 1 ns) を基準抵抗 50 ohm の
+#   S パラメータで書いたもの (1.1 形式、MHz、MA)。ABCD 行列 [cos t, j Z0 sin t;
+#   j sin t/Z0, cos t] (t = 2 pi f td) から教科書の変換 (Pozar 表 4.2)
+#     D = 2 cos t + j sin t (Z0/Zr + Zr/Z0)、S11 = S22 = j sin t (Z0/Zr - Zr/Z0)/D、
+#     S21 = S12 = 2/D
+#   で作った (ソルバーとは独立)。100 - 1000 MHz の 10 点で、500 / 1000 MHz は
+#   半波長・全波長 (S21 = -1 / +1、I - S が特異で Z 行列が存在しない点)。
+#   ポート 2 を ZL = 30 ohm || 5 pF で終端し、ポート 1 から見た Zin を
+#     Zin = Z0 (ZL cos t + j Z0 sin t)/(Z0 cos t + j ZL sin t)
+#   (電信方程式の解、tan の発散を避ける形) と比べる。ファイルの S が 12 桁なので
+#   許容 1e-8。
+#
+#   peec_check.sh の判定 :
+#   (1) 上の閉形式との一致 (10 周波数、半波長・全波長を含む)
+#   (2) 往復 : 非相反 (S12 != S21) で要素がすべて異なる S を 1.1 (2 ポート 21_12 の
+#       列順、RI、Hz) / 2.0 (12_21、MA、kHz) / 3 ポートの 2.0 (基準抵抗 50 / 75 / 100、
+#       [Reference] を 2 行に分ける、DB、GHz) / 3 ポートの 1.1 (.s3p、RI) で書き、
+#       ポートの z0 を基準抵抗に合わせて解いた S (peec.ts) がファイルの値に戻る
+#       (1e-9)。列順・書式・単位・基準抵抗の換算 sqrt(Zr_i/Zr_j) を取り違えると
+#       ここで桁違いにずれる
+#   (3) 補間 : 2 点 (S11 = 0.2 / 0.6、Zr = 50) の 1 ポートを 3 点で解き、端点と中点
+#       (S11 = 0.4) の Zin = 50 (1 + S)/(1 - S) = 75 / 116.67 / 200 ohm
+#   (4) tline との一致 : tline-fed dipole の線路 (Z0 = 50、1 ns) を S = [[0, T], [T, 0]]
+#       (T = e^{-j 2 pi f td}) のファイルに置き換えて同じ Zin (1e-9)。
+#       compression = 1 の経路 (ポート電流は前処理の回路側) とも一致 (1e-12)
+#   (5) 範囲外の周波数・Y パラメータ・ポート数の不一致・2.0 の 2 ポートで
+#       [Two-Port Data Order] なし・周波数が増えない・ファイルが無い・spice = 1 との
+#       併用は拒否
+OpenPEEC 1 0
+title = 75 ohm line given as 50 ohm S parameters, terminated by 30 ohm || 5 pF
+sparam = sparam_line.s2p 1 0 2 0
+resistor = 2 0 30
+capacitor = 2 0 5e-12
+port = 1 0 50
+frequency = 1e8 1e9 9
+end

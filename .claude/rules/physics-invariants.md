@@ -691,6 +691,41 @@ basis = 1、圧縮とは併用不可 (パーサが拒否)。
 `spice netlist integrity` / `spice dielectric C_e` / `spice kmin threshold` /
 `spice parser guard`
 
+## (25) S パラメータ素子は電力波の b = S a を 1 ポート 1 行で組む (sparam)
+
+`sparam` (sparam.c が読み、mna.c がスタンプ) は Touchstone ファイルの S を
+N ポートの素子にする。ポート電流 I_i (n_i+ から素子へ流れ込み n_i- から戻る、
+tline の端子電流と同じ向き) を未知数 (offB、offT の後 offS の前 = 回路側) に足し、
+実の基準抵抗 Zr_i の電力波 a = (V + Zr I)/(2√Zr)、b = (V − Zr I)/(2√Zr) で
+
+  V_i − Zr_i I_i − Σ_j S_ij √(Zr_i/Zr_j) (V_j + Zr_j I_j) = 0
+
+を組む。守るべき約束は 4 つ。
+
+- **Z / Y 行列を経由しない**。Z = √Zr (I − S)⁻¹ (I + S) √Zr は I − S が特異な
+  点 (半波長・全波長の線路、開放) で存在しない。この形は tline (不変条件 21) の
+  一般化で、S = [[0, T], [T, 0]]、Zr = Z0 のとき tline の 2 行と同じ係数になる。
+- **√(Zr_i/Zr_j) を落とさない**。基準抵抗がポートで違う (2.0 の `[Reference]`)
+  ときの電力波の換算で、落としても実行は通って値だけずれる。全ポート同じなら 1。
+- **2 ポートの並び** : 1.1 は 11 21 12 22 (列優先)、2.0 は `[Two-Port Data Order]`
+  (必須、推測しない)、3 ポート以上は行優先。相反な素子 (S12 = S21) では取り違えが
+  見えないので、判定は非相反な S の往復で行う。
+- **補間は隣接 2 点の実部・虚部の線形補間、範囲外は拒否**。外挿は受動性を簡単に
+  壊すので、掃引の全周波数がファイルの範囲内であることを入力検査で要求する
+  (端点は相対 1e-9 まで許す)。
+
+ファイルは解析の前に `input_data()` が全部読み (行長の上限なし)、オプション行は
+最初の 1 行だけ有効 (仕様)。1.1 の 2 ポートで周波数が戻ったらそこから先は雑音
+パラメータとして読み飛ばす。Y / Z / H / G、`[Matrix Format]` Full 以外、
+混合モードのファイル、`spice = 1` との併用は拒否する。
+
+**番人**: `sparam line Zin` (75 Ω 線路を 50 Ω 基準の S で読んだ終端線路の
+電信方程式、半波長・全波長を含む : 実測 3.6e-10) / `sparam 1.1 2-port RI` /
+`sparam 2.0 2-port MA` / `sparam 2.0 3-port DB` (基準抵抗 50 / 75 / 100) /
+`sparam 1.1 3-port RI` (非相反な S の往復 : 実測 4e-11) / `sparam interpolation` /
+`sparam = tline (dipole)` (ビット一致) / `sparam compress = dense` /
+`sparam parser guard`
+
 ## 並列化
 
 `lp_fill` / `pot_fill` / 近傍界の観測点ループは OpenMP 並列。並列ループ内で

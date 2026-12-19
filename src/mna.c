@@ -3,7 +3,7 @@ mna.c
 
 修正節点解析 (MNA)
 未知数の並び : [節点電位 (基準除く) | i_L (L 素子) | i_V (電圧源) | i_T (伝送線路の
-端子電流、1 本 2 個) | i_S (ワイヤ区間)]
+端子電流、1 本 2 個) | i_B (sparam のポート電流) | i_S (ワイヤ区間)]
 ワイヤ区間の枝方程式 : v_a - v_b - R_k i_k - jw Σ_m Lp[k][m] i_m = 0
 */
 
@@ -41,6 +41,11 @@ int mna_numbering(peec_t *p, FILE *fp_log)
 		markused(used, p->tl[i].n2);
 		markused(used, p->tl[i].n3);
 		markused(used, p->tl[i].n4);
+	}
+	for (int b = 0; b < p->nsb; b++) {
+		for (int i = 0; i < 2 * p->sb[b].np; i++) {
+			markused(used, p->sb[b].node[i]);
+		}
 	}
 	for (int i = 0; i < p->nport; i++) {
 		markused(used, p->port[i].n1);
@@ -88,7 +93,13 @@ int mna_numbering(peec_t *p, FILE *fp_log)
 	p->offL = p->nnode;
 	p->offV = p->offL + p->nind;
 	p->offT = p->offV + nvsrc;
-	p->offS = p->offT + (2 * p->ntl);
+	p->offB = p->offT + (2 * p->ntl);
+	int nbp = 0;
+	for (int b = 0; b < p->nsb; b++) {
+		p->sb[b].off = p->offB + nbp;
+		nbp += p->sb[b].np;
+	}
+	p->offS = p->offB + nbp;
 	p->nunknown = p->offS + p->nseg;
 
 	/*
@@ -373,6 +384,54 @@ static void assemble(const peec_t *p, double f, sink_t *s, int skiplp)
 		stamp(s, r2, a1, mt);
 		stamp(s, r2, b1, tt);
 		stamp(s, r2, r1, mtz);
+	}
+
+	/*
+	sparam (Touchstone の S パラメータ素子) : ポート i の電流 I_i は n_i+ から素子へ
+	流れ込み n_i- から戻る (tline の端子電流と同じ向き)。実の基準抵抗 Zr_i の
+	電力波 a = (V + Zr I)/(2 sqrt(Zr))、b = (V - Zr I)/(2 sqrt(Zr)) で b = S a を
+
+	  V_i - Zr_i I_i - Σ_j S_ij sqrt(Zr_i/Zr_j) (V_j + Zr_j I_j) = 0
+
+	と 1 行ずつ組む (tline の進行波の形の一般化。S = [[0, T], [T, 0]]、Zr = Z0 で
+	tline の 2 行に一致する)。Z / Y 行列を経由しないので開放・短絡 (S = ±1) でも
+	係数は有界。掃引周波数の S はファイルの隣接 2 点の線形補間 (sparam.c)。
+	*/
+	if (p->nsb > 0) {
+		int mxp = 0;
+		for (int b = 0; b < p->nsb; b++) {
+			if (p->sb[b].np > mxp) mxp = p->sb[b].np;
+		}
+		d_complex_t *sm = (d_complex_t *)malloc((size_t)mxp * mxp * sizeof(d_complex_t));
+		const double f = omega / (2 * PI);
+		for (int b = 0; b < p->nsb; b++) {
+			const sblock_t *e = &p->sb[b];
+			const int np = e->np;
+			sp_interp(e, f, sm);
+			for (int i = 0; i < np; i++) {
+				const int ai = map[e->node[2 * i]];
+				const int bi = map[e->node[(2 * i) + 1]];
+				const int ri = e->off + i;
+				// KCL : I_i は n_i+ から出て n_i- へ戻る
+				stamp(s, ai, ri, d_complex(1, 0));
+				stamp(s, bi, ri, d_complex(-1, 0));
+				// V_i - Zr_i I_i
+				stamp(s, ri, ai, d_complex(1, 0));
+				stamp(s, ri, bi, d_complex(-1, 0));
+				stamp(s, ri, ri, d_complex(-e->zr[i], 0));
+				// - Σ_j S~_ij (V_j + Zr_j I_j)、S~_ij = S_ij sqrt(Zr_i/Zr_j)
+				for (int j = 0; j < np; j++) {
+					const d_complex_t c = d_rmul(-sqrt(e->zr[i] / e->zr[j]), sm[(i * np) + j]);
+					if ((c.r == 0) && (c.i == 0)) continue;
+					const int aj = map[e->node[2 * j]];
+					const int bj = map[e->node[(2 * j) + 1]];
+					stamp(s, ri, aj, c);
+					stamp(s, ri, bj, d_rmul(-1, c));
+					stamp(s, ri, e->off + j, d_rmul(e->zr[j], c));
+				}
+			}
+		}
+		free(sm);
 	}
 
 	// ワイヤ区間 (枝電流 + 密な相互インダクタンスブロック)

@@ -17,6 +17,7 @@ EMC イミュニティ)、過渡応答 (`transient` → `tran.csv`、掃引の�
 区分線形の電流基底 (`basis = 1`、細線のみ) も選べる。準静的な等価回路を
 SPICE ネットリスト (`spice = 1` → `peec.cir`) に書き出せる。
 S パラメータは Touchstone 1.1 (`peec.sNp`) に加えて 2.0 (`touchstone = 2` → `peec.ts`) でも書ける。
+逆に Touchstone ファイル (1.1 / 2.0) の S パラメータを N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
 `nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` は既定で無効 (キー省略時は従来動作と
 完全一致)。
@@ -41,7 +42,8 @@ cmake --build build -j"$(nproc)"
 #        対数掃引 /
 #        平面波入射 / 過渡応答 / 縁寄せ格子 / Debye・Lorentz 分散 /
 #        混合モード S / 散乱遠方界・RCS / 伝送線路 / 区分線形の電流基底 /
-#        SPICE 出力の読み戻し / Touchstone 2.0 からの Z の組み直し)
+#        SPICE 出力の読み戻し / Touchstone 2.0 からの Z の組み直し /
+#        S パラメータ素子)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 ```
 
@@ -61,6 +63,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ (圧縮時は P の要素評価のみ) |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) : 傾斜関数の結合 K / X、平面波の右辺・遠方界の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → `peec.cir`) |
+| `src/sparam.c` | Touchstone (1.1 / 2.0) の S パラメータ素子 (`sparam`) の読み込みと周波数補間 |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
 | `src/lu.c` | 複素 LU 分解 (部分ピボット) |
@@ -84,7 +87,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 - `.claude/rules/portability.md` — MSVC で実際に踏んだ落とし穴
   (VLA 禁止 / OpenMP インデックス事前宣言 / `<complex.h>` 不可 など)。
   編集のたびに `.claude/hooks/check-portability.sh` が自動検査する。
-- `.claude/rules/physics-invariants.md` — **壊すと結果が静かに狂う 24 個の
+- `.claude/rules/physics-invariants.md` — **壊すと結果が静かに狂う 25 個の
   不変条件**と、その番人になっている検証判定の対応。幾何積分・セル構成・
   MNA・圧縮経路に触る前に必読。
 - `.claude/rules/validation.md` — 入力キーの後方互換規則と、検証ケースの
@@ -121,6 +124,9 @@ Touchstone 1.1 は 1 個しか記録できないので port#1 の値を書いて
 `[Reference]` に記録する (`output_touchstone2()`、データは行優先、2 ポートは
 `[Two-Port Data Order] 12_21`)。
 2 ポートだけ Touchstone の列順が S11 S21 S12 S22 と転置になる (仕様)。
+`sparam` で読むときも同じ規約 (1.1 の 2 ポートは列優先、2.0 は
+`[Two-Port Data Order]`、基準抵抗はポートごと) で、書いた S を読み戻すと
+同じ値になる (`peec_check.sh` の往復の判定、不変条件 25)。
 
 `mixedmode = p1 n1 [p2 n2 ...]` を書くと単端 S を直交行列 M で組み替えた
 混合モード S_mm = M S Mᵀ (差動 / 同相) を `mixed.csv` と `peec.log` に出す

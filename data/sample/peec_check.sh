@@ -2499,6 +2499,181 @@ else
 	printf "%-24s -> OK (touchstone = 3 rejected)\n" "ts2 parser guard"
 fi
 
+echo "--- S-parameter blocks (sparam)"
+# (bp) Touchstone ファイルの S パラメータを N ポートの素子にする (sparam_line.peec の
+#      先頭コメント)。期待値は閉形式 (電信方程式)、ファイルに書いた S そのもの (往復)、
+#      補間の手計算、組み込みの tline。
+# (1) 75 ohm 線路を 50 ohm 基準の S で読み、30 ohm || 5 pF で終端した Zin
+cp "$SRC/sparam_line.peec" "$SRC/sparam_line.s2p" "$WORK/"
+run sparam_line.peec
+awk -F, 'NR > 1 {
+	PI = atan2(0, -1); z0 = 75; t = 2 * PI * $2 * 1e-9; c = cos(t); s = sin(t);
+	gr = 1 / 30; gi = 2 * PI * $2 * 5e-12; gg = (gr * gr) + (gi * gi); zlr = gr / gg; zli = -gi / gg;
+	# Zin = Z0 (ZL cos t + j Z0 sin t)/(Z0 cos t + j ZL sin t)
+	nr = zlr * c; ni = (zli * c) + (z0 * s); dr = (z0 * c) - (zli * s); di = zlr * s; dd = (dr * dr) + (di * di);
+	er = z0 * ((nr * dr) + (ni * di)) / dd; ei = z0 * ((ni * dr) - (nr * di)) / dd;
+	e = sqrt((($3 - er) ^ 2) + (($4 - ei) ^ 2)) / sqrt((er * er) + (ei * ei)); if (!(e <= mx)) mx = e; n++
+} END {
+	ok = (n == 10) && (mx <= 1e-8);
+	printf "%-24s freqs=%d max rel err=%.3e -> %s (<= 1e-8)\n", "sparam line Zin", n, mx, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$csv" || status=1
+# (2) 往復 : 非相反で要素がすべて異なる S (|S_ij| = 0.02 + 0.02 i + 0.05 j、
+#     偏角 20 i - 35 j + 0.9 f/MHz [deg]) を書式・単位・版を変えて書き、ポートの z0 を
+#     基準抵抗に合わせて解いた S (peec.ts、2.0 の行優先 RI) がその値に戻ること
+# spgen <ports> <RI|MA|DB> <Hz|kHz|MHz|GHz> <1|2> <基準抵抗 (空白区切り)> : 標準出力へ
+spgen() {
+	awk -v np="$1" -v fmt="$2" -v un="$3" -v ver="$4" -v refs="$5" 'BEGIN {
+		PI = atan2(0, -1); nr = split(refs, R, " ");
+		sc = (un == "Hz") ? 1 : ((un == "kHz") ? 1e3 : ((un == "MHz") ? 1e6 : 1e9));
+		print "! sparam round-trip test (non-reciprocal, all entries distinct)";
+		if (ver == 2) print "[Version] 2.0";
+		printf "# %s S %s R %s\n", un, fmt, R[1];
+		if (ver == 2) {
+			printf "[Number of Ports] %d\n", np;
+			if (np == 2) print "[Two-Port Data Order] 12_21";
+			print "[Number of Frequencies] 3";
+			# [Reference] は 2 行に分ける (続きの行の読み取り)
+			printf "[Reference] %s\n", R[1]; line = "";
+			for (i = 2; i <= nr; i++) line = line " " R[i];
+			if (line != "") print line;
+			print "[Network Data]"
+		}
+		for (k = 1; k <= 3; k++) {
+			f = 1e8 * k; out = sprintf("%.15g", f / sc);
+			for (m = 0; m < np * np; m++) {
+				# 1.1 の 2 ポートは 11 21 12 22 (列優先)、それ以外は行優先
+				if ((ver == 1) && (np == 2)) { i = (m % np) + 1; j = int(m / np) + 1 }
+				else { i = int(m / np) + 1; j = (m % np) + 1 }
+				mg = 0.02 + (0.02 * i) + (0.05 * j); ph = (20 * i) - (35 * j) + (0.9 * f / 1e6);
+				if (fmt == "RI") out = out sprintf(" %.15e %.15e", mg * cos(ph * PI / 180), mg * sin(ph * PI / 180));
+				else if (fmt == "MA") out = out sprintf(" %.15e %.12f", mg, ph);
+				else out = out sprintf(" %.15f %.12f", 20 * log(mg) / log(10), ph)
+			}
+			print out
+		}
+		if (ver == 2) print "[End]"
+	}'
+}
+# sprt <label> <file> <ports> <基準抵抗> : sparam の端子 k-0、port k 0 Zr_k で解いて比べる
+sprt() {
+	{
+		echo "OpenPEEC 1 0"
+		echo "title = sparam round trip"
+		echo "touchstone = 2"
+		pairs=""
+		k=1
+		while [ "$k" -le "$3" ]; do pairs="$pairs $k 0"; k=$((k + 1)); done
+		echo "sparam = $2$pairs"
+		k=1
+		for z in $4; do echo "port = $k 0 $z"; k=$((k + 1)); done
+		echo "frequency = 1e8 3e8 2"
+		echo "end"
+	} > "$WORK/sp_rt.peec"
+	rm -f "$WORK/peec.ts"
+	if run sp_rt.peec; then
+		awk -v lb="$1" -v np="$3" 'BEGIN { PI = atan2(0, -1) }
+		/^\[Network Data\]/ { d = 1; next } /^\[End\]/ { d = 0; next }
+		d && !/^!/ { for (i = 1; i <= NF; i++) v[++nv] = $i + 0 }
+		END {
+			per = 1 + (2 * np * np);
+			for (k = 0; (k * per) < nv; k++) {
+				f = v[(k * per) + 1];
+				for (i = 1; i <= np; i++) for (j = 1; j <= np; j++) {
+					mg = 0.02 + (0.02 * i) + (0.05 * j); ph = ((20 * i) - (35 * j) + (0.9 * f / 1e6)) * PI / 180;
+					o = (k * per) + 2 + (2 * (((i - 1) * np) + (j - 1)));
+					e = sqrt(((v[o] - (mg * cos(ph))) ^ 2) + ((v[o + 1] - (mg * sin(ph))) ^ 2));
+					if (!(e <= mx)) mx = e; n++
+				}
+			}
+			ok = (n == 3 * np * np) && (mx <= 1e-9);
+			printf "%-24s elems=%d max|dS|=%.3e -> %s (<= 1e-9)\n", lb, n, mx, ok ? "OK" : "NG";
+			exit ok ? 0 : 1
+		}' "$WORK/peec.ts" || status=1
+	else
+		printf "%-24s -> NG (run failed)\n" "$1" >&2
+		status=1
+	fi
+}
+spgen 2 RI Hz 1 "50" > "$WORK/sp_rt_a.s2p"
+sprt "sparam 1.1 2-port RI" sp_rt_a.s2p 2 "50 50"
+spgen 2 MA kHz 2 "50 50" > "$WORK/sp_rt_b.ts"
+sprt "sparam 2.0 2-port MA" sp_rt_b.ts 2 "50 50"
+spgen 3 DB GHz 2 "50 75 100" > "$WORK/sp_rt_c.ts"
+sprt "sparam 2.0 3-port DB" sp_rt_c.ts 3 "50 75 100"
+spgen 3 RI MHz 1 "75" > "$WORK/sp_rt_d.s3p"
+sprt "sparam 1.1 3-port RI" sp_rt_d.s3p 3 "75 75 75"
+# (3) 補間 : 2 点の 1 ポート (S11 = 0.2 / 0.6) を端点と中点で
+printf '! interpolation test\n# Hz S RI R 50\n1e8 0.2 0\n3e8 0.6 0\n' > "$WORK/sp_int.s1p"
+printf 'OpenPEEC 1 0\ntitle = sparam interpolation\nsparam = sp_int.s1p 1 0\nport = 1 0 50\nfrequency = 1e8 3e8 2\nend\n' > "$WORK/sp_int.peec"
+run sp_int.peec
+awk -F, 'NR > 1 {
+	s = 0.2 + (0.4 * (NR - 2) / 2); er = 50 * (1 + s) / (1 - s);
+	e = sqrt((($3 - er) ^ 2) + ($4 ^ 2)) / er; if (!(e <= mx)) mx = e; n++
+} END {
+	ok = (n == 3) && (mx <= 1e-9);
+	printf "%-24s freqs=%d max rel err=%.3e -> %s (<= 1e-9)\n", "sparam interpolation", n, mx, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$csv" || status=1
+# (4) tline との一致 : tline-fed dipole の線路 (Z0 = 50、1 ns) を S = [[0, T], [T, 0]]
+#     (T = e^{-j 2 pi f td}) のファイルにして、同じ Zin になること (圧縮経路も)
+awk 'BEGIN {
+	PI = atan2(0, -1); print "# Hz S RI R 50";
+	for (k = 0; k <= 12; k++) {
+		f = 1.30e8 + (k * 2.5e6); t = 2 * PI * f * 1e-9;
+		printf "%.17g 0 0 %.17e %.17e %.17e %.17e 0 0\n", f, cos(t), -sin(t), cos(t), -sin(t)
+	}
+}' > "$WORK/sp_tl.s2p"
+cp "$SRC/dipole_halfwave.peec" "$WORK/"
+sed 's/^port = 1 2 50$/port = 10 0 50\ntline = 10 0 1 2 50 1e-9/' "$SRC/dipole_halfwave.peec" > "$WORK/sp_tl_ref.peec"
+run sp_tl_ref.peec
+cp "$csv" "$WORK/zin_sp_tl_ref.csv"
+sed 's/^port = 1 2 50$/port = 10 0 50\nsparam = sp_tl.s2p 10 0 1 2/' "$SRC/dipole_halfwave.peec" > "$WORK/sp_tl.peec"
+run sp_tl.peec
+cp "$csv" "$WORK/zin_sp_tl.csv"
+paste -d, "$WORK/zin_sp_tl_ref.csv" "$WORK/zin_sp_tl.csv" | awk -F, 'NR > 1 {
+	e = sqrt((($3 - $10) ^ 2) + (($4 - $11) ^ 2)) / sqrt(($3 * $3) + ($4 * $4)); if (!(e <= mx)) mx = e; n++
+} END {
+	ok = (n == 13) && (mx <= 1e-9);
+	printf "%-24s freqs=%d max rel diff=%.3e -> %s (<= 1e-9)\n", "sparam = tline (dipole)", n, mx, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' || status=1
+sed 's/^end$/compression = 1\nend/' "$WORK/sp_tl.peec" > "$WORK/sp_tl_c.peec"
+run sp_tl_c.peec
+paste -d, "$WORK/zin_sp_tl.csv" "$csv" | awk -F, 'NR > 1 {
+	e = sqrt((($3 - $10) ^ 2) + (($4 - $11) ^ 2)) / sqrt(($3 * $3) + ($4 * $4)); if (!(e <= mx)) mx = e; n++
+} END {
+	ok = (n == 13) && (mx <= 1e-12);
+	printf "%-24s max rel diff=%.3e -> %s (<= 1e-12)\n", "sparam compress = dense", mx, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' || status=1
+# (5) 拒否 : 範囲外の周波数 / Y パラメータ / 拡張子とポート数の不一致 /
+#     2.0 の 2 ポートで並びの指定なし / 周波数が増えない / ファイルが無い /
+#     [Matrix Format] Lower / spice = 1 との併用
+nbad=0
+sed 's/^frequency = .*/frequency = 1e8 1.1e9 10/' "$SRC/sparam_line.peec" > "$WORK/sp_bad1.peec"
+sed 's/^# MHz S MA/# MHz Y MA/' "$SRC/sparam_line.s2p" > "$WORK/sp_y.s2p"
+sed 's/^sparam = sparam_line.s2p/sparam = sp_y.s2p/' "$SRC/sparam_line.peec" > "$WORK/sp_bad2.peec"
+cp "$SRC/sparam_line.s2p" "$WORK/sp_ext.s3p"
+sed 's/^sparam = sparam_line.s2p/sparam = sp_ext.s3p/' "$SRC/sparam_line.peec" > "$WORK/sp_bad3.peec"
+sed '/^\[Two-Port Data Order\]/d' "$WORK/sp_rt_b.ts" > "$WORK/sp_noord.ts"
+printf 'OpenPEEC 1 0\ntitle = bad\nsparam = sp_noord.ts 1 0 2 0\nport = 1 0 50\nfrequency = 1e8 3e8 2\nend\n' > "$WORK/sp_bad4.peec"
+printf '# Hz S RI R 50\n1e8 0.2 0\n1e8 0.6 0\n' > "$WORK/sp_dup.s1p"
+sed 's/^sparam = sp_int.s1p/sparam = sp_dup.s1p/' "$WORK/sp_int.peec" > "$WORK/sp_bad5.peec"
+sed 's/^sparam = sp_int.s1p/sparam = sp_missing.s1p/' "$WORK/sp_int.peec" > "$WORK/sp_bad6.peec"
+sed 's/^\[Network Data\]$/[Matrix Format] Lower\n[Network Data]/' "$WORK/sp_rt_c.ts" > "$WORK/sp_lower.ts"
+printf 'OpenPEEC 1 0\ntitle = bad\nsparam = sp_lower.ts 1 0 2 0 3 0\nport = 1 0 50\nfrequency = 1e8 3e8 2\nend\n' > "$WORK/sp_bad7.peec"
+awk '{print} /^title = /{print "spice = 1"}' "$SRC/sparam_line.peec" > "$WORK/sp_bad8.peec"
+for k in 1 2 3 4 5 6 7 8; do
+	if (cd "$WORK" && "$PEEC" -n 1 "sp_bad$k.peec" > sp_bad.out 2>&1); then :; else nbad=$((nbad + 1)); fi
+done
+if [ "$nbad" -eq 8 ]; then
+	printf "%-24s -> OK (8/8 invalid inputs rejected)\n" "sparam parser guard"
+else
+	printf "%-24s -> NG (%d/8 invalid inputs rejected)\n" "sparam parser guard" "$nbad" >&2
+	status=1
+fi
+
 echo "--- HDF5 converter (tools/peec2h5.py)"
 # ソルバー本体は依存ゼロなので、変換スクリプトは numpy + h5py がある環境
 # でだけ検証する (無ければスキップ : CI の 3 OS には入れない)。
