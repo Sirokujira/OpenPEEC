@@ -691,7 +691,7 @@ basis = 1、圧縮とは併用不可 (パーサが拒否)。
 `spice netlist integrity` / `spice dielectric C_e` / `spice kmin threshold` /
 `spice parser guard`
 
-## (25) S パラメータ素子は電力波の b = S a を 1 ポート 1 行で組む (sparam)
+## (25) S パラメータ素子は電力波の b = S a を 1 ポート 1 行で組む (sparam、Y / Z も)
 
 `sparam` (sparam.c が読み、mna.c がスタンプ) は Touchstone ファイルの S を
 N ポートの素子にする。ポート電流 I_i (n_i+ から素子へ流れ込み n_i- から戻る、
@@ -714,17 +714,26 @@ tline の端子電流と同じ向き) を未知数 (offB、offT の後 offS の�
   壊すので、掃引の全周波数がファイルの範囲内であることを入力検査で要求する
   (端点は相対 1e-9 まで許す)。
 
+Y / Z のファイルは同じ行に `V_i − Σ_j Z_ij I_j = 0` / `Σ_j Y_ij V_j − I_i = 0` を
+組む (行 i の係数を V の係数 cv と I の係数 ci に分けて 3 種類を同じスタンプで
+扱う)。**1.1 の Y / Z は R で規格化された値** (Z = zR、Y = y/R) で、**2.0 は
+規格化しない** (仕様)。取り違えると R 倍・R² 倍ずれる (`sparam Z normalization`
+が規格化を落とすと 49 倍ずれることを確認する)。`[Matrix Format]` Lower / Upper
+(2.0) は三角を行ごとに読み、対称に埋める。
+
 ファイルは解析の前に `input_data()` が全部読み (行長の上限なし)、オプション行は
 最初の 1 行だけ有効 (仕様)。1.1 の 2 ポートで周波数が戻ったらそこから先は雑音
-パラメータとして読み飛ばす。Y / Z / H / G、`[Matrix Format]` Full 以外、
-混合モードのファイル、`spice = 1` との併用は拒否する。
+パラメータとして読み飛ばす。H / G、混合モードのファイル、`spice = 1` との併用は
+拒否する。
 
 **番人**: `sparam line Zin` (75 Ω 線路を 50 Ω 基準の S で読んだ終端線路の
 電信方程式、半波長・全波長を含む : 実測 3.6e-10) / `sparam 1.1 2-port RI` /
 `sparam 2.0 2-port MA` / `sparam 2.0 3-port DB` (基準抵抗 50 / 75 / 100) /
 `sparam 1.1 3-port RI` (非相反な S の往復 : 実測 4e-11) / `sparam interpolation` /
 `sparam = tline (dipole)` (ビット一致) / `sparam compress = dense` /
-`sparam parser guard`
+`sparam parser guard` / `sparam Z 1.1 (R 50)` / `sparam Z 2.0 Lower` /
+`sparam Y 2.0 Upper` / `sparam Y 1.1 (R 25)` (星形回路の閉形式の Z / Y を読んで
+解いた S から Z を組み直す : 実測 2.7e-10) / `sparam Z normalization`
 
 ## 並列化
 

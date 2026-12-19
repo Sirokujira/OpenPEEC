@@ -17,7 +17,7 @@ EMC イミュニティ)、過渡応答 (`transient` → `tran.csv`、掃引の�
 区分線形の電流基底 (`basis = 1`、細線のみ) も選べる。準静的な等価回路を
 SPICE ネットリスト (`spice = 1` → `peec.cir`) に書き出せる。
 S パラメータは Touchstone 1.1 (`peec.sNp`) に加えて 2.0 (`touchstone = 2` → `peec.ts`) でも書ける。
-逆に Touchstone ファイル (1.1 / 2.0) の S パラメータを N ポートの素子として読める (`sparam`)。
+逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z パラメータを N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
 `nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` は既定で無効 (キー省略時は従来動作と
 完全一致)。
@@ -63,7 +63,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ (圧縮時は P の要素評価のみ) |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) : 傾斜関数の結合 K / X、平面波の右辺・遠方界の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → `peec.cir`) |
-| `src/sparam.c` | Touchstone (1.1 / 2.0) の S パラメータ素子 (`sparam`) の読み込みと周波数補間 |
+| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (`sparam`) の読み込みと周波数補間 |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
 | `src/lu.c` | 複素 LU 分解 (部分ピボット) |

@@ -219,13 +219,13 @@ same portability rules, no external numerical libraries.
   持ちません)。
   線路は幾何を持たないので、遠方界・近傍界・平面波入射とは結合しません
   (外部導体が完全に遮蔽している同軸に相当)。
-- `sparam` は S パラメータ (実の基準抵抗) だけを読みます。掃引周波数での値は
+- `sparam` は S (実の基準抵抗) / Y / Z パラメータを読みます。掃引周波数での値は
   ファイルの隣接 2 点の実部・虚部の線形補間で、ファイルの周波数範囲の外は
   拒否します (外挿しない)。点の粗いファイルを細かく掃引すると、共振の鋭い
   素子では補間誤差が支配的になります。受動性・因果性の検査や有理関数近似
   (vector fitting) はしないので、過渡応答 (`transient`) では掃引全体を
-  ファイルが覆っている必要があります。Y / Z / H / G パラメータ、
-  `[Matrix Format]` Lower / Upper、混合モードのファイルは未対応です。
+  ファイルが覆っている必要があります。H / G パラメータと混合モードの
+  ファイルは未対応です。
 - `skineffect` / `capacitance` / `retardation` は既定で無効です
   (キー省略時は従来動作と完全に一致)。
 - `retardation = 0` は準静的モデルです。寸法 ≪ λ/10 で正確ですが、
@@ -327,7 +327,7 @@ same portability rules, no external numerical libraries.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値と比較、274 判定。許容は判定ごとに 1e-12 〜 3%)
+# 検証 (解析解・文献値と比較、279 判定。許容は判定ごとに 1e-12 〜 3%)
 # 実行ファイルは相対パスでもよい (スクリプトが絶対パスに直す)
 sh data/sample/peec_check.sh bin/peec /tmp/peec-check
 
@@ -479,7 +479,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `mutual` | `mutual = 名前1 名前2 k` | 結合係数 k (0 < \|k\| ≤ 1、負は逆向きの結合)、M = k√(L1L2) |
 | `excitation` | `excitation = ポート番号 振幅 [位相deg]` | 遠方界・近傍界のポート励振の重み (電流 [A]、複数行可)。ポート番号は 1 始まり (`port` 行の順)。書かないポートは開放。省略時は port #1 に 1 A。範囲外・重複はエラー |
 | `tline` | `tline = n1 n2 n3 n4 Z0 遅延 [損失dB]` / `tline = n1 n2 n3 n4 rlgc 長さ R L G C [Rs [tanδ]]` | 伝送線路 (TEM)。端子対 1 = (n1, n2)、端子対 2 = (n3, n4)。Z0 [Ω] > 0、片道遅延 [s] > 0 (電気長 θ = 2πf·遅延)。損失 (省略時 0) は片道の減衰 [dB] で、無ひずみ線路として周波数に依らない。`rlgc` は単位長さあたりの R [Ω/m] ≥ 0、L [H/m] > 0、G [S/m] ≥ 0、C [F/m] > 0、表皮効果 Rs [Ω/(m√Hz)] ≥ 0 (R + Rs√f)、誘電損 tanδ ≥ 0 (G + ωC tanδ) |
-| `sparam` | `sparam = ファイル n1+ n1- [n2+ n2- ...]` | Touchstone ファイル (1.1 の `.sNp` / 2.0) の S パラメータを N ポートの素子として置く (端子対の数 = ポート数、ポート i の電流は n_i+ から素子へ流れ込む向き)。オプション行の単位 (Hz/kHz/MHz/GHz)・書式 (RI/MA/DB)・基準抵抗 R、2.0 の `[Reference]` (ポートごと)・`[Two-Port Data Order]` を読む。掃引周波数ではファイルの隣接 2 点の実部・虚部を線形補間し、範囲外の周波数は拒否 (外挿しない)。パスはカレントディレクトリ (出力ファイルと同じ場所) から。S 以外 (Y/Z/H/G)・`[Matrix Format]` Full 以外・混合モードのデータ・`spice = 1` との併用は不可 |
+| `sparam` | `sparam = ファイル n1+ n1- [n2+ n2- ...]` | Touchstone ファイル (1.1 の `.sNp` / `.yNp` / `.zNp`、2.0) の S / Y / Z パラメータを N ポートの素子として置く (端子対の数 = ポート数、ポート i の電流は n_i+ から素子へ流れ込む向き)。オプション行の単位 (Hz/kHz/MHz/GHz)・種類 (S/Y/Z)・書式 (RI/MA/DB)・基準抵抗 R、2.0 の `[Reference]` (ポートごと)・`[Two-Port Data Order]`・`[Matrix Format]` (Full / Lower / Upper) を読む。Y / Z は 1.1 では R で規格化された値、2.0 では規格化しない値 (仕様どおり)。掃引周波数ではファイルの隣接 2 点の実部・虚部を線形補間し、範囲外の周波数は拒否 (外挿しない)。パスはカレントディレクトリ (出力ファイルと同じ場所) から。H / G パラメータ・混合モードのデータ・`spice = 1` との併用は不可 |
 | `vsource` | `vsource = n1 n2 振幅 [位相deg]` | AC 電圧源 (+ 端子 = n1) |
 | `isource` | `isource = n1 n2 振幅 [位相deg]` | AC 電流源 (電源内部を n1→n2、SPICE 規約) |
 | `node` | `node = n x y z` | 回路ノード n を 3D 座標に束縛 (ワイヤ接続点) |
@@ -635,6 +635,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `spice_export.peec` SPICE ネットリスト出力 (`spice = 1`) | `peec.cir` を awk で集中定数 (resistor / inductor / mutual / capacitor / tline) に変換して読み戻した回路の Zin・S が元の PEEC と一致 (集中定数 + 線路 + 負の k の結合 : 1.1e-10、地板 + 4 ポートの mm_twinline : 2.4e-9、面導体 + 誘電体の diel_pp (約 14 万本の K、C_e の枝 594 本) : 3.9e-10)。素子名の一意性・K の参照・\|k\| < 1・セル数と結合数、kmin の打ち切り数、未対応の入力の拒否 | 1e-7 / 1e-8 / 一致 |
 | `ts2_star.peec` Touchstone 2.0 出力 (`touchstone = 2`) | 基準抵抗 50 / 75 / 100 Ω の 3 ポート星形 R‖C 回路。`peec.ts` の S と `[Reference]` から Z = √Zr (I − S)⁻¹ (I + S) √Zr を awk の複素 Gauss-Jordan で組み直して閉形式 Z_ii = R_i + Z0、Z_ij = Z0 と一致 (実測 2.7e-10、2 ポート版 12_21 も同じ)。基準抵抗を 1 個にすると一致しないこと (判定の感度)、書式行、キー省略時は peec.ts を作らず peec.s3p が同一、touchstone = 3 の拒否 | 1e-7 / 一致 |
 | `sparam_line.peec` Touchstone の S パラメータ素子 (`sparam`) | 75 Ω・1 ns の線路を 50 Ω 基準の S (ABCD からの教科書の変換、`sparam_line.s2p`) で読み、30 Ω ‖ 5 pF で終端した Zin が電信方程式の閉形式と一致 (半波長・全波長の I − S が特異な点を含む 10 周波数、実測 3.6e-10)。非相反な 2 / 3 ポートの S を 1.1 (21_12・RI・Hz / .s3p) と 2.0 (12_21・MA・kHz / 基準抵抗 50 / 75 / 100・DB・GHz) で書き、解いた S がファイルの値に戻る (実測 4e-11)。2 点の補間の端点と中点、tline-fed dipole の線路を S = [[0, T], [T, 0]] に置き換えて tline と一致 (密・圧縮とも)、不正な入力 8 種の拒否 | 1e-8 / 1e-9 / 1e-9 / 1e-9・1e-12 / 一致 |
+| `sparam` の Y / Z パラメータ | ts2_star の星形回路の閉形式 Z (Z_ij = R_i δ_ij + Z0) と Y (中心節点の消去 Y_ij = G_i δ_ij − G_iG_j/(ΣG + Y0)) を 1.1 (規格化、R = 50 / 25) と 2.0 (規格化なし、`[Matrix Format]` Lower / Upper) で書いて読み、基準抵抗 50 / 75 / 100 Ω のポートで解いた S から組み直した Z が閉形式と一致 (実測 2.7e-10)。1.1 の Z を規格化なしで書くと一致しないこと (規格化の感度) | 1e-7 / 一致 |
 | `quad_skin_layers.peec` パネルの厚み方向分割 | 対称サンドイッチの中心板を quad (nt 層) に : nt = 6/12/24 の補外が 1D スラブ解 1.897806 (実測 −1.78%)、O(層厚²) 収束 (差の比 0.27)、plate 版の補外値と 0.09% で一致。DC 抵抗 0.1% | 3.5% / 0.35 / 0.5% / 0.1% |
 | `disk_annulus.peec` + `分割数t = 3` | 同一層の並列なので DC 抵抗が 1 層と一致 (法線・層の複製の経路)。分割数 0 は拒否 | 1e-6 / 2/2 |
 | `pw_counter.peec` 逆向きの 2 波の同時入射 | 自由空間の定在波 E_z = −2cos(kx)、H_y = −(2j/η0)sin(kx) を x = 0、λ/8、λ/4 で (散乱体は e·t = 0 で結合しない : 実測 4e-10) | 2e-6 |

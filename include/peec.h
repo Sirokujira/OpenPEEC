@@ -68,8 +68,9 @@ typedef struct {
 	int    *node;                 // [2*np] ポート i の端子 (node[2i] = +、node[2i+1] = -)
 	int    nf;                    // ファイルの周波数点数
 	double *freq;                 // [nf] 周波数 [Hz] (狭義単調増加)
-	d_complex_t *s;               // [nf*np*np] S_ij = s[(k*np + i)*np + j] (行 = 応答、列 = 励振)
+	d_complex_t *s;               // [nf*np*np] P_ij = s[(k*np + i)*np + j] (行 = 応答、列 = 励振、P = S / Y / Z)
 	double *zr;                   // [np] 基準抵抗 [ohm]
+	int    ptype;                 // 0 = S、1 = Y [S]、2 = Z [ohm] (s[] の中身。Y / Z は規格化を外した値)
 	int    off;                   // ポート電流の未知数の先頭 index (offB + 累積ポート数)
 } sblock_t;
 // 伝送線路 : 端子対 1 = (n1, n2)、端子対 2 = (n3, n4)。
