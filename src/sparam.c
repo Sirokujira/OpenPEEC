@@ -1,5 +1,5 @@
 /*
-sparam.c — Touchstone ファイルの S パラメータを N ポートの回路素子にする (sparam)
+sparam.c — Touchstone ファイルの S / Y / Z パラメータを N ポートの回路素子にする (sparam)
 
   sparam = ファイル n1+ n1- [n2+ n2- ...]
 
@@ -13,19 +13,23 @@ sparam.c — Touchstone ファイルの S パラメータを N ポートの回�
 
 tline の進行波の形 (不変条件 21) を一般の S 行列にしたもので、Z / Y 行列を
 経由しないので S が 1 を固有値に持つ (Z が存在しない) 開放・短絡でも特異に
-ならない。掃引周波数での S はファイルの隣接 2 点の実部・虚部の線形補間で、
+ならない。Y / Z のファイルはそのまま
+  Z : V_i - Σ_j Z_ij I_j = 0、  Y : Σ_j Y_ij V_j - I_i = 0
+を組む (1.1 は R で規格化された値なので Z = z R、Y = y/R、2.0 は規格化しない)。
+掃引周波数での値はファイルの隣接 2 点の実部・虚部の線形補間で、
 ファイルの範囲外の周波数は入力検査で拒否する (外挿しない)。
 
 対応する書式 :
-  オプション行 "# [Hz|kHz|MHz|GHz] S [DB|MA|RI] [R 基準抵抗]" (既定 GHz S MA R 50)。
-  S 以外 (Y / Z / H / G) は拒否。'!' 以降は注釈。
+  オプション行 "# [Hz|kHz|MHz|GHz] [S|Y|Z] [DB|MA|RI] [R 基準抵抗]" (既定 GHz S MA R 50)。
+  H / G は拒否。'!' 以降は注釈。
   1.1 : ポート数は sparam の端子対の数。拡張子 .sNp があれば N と一致すること。
         2 ポートは 11 21 12 22 の列順、それ以外は行優先。2 ポートで周波数が
         戻ったらそこから先は雑音パラメータとして読み飛ばす。
   2.0 : [Version] 2.0 (2.x)、[Number of Ports] (端子対の数と一致)、
         [Two-Port Data Order] 12_21 | 21_12 (2 ポートで必須)、
         [Number of Frequencies]、[Reference] (ポートごとの基準抵抗、複数行可)、
-        [Matrix Format] は Full のみ、[Network Data] ... [Noise Data] / [End]。
+        [Matrix Format] Full | Lower | Upper (三角は対称に埋める)、
+        [Network Data] ... [Noise Data] / [End]。
         [Begin Information] ... [End Information] は読み飛ばす。
 */
 
@@ -96,11 +100,13 @@ static int scan_numbers(char *s, double **v, int *nv, int *cv)
 	return 0;
 }
 
-// ファイル名の拡張子 .sNp の N (無ければ 0)
+// ファイル名の拡張子 .sNp / .yNp / .zNp の N (無ければ 0)
 static int ext_ports(const char *fn)
 {
 	const char *dot = strrchr(fn, '.');
-	if ((dot == NULL) || (tolower((unsigned char)dot[1]) != 's')) return 0;
+	if (dot == NULL) return 0;
+	const int c = tolower((unsigned char)dot[1]);
+	if ((c != 's') && (c != 'y') && (c != 'z')) return 0;
 	const char *q = dot + 2;
 	int n = 0, nd = 0;
 	while (isdigit((unsigned char)*q)) {
@@ -124,7 +130,9 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 
 	double unit = 1e9, rdef = 50;
 	int fmt = 0;                  // 0 = MA, 1 = DB, 2 = RI
-	int seenopt = 0, v2 = 0, order = 0, hasorder = 0;   // order : 0 = 21_12 (1.1 の 2 ポート)、1 = 12_21
+	int seenopt = 0, v2 = 0, order = 0, hasorder = 0;
+	int ptype = 0;                // 0 = S、1 = Y、2 = Z
+	int mform = 0;                // [Matrix Format] 0 = Full、1 = Lower、2 = Upper   // order : 0 = 21_12 (1.1 の 2 ポート)、1 = 12_21
 	int nports2 = 0, nfreq2 = 0, nref = 0, refopen = 0, indata = 0, info = 0, done = 0;
 	double *zref = (double *)malloc((size_t)np * sizeof(double));
 	double *v = NULL;
@@ -161,9 +169,11 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 					else if (ieq(tok[i], "kHz")) unit = 1e3;
 					else if (ieq(tok[i], "MHz")) unit = 1e6;
 					else if (ieq(tok[i], "GHz")) unit = 1e9;
-					else if (ieq(tok[i], "S")) { }
-					else if (ieq(tok[i], "Y") || ieq(tok[i], "Z") || ieq(tok[i], "H") || ieq(tok[i], "G")) {
-						err = "only S parameters are supported";
+					else if (ieq(tok[i], "S")) ptype = 0;
+					else if (ieq(tok[i], "Y")) ptype = 1;
+					else if (ieq(tok[i], "Z")) ptype = 2;
+					else if (ieq(tok[i], "H") || ieq(tok[i], "G")) {
+						err = "H / G parameters are not supported (use S, Y or Z)";
 					}
 					else if (ieq(tok[i], "MA")) fmt = 0;
 					else if (ieq(tok[i], "DB")) fmt = 1;
@@ -202,7 +212,10 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 			else if (ihead(p, "[Matrix Format]")) {
 				char *tok[4];
 				const int nt = tokenize(arg, " \t", tok, 4);
-				if ((nt < 1) || !ieq(tok[0], "Full")) err = "only [Matrix Format] Full is supported";
+				if ((nt >= 1) && ieq(tok[0], "Full")) mform = 0;
+				else if ((nt >= 1) && ieq(tok[0], "Lower")) mform = 1;
+				else if ((nt >= 1) && ieq(tok[0], "Upper")) mform = 2;
+				else err = "invalid [Matrix Format]";
 			}
 			else if (ihead(p, "[Mixed-Mode Order]")) err = "mixed-mode Touchstone data is not supported";
 			else if (ihead(p, "[Network Data]")) indata = 1;
@@ -243,13 +256,34 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 	}
 	if ((err == NULL) && !v2) {
 		const int ne = ext_ports(b->fn);
-		if ((ne > 0) && (ne != np)) err = "file extension .sNp does not match the number of terminal pairs";
+		if ((ne > 0) && (ne != np)) err = "file extension .sNp/.yNp/.zNp does not match the number of terminal pairs";
 	}
 	// 2.0 の 2 ポートは [Two-Port Data Order] が必須 (並びを推測しない)
 	if ((err == NULL) && v2 && (np == 2) && !hasorder) err = "missing [Two-Port Data Order]";
 
-	// 周波数ごとの記録 : f + 2 np^2 個の数
-	const int rec = 1 + (2 * np * np);
+	// 周波数ごとの記録 : f + 2 ne 個の数 (Full は ne = np^2、Lower / Upper は
+	// 三角部分の np (np + 1)/2 個を行ごとに : Lower は行 i の列 1..i、Upper は列 i..np)。
+	// ファイル上の m 番目の値 -> (mi[m], mj[m])。2 ポートの 21_12 (Full のみ) は列優先
+	const int ne = (mform == 0) ? (np * np) : ((np * (np + 1)) / 2);
+	const int rec = 1 + (2 * ne);
+	int *mi = (int *)malloc((size_t)ne * sizeof(int));
+	int *mj = (int *)malloc((size_t)ne * sizeof(int));
+	{
+		int m = 0;
+		for (int i = 0; i < np; i++) {
+			const int j0 = (mform == 2) ? i : 0;
+			const int j1 = (mform == 1) ? i : (np - 1);
+			for (int j = j0; j <= j1; j++) {
+				mi[m] = i;
+				mj[m] = j;
+				if ((mform == 0) && (np == 2) && (order == 0)) {
+					mi[m] = m % np;
+					mj[m] = m / np;
+				}
+				m++;
+			}
+		}
+	}
 	int nf = 0;
 	if (err == NULL) {
 		int pos = 0;
@@ -278,25 +312,28 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 		for (int i = 0; i < np; i++) {
 			b->zr[i] = (v2 && (nref == np)) ? zref[i] : rdef;
 		}
+		b->ptype = ptype;
+		// 1.1 の Y / Z は R で規格化されている (Z = z R、Y = y/R)。2.0 は規格化しない
+		const double scale = v2 ? 1 : ((ptype == 2) ? rdef : ((ptype == 1) ? (1 / rdef) : 1));
 		for (int k = 0; k < nf; k++) {
 			const double *r = v + (size_t)k * rec;
 			b->freq[k] = r[0] * unit;
-			for (int m = 0; m < np * np; m++) {
-				// ファイル上の m 番目の対 -> (i, j)。2 ポートの 21_12 は列優先
-				int i = m / np, j = m % np;
-				if ((np == 2) && (order == 0)) {
-					i = m % np;
-					j = m / np;
-				}
+			for (int m = 0; m < ne; m++) {
+				const int i = mi[m], j = mj[m];
 				const double x = r[1 + (2 * m)], y = r[2 + (2 * m)];
 				d_complex_t sv;
 				if (fmt == 2) sv = d_complex(x, y);
 				else if (fmt == 1) sv = d_polar_deg(pow(10, x / 20), y);
 				else sv = d_polar_deg(x, y);
+				sv = d_rmul(scale, sv);
 				b->s[((size_t)k * np + i) * np + j] = sv;
+				// Lower / Upper は対称に埋める
+				if (mform != 0) b->s[((size_t)k * np + j) * np + i] = sv;
 			}
 		}
 	}
+	free(mi);
+	free(mj);
 	free(v);
 	free(zref);
 	if (err != NULL) {

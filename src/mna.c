@@ -395,7 +395,8 @@ static void assemble(const peec_t *p, double f, sink_t *s, int skiplp)
 
 	と 1 行ずつ組む (tline の進行波の形の一般化。S = [[0, T], [T, 0]]、Zr = Z0 で
 	tline の 2 行に一致する)。Z / Y 行列を経由しないので開放・短絡 (S = ±1) でも
-	係数は有界。掃引周波数の S はファイルの隣接 2 点の線形補間 (sparam.c)。
+	係数は有界。Z / Y のファイルは V_i - Σ Z_ij I_j = 0 / Σ Y_ij V_j - I_i = 0 を
+	そのまま組む。掃引周波数の値はファイルの隣接 2 点の線形補間 (sparam.c)。
 	*/
 	if (p->nsb > 0) {
 		int mxp = 0;
@@ -415,19 +416,36 @@ static void assemble(const peec_t *p, double f, sink_t *s, int skiplp)
 				// KCL : I_i は n_i+ から出て n_i- へ戻る
 				stamp(s, ai, ri, d_complex(1, 0));
 				stamp(s, bi, ri, d_complex(-1, 0));
-				// V_i - Zr_i I_i
-				stamp(s, ri, ai, d_complex(1, 0));
-				stamp(s, ri, bi, d_complex(-1, 0));
-				stamp(s, ri, ri, d_complex(-e->zr[i], 0));
-				// - Σ_j S~_ij (V_j + Zr_j I_j)、S~_ij = S_ij sqrt(Zr_i/Zr_j)
+				// 行 i : Σ_j (cv_ij (v(n_j+) - v(n_j-)) + ci_ij I_j) = 0
+				//   S : cv = δ - S~、ci = -(δ + S~) Zr_j (S~_ij = S_ij sqrt(Zr_i/Zr_j))
+				//   Z : cv = δ、    ci = -Z_ij
+				//   Y : cv = Y_ij、 ci = -δ
 				for (int j = 0; j < np; j++) {
-					const d_complex_t c = d_rmul(-sqrt(e->zr[i] / e->zr[j]), sm[(i * np) + j]);
-					if ((c.r == 0) && (c.i == 0)) continue;
+					const d_complex_t pij = sm[(i * np) + j];
+					const double dij = (i == j) ? 1 : 0;
+					d_complex_t cv, ci;
+					if (e->ptype == 2) {
+						cv = d_complex(dij, 0);
+						ci = d_rmul(-1, pij);
+					}
+					else if (e->ptype == 1) {
+						cv = pij;
+						ci = d_complex(-dij, 0);
+					}
+					else {
+						const d_complex_t st = d_rmul(sqrt(e->zr[i] / e->zr[j]), pij);
+						cv = d_sub(d_complex(dij, 0), st);
+						ci = d_rmul(-e->zr[j], d_add(d_complex(dij, 0), st));
+					}
 					const int aj = map[e->node[2 * j]];
 					const int bj = map[e->node[(2 * j) + 1]];
-					stamp(s, ri, aj, c);
-					stamp(s, ri, bj, d_rmul(-1, c));
-					stamp(s, ri, e->off + j, d_rmul(e->zr[j], c));
+					if ((cv.r != 0) || (cv.i != 0)) {
+						stamp(s, ri, aj, cv);
+						stamp(s, ri, bj, d_rmul(-1, cv));
+					}
+					if ((ci.r != 0) || (ci.i != 0)) {
+						stamp(s, ri, e->off + j, ci);
+					}
 				}
 			}
 		}
