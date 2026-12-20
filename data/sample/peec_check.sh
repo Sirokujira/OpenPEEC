@@ -2746,6 +2746,88 @@ else
 	printf "%-24s -> OK (1.1 Z without normalization rejected by the check)\n" "sparam Z normalization"
 fi
 
+echo "--- passivity / reciprocity (passivity = 1)"
+# (bq) passivity_line.peec の先頭コメント。期待値はすべて閉形式
+# (1) 整合した 3 dB 線路 : sigma_max = 10^(-3/20)
+cp "$SRC/passivity_line.peec" "$WORK/"
+run passivity_line.peec
+awk -F, 'NR > 1 {
+	e = $2 - (10 ^ (-3 / 20)); if (e < 0) e = -e; if (!(e <= mx)) mx = e;
+	if (!($3 <= ax)) ax = $3; n++
+} END {
+	ok = (n == 10) && (mx <= 1e-12) && (ax <= 1e-12);
+	printf "%-24s freqs=%d max|ds|=%.3e asym=%.3e -> %s (<= 1e-12)\n", "passivity 3dB line", n, mx, ax, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/passivity.csv" || status=1
+grep -q '^passivity : .* -> passive$' "$log" || { printf "%-24s -> NG (log does not say passive)\n" "passivity 3dB line log" >&2; status=1; }
+# (2) 無損失線路 (ユニタリ) : sigma_max = 1
+cp "$SRC/sparam_line.s2p" "$WORK/"
+sed 's/^end$/passivity = 1\nport = 2 0 50\nend/' "$SRC/sparam_line.peec" > "$WORK/pv_lossless.peec"
+run pv_lossless.peec
+awk -F, 'NR > 1 { e = $2 - 1; if (e < 0) e = -e; if (!(e <= mx)) mx = e; n++ } END {
+	ok = (n == 10) && (mx <= 1e-9);
+	printf "%-24s freqs=%d max|sigma-1|=%.3e -> %s (<= 1e-9)\n", "passivity lossless", n, mx, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/passivity.csv" || status=1
+# (3) 増幅器 S = [[0, 0], [2, 0]] : sigma_max = 2、非対称性 1、NOT passive
+printf '# Hz S RI R 50\n1e8 0 0 2 0 0 0 0 0\n3e8 0 0 2 0 0 0 0 0\n' > "$WORK/pv_amp.s2p"
+printf 'OpenPEEC 1 0\ntitle = amplifier\npassivity = 1\nsparam = pv_amp.s2p 1 0 2 0\nport = 1 0 50\nport = 2 0 50\nfrequency = 1e8 3e8 2\nend\n' > "$WORK/pv_amp.peec"
+(cd "$WORK" && "$PEEC" -n 2 pv_amp.peec > pv_amp.out)
+awk -F, 'NR > 1 { e = $2 - 2; if (e < 0) e = -e; if (!(e <= mx)) mx = e; d = $3 - 1; if (d < 0) d = -d; if (!(d <= dx)) dx = d; n++ } END {
+	ok = (n == 3) && (mx <= 1e-12) && (dx <= 1e-12);
+	printf "%-24s freqs=%d max|sigma-2|=%.3e max|asym-1|=%.3e -> %s (<= 1e-12)\n", "passivity amplifier", n, mx, dx, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/passivity.csv" || status=1
+if grep -q 'NOT passive' "$log" && grep -q 'warning : S is not passive at 3 frequencies' "$WORK/pv_amp.out"; then
+	printf "%-24s -> OK (log and console flag 3/3 frequencies)\n" "passivity violation"
+else
+	printf "%-24s -> NG (violation not reported)\n" "passivity violation" >&2
+	status=1
+fi
+# (4) 一般の非相反な 2 ポート : 2x2 の閉形式 sigma_max^2 = (T + sqrt(T^2 - 4|det S|^2))/2
+spgen 2 RI Hz 1 "50" > "$WORK/pv_gen.s2p"
+printf 'OpenPEEC 1 0\ntitle = general 2-port\npassivity = 1\nsparam = pv_gen.s2p 1 0 2 0\nport = 1 0 50\nport = 2 0 50\nfrequency = 1e8 3e8 2\nend\n' > "$WORK/pv_gen.peec"
+run pv_gen.peec
+awk -F, 'BEGIN { PI = atan2(0, -1) } NR > 1 {
+	f = $1 + 0;
+	for (i = 1; i <= 2; i++) for (j = 1; j <= 2; j++) {
+		mg = 0.02 + (0.02 * i) + (0.05 * j); ph = ((20 * i) - (35 * j) + (0.9 * f / 1e6)) * PI / 180;
+		R[i, j] = mg * cos(ph); I[i, j] = mg * sin(ph)
+	}
+	t = 0; mxs = 0;
+	for (i = 1; i <= 2; i++) for (j = 1; j <= 2; j++) { a2 = (R[i, j] ^ 2) + (I[i, j] ^ 2); t += a2; if (sqrt(a2) > mxs) mxs = sqrt(a2) }
+	# det S = S11 S22 - S12 S21
+	dr = (R[1, 1] * R[2, 2]) - (I[1, 1] * I[2, 2]) - ((R[1, 2] * R[2, 1]) - (I[1, 2] * I[2, 1]));
+	di = (R[1, 1] * I[2, 2]) + (I[1, 1] * R[2, 2]) - ((R[1, 2] * I[2, 1]) + (I[1, 2] * R[2, 1]));
+	sv = sqrt((t + sqrt((t * t) - (4 * ((dr * dr) + (di * di))))) / 2);
+	as = sqrt(((R[1, 2] - R[2, 1]) ^ 2) + ((I[1, 2] - I[2, 1]) ^ 2)) / mxs;
+	e = $2 - sv; if (e < 0) e = -e; if (!(e <= mx)) mx = e;
+	d = $3 - as; if (d < 0) d = -d; if (!(d <= dx)) dx = d; n++
+} END {
+	ok = (n == 3) && (mx <= 1e-9) && (dx <= 1e-6);
+	printf "%-24s freqs=%d max|ds|=%.3e max|dasym|=%.3e -> %s (<= 1e-9 / 1e-6)\n", "passivity 2x2 closed", n, mx, dx, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/passivity.csv" || status=1
+# (5) PEEC の多ポート (地板上の 4 ポート) : 受動かつ相反
+sed 's/^end$/passivity = 1\nend/' "$SRC/mm_twinline.peec" > "$WORK/pv_twin.peec"
+run pv_twin.peec
+awk -F, 'NR > 1 { if (!($2 <= mx)) mx = $2; if (!($3 <= ax)) ax = $3; n++ } END {
+	ok = (n > 0) && (mx <= 1 + 1e-9) && (ax <= 1e-12);
+	printf "%-24s freqs=%d max sigma=%.10f asym=%.3e -> %s (<= 1 / 1e-12)\n", "passivity PEEC 4-port", n, mx, ax, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/passivity.csv" || status=1
+# (6) 既定で無効、passivity = 2 は拒否
+rm -f "$WORK/passivity.csv"
+sed '/^passivity = /d' "$SRC/passivity_line.peec" > "$WORK/pv_off.peec"
+run pv_off.peec
+sed 's/^passivity = 1$/passivity = 2/' "$SRC/passivity_line.peec" > "$WORK/pv_bad.peec"
+if [ ! -f "$WORK/passivity.csv" ] && ! (cd "$WORK" && "$PEEC" -n 1 pv_bad.peec > pv_bad.out 2>&1); then
+	printf "%-24s -> OK (no passivity.csv without the key, passivity = 2 rejected)\n" "passivity default/guard"
+else
+	printf "%-24s -> NG\n" "passivity default/guard" >&2
+	status=1
+fi
+
 echo "--- HDF5 converter (tools/peec2h5.py)"
 # ソルバー本体は依存ゼロなので、変換スクリプトは numpy + h5py がある環境
 # でだけ検証する (無ければスキップ : CI の 3 OS には入れない)。

@@ -200,6 +200,122 @@ S は電力波の定義でポートごとの z0 を使う (solve.c の z_to_s) �
 オプション行の R はポートごとの基準が [Reference] にあるときは無視される仕様だが、
 1.1 の読み手のために port#1 の値を書く。
 */
+/*
+受動性・相反性の検査 (passivity = 1 → passivity.csv と peec.log)
+
+受動な回路網 (実の基準抵抗の電力波) では入射電力 |a|^2 以上の電力が出てこない :
+|b|^2 = a^H S^H S a <= |a|^2、すなわち S の最大特異値 sigma_max <= 1。
+sigma_max^2 は エルミート半正定値 A = S^H S の最大固有値なので、べき乗法の
+Rayleigh 商で求める (A >= 0 なので Rayleigh 商は単調に増えて lambda_max に
+収束する。固有値が縮退していても値は正しい。ポート数は小さいので反復は安い)。
+遅延ありの PEEC は高い周波数で受動性を失うことが知られていて、sparam で読んだ
+測定データも雑音で sigma_max > 1 になり得るので、その確認に使う。
+
+相反性は max_ij |S_ij - S_ji| / max_ij |S_ij|。相反な回路 (R / L / C / 線路 /
+PEEC) では丸め誤差、非相反な sparam を含むとその大きさが出る。
+*/
+static double smax_sv(const d_complex_t *s, int n, d_complex_t *a, d_complex_t *x, d_complex_t *y)
+{
+	// A = S^H S
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < n; j++) {
+			d_complex_t t = d_complex(0, 0);
+			for (int k = 0; k < n; k++) {
+				t = d_add(t, d_mul(d_conj(s[(k * n) + i]), s[(k * n) + j]));
+			}
+			a[(i * n) + j] = t;
+		}
+	}
+	// 初期ベクトルは固有ベクトルに直交しにくい非対称な値
+	for (int i = 0; i < n; i++) {
+		x[i] = d_complex(1 + (0.3183098861837907 * i), 0.1 * i);
+	}
+	double lam = 0;
+	for (int it = 0; it < 500; it++) {
+		double nx = 0;
+		for (int i = 0; i < n; i++) {
+			nx += d_norm(x[i]);
+		}
+		nx = sqrt(nx);
+		if (!(nx > 0)) return 0;
+		for (int i = 0; i < n; i++) {
+			x[i] = d_rmul(1 / nx, x[i]);
+		}
+		double rq = 0;
+		for (int i = 0; i < n; i++) {
+			d_complex_t t = d_complex(0, 0);
+			for (int j = 0; j < n; j++) {
+				t = d_add(t, d_mul(a[(i * n) + j], x[j]));
+			}
+			y[i] = t;
+			rq += d_mul(d_conj(x[i]), t).r;
+		}
+		const double prev = lam;
+		lam = rq;
+		for (int i = 0; i < n; i++) {
+			x[i] = y[i];
+		}
+		if ((it > 2) && (fabs(lam - prev) <= 1e-15 * fabs(lam))) break;
+	}
+	return sqrt((lam > 0) ? lam : 0);
+}
+
+int output_passivity(const peec_t *p, const char *fn, FILE *fp_log)
+{
+	if (!p->passchk) return 0;
+
+	FILE *fp = fopen(fn, "w");
+	if (fp == NULL) {
+		printf("*** %s open error\n", fn);
+		return 1;
+	}
+	const int n = p->nport;
+	d_complex_t *a = (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t));
+	d_complex_t *x = (d_complex_t *)malloc((size_t)n * sizeof(d_complex_t));
+	d_complex_t *y = (d_complex_t *)malloc((size_t)n * sizeof(d_complex_t));
+
+	fprintf(fp, "frequency[Hz],sigma_max,asymmetry\n");
+	fprintf(fp_log, "\n=== passivity (sigma_max of S, passive if <= 1) / reciprocity (max|S-S^T|/max|S|) ===\n");
+	fprintf(fp_log, "  frequency[Hz]      sigma_max      asymmetry\n");
+	double worst = 0, fworst = 0, aworst = 0;
+	int nviol = 0;
+	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
+		const double f = freq_at(p, ifreq);
+		const d_complex_t *s = &p->smat[ZIDX(p, ifreq, 0, 0)];
+		const double sv = smax_sv(s, n, a, x, y);
+		double smx = 0, dmx = 0;
+		for (int i = 0; i < n; i++) {
+			for (int j = 0; j < n; j++) {
+				const double v = d_abs(s[(i * n) + j]);
+				if (v > smx) smx = v;
+				const double d = d_abs(d_sub(s[(i * n) + j], s[(j * n) + i]));
+				if (d > dmx) dmx = d;
+			}
+		}
+		const double asym = (smx > 0) ? (dmx / smx) : 0;
+		fprintf(fp, "%.9e,%.15e,%.6e\n", f, sv, asym);
+		fprintf(fp_log, "  %.6e  %.10f  %.3e%s\n", f, sv, asym, (sv > 1 + 1e-9) ? "  *** not passive" : "");
+		if ((ifreq == 0) || (sv > worst)) {
+			worst = sv;
+			fworst = f;
+		}
+		if (asym > aworst) aworst = asym;
+		if (sv > 1 + 1e-9) nviol++;
+	}
+	fprintf(fp_log, "passivity : max sigma_max = %.10f at %.6e Hz, %d of %d frequencies above 1 (+1e-9) -> %s\n",
+		worst, fworst, nviol, p->nfreq, nviol ? "NOT passive" : "passive");
+	fprintf(fp_log, "reciprocity : max asymmetry = %.3e%s\n", aworst, (aworst > 1e-6) ? " (non-reciprocal)" : "");
+	if (nviol) {
+		printf("*** warning : S is not passive at %d frequencies (max sigma_max = %.6f at %.6e Hz)\n",
+			nviol, worst, fworst);
+	}
+	free(a);
+	free(x);
+	free(y);
+	fclose(fp);
+	return 0;
+}
+
 int output_touchstone2(const peec_t *p, const char *fn)
 {
 	const int np = p->nport;

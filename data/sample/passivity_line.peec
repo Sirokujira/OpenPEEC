@@ -1,0 +1,26 @@
+# 検証 (bq) : 受動性・相反性の検査 (passivity = 1 → passivity.csv)
+#   75 ohm の整合した損失線路 (片道 3 dB、遅延 2 ns) を 75 ohm のポートで測る 2 ポート。
+#   S = [[0, T], [T, 0]]、T = 10^(-3/20) e^{-j w td} なので S^H S = |T|^2 I で、
+#   最大特異値は周波数に依らず sigma_max = 10^(-3/20) = 0.70794578438413791
+#   (受動、損失の分だけ 1 より小さい)。相反 (S12 = S21) なので非対称性は丸め誤差だけ。
+#
+#   peec_check.sh の判定 :
+#   (1) sigma_max = 10^(-3/20) (10 周波数、1e-12)、非対称性 <= 1e-12、ログが passive
+#   (2) 無損失線路 (sparam_line.s2p を 2 ポートで測る) : S はユニタリなので sigma_max = 1
+#       (ファイルの S が 12 桁なので 1e-9)
+#   (3) 増幅器のファイル S = [[0, 0], [2, 0]] : sigma_max = 2、非対称性 = 1、
+#       ログが NOT passive で警告を出す (受動性を失った入力の検出)
+#   (4) 一般の非相反な 2 ポート (sparam の往復の判定と同じ S) : 2x2 の閉形式
+#       sigma_max^2 = (T + sqrt(T^2 - 4 |det S|^2))/2、T = Σ|S_ij|^2 と一致 (1e-9)。
+#       非対称性 max|S12 - S21|/max|S_ij| も閉形式と一致。べき乗法の番人
+#   (5) PEEC の多ポート (地板上の 4 ポート mm_twinline) が受動 (sigma_max <= 1) かつ
+#       相反 (1e-12)
+#   (6) キーが無ければ passivity.csv を作らない、passivity = 2 は拒否
+OpenPEEC 1 0
+title = matched lossy line, passivity check
+passivity = 1
+tline = 1 0 2 0 75 2e-9 3
+port = 1 0 75
+port = 2 0 75
+frequency = 1e8 1e9 9
+end
