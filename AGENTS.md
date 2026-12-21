@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、279 判定)
+# 検証 (解析解・文献値との比較、286 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 279 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 286 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -73,7 +73,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/hmatrix.c` | Lp / P の H 行列圧縮 (クラスタツリー + ACA、compression = 1) |
 | `src/precond.c` | 葉ブロック消去 + 回路 Schur 補元の前処理 (compression = 1) |
 | `src/solve.c` | 周波数掃引、Z → S 変換 |
-| `src/output.c` | `peec.log` の表、`zin.csv`、Touchstone `peec.sNp` / 2.0 `peec.ts`、混合モード `mixed.csv`、`dist.csv` |
+| `src/output.c` | `peec.log` の表、`zin.csv`、Touchstone `peec.sNp` / 2.0 `peec.ts`、受動性 `passivity.csv`、混合モード `mixed.csv`、`dist.csv` |
 | `src/farfield.c` | 遠方界後処理 (`farfield` → `far.csv`、D / G / 放射効率。平面波の散乱界・RCS・光学定理 → `farpw.csv`) |
 | `src/nearfield.c` | 近傍界後処理 (`nearfield` → `near.csv` / 平面波の全界 `nearpw.csv`、E / H の遅延ポテンシャル) |
 | `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換) |
@@ -336,6 +336,14 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     `sparam interpolation` / `sparam = tline (dipole)` / `sparam compress = dense` /
     `sparam parser guard` / `sparam Z 1.1 (R 50)` / `sparam Y 2.0 Upper` /
     `sparam Z normalization`)
+25. **受動性は S の最大特異値、べき乗法の Rayleigh 商で求める (passivity = 1)** —
+    σ_max² は A = SᴴS (エルミート半正定値) の最大固有値。A ≥ 0 なので Rayleigh 商は
+    単調に λ_max へ収束し、固有値が縮退しても値は正しい。判定は σ_max ≤ 1 + 1e-9。
+    最大の |S_ij| や対角の |S_ii| で代用すると非相反・非対称な S で過小評価する
+    (2x2 の閉形式 σ² = (T + √(T² − 4|det S|²))/2 との比較が番人)。後処理なので
+    Zin や S は変わらない。
+    (`passivity 3dB line` / `passivity lossless` / `passivity amplifier` /
+    `passivity 2x2 closed` / `passivity PEEC 4-port`)
 
 ## メモリ
 

@@ -899,6 +899,14 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "grading")) {
 			p->grading = atoi(token[2]);
 		}
+		else if (!strcmp(strkey, "passivity")) {
+			// passivity = 1 : S の最大特異値 (受動性) と max|S - S^T| (相反性) を出す
+			p->passchk = atoi(token[2]);
+			if ((p->passchk != 0) && (p->passchk != 1)) {
+				printf(errfmt2, "passivity");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "touchstone")) {
 			// touchstone = 1 (peec.sNp のみ、既定) | 2 (Touchstone 2.0 の peec.ts も書く)
 			p->tsver = atoi(token[2]);

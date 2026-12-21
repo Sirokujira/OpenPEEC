@@ -735,6 +735,30 @@ Y / Z のファイルは同じ行に `V_i − Σ_j Z_ij I_j = 0` / `Σ_j Y_ij V_
 `sparam Y 2.0 Upper` / `sparam Y 1.1 (R 25)` (星形回路の閉形式の Z / Y を読んで
 解いた S から Z を組み直す : 実測 2.7e-10) / `sparam Z normalization`
 
+## (26) 受動性は S の最大特異値をべき乗法で求める (passivity = 1)
+
+`passivity = 1` (output.c の `output_passivity()`) は後処理なので、壊れても Zin や
+S は変わらない。`passivity.csv` とログの判定だけが静かに狂う。守るべき約束は 3 つ。
+
+- **受動性の指標は最大特異値 σ_max(S)**。実の基準抵抗の電力波で
+  |b|² = aᴴSᴴSa ≤ |a|² が受動の定義なので、max|S_ij| や max|S_ii| ではなく
+  SᴴS の最大固有値の平方根。非相反・非対称な S では要素の最大値が σ_max を
+  過小評価する。
+- **べき乗法の Rayleigh 商**。A = SᴴS はエルミート半正定値なので Rayleigh 商は
+  単調に λ_max へ収束し、最大固有値が縮退していても (ユニタリな S、整合した
+  線路) 値は正しい。初期ベクトルは固有ベクトルに直交しにくい非対称な値にする
+  (全成分 1 だと対称な回路で上位の固有ベクトルに直交し得る)。
+- **判定の閾値は 1 + 1e-9**。無損失の回路は丸めで 1 をわずかに超える
+  (無損失線路で 1 + 2e-13)。
+
+相反性は max|S_ij − S_ji| / max|S_ij|。R / L / C / 線路 / PEEC は丸め誤差になる
+(Lp と P の対称性、不変条件 8 の鏡像の対称性の確認にもなる)。
+
+**番人**: `passivity 3dB line` (σ = 10^(−3/20)) / `passivity lossless`
+(ユニタリで σ = 1) / `passivity amplifier` (σ = 2、非対称性 1) /
+`passivity violation` (警告) / `passivity 2x2 closed` (一般の非相反な 2 ポートの
+閉形式 : べき乗法の番人) / `passivity PEEC 4-port` / `passivity default/guard`
+
 ## 並列化
 
 `lp_fill` / `pot_fill` / 近傍界の観測点ループは OpenMP 並列。並列ループ内で
