@@ -759,6 +759,28 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 `passivity violation` (警告) / `passivity 2x2 closed` (一般の非相反な 2 ポートの
 閉形式 : べき乗法の番人) / `passivity PEEC 4-port` / `passivity default/guard`
 
+## (27) vector fitting の基底・極の同定行列・規格化の組 (vectfit)
+
+`vectfit` (vfit.c の `output_vectfit()`) は後処理なので、壊れても Zin や S は
+変わらない。`vfit.csv` の極と留数だけが静かに狂う。守るべき約束は 4 つ。
+
+- **共役対の基底と同定行列は組で決まる**。対 a = α + jβ, a* の基底は
+  φ1 = 1/(s−a) + 1/(s−a*)、φ2 = j/(s−a) − j/(s−a*) で、σ(s) = d̃ + c̃ᵀ(sI − A)⁻¹b が
+  Σ c̃ φ + d̃ と一致するのは A のブロック [[α, β], [−β, α]]、b = [2, 0] のとき
+  ((sI−A)⁻¹b = 2/((s−α)²+β²) [s−α, −β] が φ1, φ2 と一致)。片方だけ変えると
+  零点 (次の極) がずれ、反復が収束しない。留数は a に c1 + j c2、a* に c1 − j c2。
+- **規格化** : s は ω0 = 2π f_max で割って解き、出力で a·ω0、r·ω0、e/ω0 に戻す
+  (d はそのまま)。戻し忘れても rms 誤差 (規格化した空間で計算) は小さいまま。
+- **S には e を付けない** (S は有界)。Y / Z は s e が要る (容量の Y = sC、
+  インダクタの Z = sL)。
+- **不安定な極は折り返す** (Re a > 0 → −Re a)。固有値の共役対は数値誤差でずれるので
+  虚部の順位で組み合わせて平均し、組めない残りは実の極にする (極の総数を保つ)。
+
+**番人**: `vectfit pi S` (π 型回路の極・留数・d の閉形式と、vfit.csv から組み立てた
+モデルを閉形式の S と比べる : 書式と ω0 の戻しの番人) / `vectfit pi Y` (Y = Z⁻¹ の
+経路、e = C) / `vectfit RLC S real` (実の極 2 個) / `vectfit RLC Z` (d = R、e = L) /
+`vectfit PEEC poles` / `vectfit PEEC rms` / `vectfit default/guard`
+
 ## 並列化
 
 `lp_fill` / `pot_fill` / 近傍界の観測点ループは OpenMP 並列。並列ループ内で

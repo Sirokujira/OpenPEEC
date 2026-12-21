@@ -2828,6 +2828,151 @@ else
 	status=1
 fi
 
+echo "--- rational approximation (vectfit)"
+# (br) vectfit_pi.peec の先頭コメント。期待値はすべて閉形式
+# vfload : vfit.csv を読む awk の共通部 (極 P、留数 R[i,j,n]、定数項 D / E)
+VFLOAD='$1 == "pole" { np++; PR[$4] = $5 + 0; PI_[$4] = $6 + 0 }
+$1 == "residue" { RR[$2, $3, $4] = $5 + 0; RI[$2, $3, $4] = $6 + 0 }
+$1 == "d" { D[$2, $3] = $5 + 0 }
+$1 == "e" { E[$2, $3] = $5 + 0 }
+function near(re, im,   n, b, bd, dd) { b = 0; bd = -1; for (n = 1; n <= np; n++) { dd = ((PR[n] - re) ^ 2) + ((PI_[n] - im) ^ 2); if ((bd < 0) || (dd < bd)) { bd = dd; b = n } } return b }
+function ab(x) { return (x < 0) ? -x : x }'
+# (1) π 型回路の S、3 極
+cp "$SRC/vectfit_pi.peec" "$WORK/"
+run vectfit_pi.peec
+awk -F, "$VFLOAD"'
+END {
+	z0 = 50; C = 10e-12; L = 100e-9; PI = atan2(0, -1);
+	# 極 : pe = -1/(z0 C)、po = (-1 ± j)/(2 z0 C)
+	er[1] = -1 / (z0 * C); ei[1] = 0;
+	er[2] = -1 / (2 * z0 * C); ei[2] = 1 / (2 * z0 * C);
+	er[3] = er[2]; ei[3] = -ei[2];
+	mp = 0; mr = 0; md = 0;
+	for (k = 1; k <= 3; k++) {
+		n = near(er[k], ei[k]); idx[k] = n;
+		e = sqrt(((PR[n] - er[k]) ^ 2) + ((PI_[n] - ei[k]) ^ 2)) / sqrt((er[k] ^ 2) + (ei[k] ^ 2));
+		if (!(e <= mp)) mp = e;
+	}
+	# 留数 : Se は pe に 2/(z0 C)、So は po に po/(j z0 C Im po) = (Im po - j Re po)/(z0 C Im po)
+	for (i = 1; i <= 2; i++) for (j = 1; j <= 2; j++) {
+		sg = (i == j) ? 1 : -1;
+		x[1] = 0.5 * 2 / (z0 * C); y[1] = 0;
+		for (k = 2; k <= 3; k++) { x[k] = sg * 0.5 * (ei[k] / (z0 * C * ei[k])); y[k] = sg * 0.5 * (-er[k] / (z0 * C * ei[k])) }
+		for (k = 1; k <= 3; k++) {
+			n = idx[k]; e = sqrt(((RR[i, j, n] - x[k]) ^ 2) + ((RI[i, j, n] - y[k]) ^ 2)) / 2e9;
+			if (!(e <= mr)) mr = e;
+		}
+		e = ab(D[i, j] - ((i == j) ? -1 : 0)); if (!(e <= md)) md = e;
+		e = ab(E[i, j]); if (!(e <= md)) md = e;
+	}
+	# モデルを 41 周波数で閉形式の S と比べる
+	mm = 0; nf = 0;
+	for (q = 0; q <= 40; q++) {
+		f = 1e6 * (1000 ^ (q / 40)); w = 2 * PI * f;
+		# Se = (1 - j w z0 C)/(1 + j w z0 C)
+		a = w * z0 * C; ser = (1 - a * a) / (1 + a * a); sei = -2 * a / (1 + a * a);
+		# So = (1 - z0 Yo)/(1 + z0 Yo)、z0 Yo = j b、b = z0 (w C - 2/(w L))
+		b = z0 * ((w * C) - (2 / (w * L))); sor = (1 - b * b) / (1 + b * b); soi = -2 * b / (1 + b * b);
+		for (i = 1; i <= 2; i++) for (j = 1; j <= 2; j++) {
+			sg = (i == j) ? 1 : -1;
+			xr = 0.5 * (ser + sg * sor); xi = 0.5 * (sei + sg * soi);
+			mr_ = D[i, j]; mi_ = w * E[i, j];
+			for (n = 1; n <= np; n++) {
+				# r / (j w - p)
+				dr = -PR[n]; di = w - PI_[n]; dd = (dr * dr) + (di * di);
+				mr_ += ((RR[i, j, n] * dr) + (RI[i, j, n] * di)) / dd;
+				mi_ += ((RI[i, j, n] * dr) - (RR[i, j, n] * di)) / dd;
+			}
+			e = sqrt(((mr_ - xr) ^ 2) + ((mi_ - xi) ^ 2)); if (!(e <= mm)) mm = e;
+		}
+		nf++;
+	}
+	ok = (np == 3) && (nf == 41) && (mp <= 1e-9) && (mr <= 1e-9) && (md <= 1e-9) && (mm <= 1e-9);
+	printf "%-24s poles=%d pole=%.2e residue=%.2e d=%.2e model=%.2e -> %s (<= 1e-9)\n", "vectfit pi S", np, mp, mr, md, mm, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/vfit.csv" || status=1
+# (2) 同じ回路の Y、1 極 : Y11 = sC + 1/(sL)、Y21 = -1/(sL)
+sed 's/^vectfit = 3$/vectfit = 1 Y/' "$SRC/vectfit_pi.peec" > "$WORK/vf_piy.peec"
+run vf_piy.peec
+awk -F, "$VFLOAD"'
+END {
+	C = 10e-12; L = 100e-9; me = 0;
+	for (i = 1; i <= 2; i++) for (j = 1; j <= 2; j++) {
+		sg = (i == j) ? 1 : -1;
+		e = sqrt(((RR[i, j, 1] - sg / L) ^ 2) + (RI[i, j, 1] ^ 2)) * L; if (!(e <= me)) me = e;
+		e = ((i == j) ? ab(E[i, j] - C) : ab(E[i, j])) / C; if (!(e <= me)) me = e;
+		e = ab(D[i, j]); if (!(e <= me)) me = e;
+	}
+	p = sqrt((PR[1] ^ 2) + (PI_[1] ^ 2));
+	ok = (np == 1) && (p <= 1) && (me <= 1e-9);
+	printf "%-24s |pole|=%.2e rad/s max rel=%.2e -> %s (<= 1 / 1e-9)\n", "vectfit pi Y", p, me, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/vfit.csv" || status=1
+# (3) 過減衰の直列 RLC の S、2 極 (実の極 2 個)
+sed 's/^frequency.*/vectfit = 2\nfrequency = 1e5 1e8 100 log/' "$SRC/rlc_series.peec" > "$WORK/vf_rlc.peec"
+run vf_rlc.peec
+awk -F, "$VFLOAD"'
+END {
+	R = 50; L = 1e-6; C = 1e-9; z0 = 50;
+	b = (R + z0) / L; c = 1 / (L * C); dq = sqrt((b * b) - (4 * c));
+	p[1] = (-b + dq) / 2; p[2] = (-b - dq) / 2; me = 0;
+	for (k = 1; k <= 2; k++) {
+		n = near(p[k], 0); o = 3 - k;
+		r = -(2 * z0 / L) * p[k] / (p[k] - p[o]);
+		e = sqrt(((PR[n] - p[k]) ^ 2) + (PI_[n] ^ 2)) / ab(p[k]); if (!(e <= me)) me = e;
+		e = sqrt(((RR[1, 1, n] - r) ^ 2) + (RI[1, 1, n] ^ 2)) / ab(r); if (!(e <= me)) me = e;
+	}
+	e = ab(D[1, 1] - 1); if (!(e <= me)) me = e;
+	ok = (np == 2) && (me <= 1e-9);
+	printf "%-24s poles=%.6e %.6e max rel=%.2e -> %s (<= 1e-9)\n", "vectfit RLC S real", PR[1], PR[2], me, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/vfit.csv" || status=1
+# (4) 同じ直列 RLC の Z、1 極 : Z = R + sL + 1/(sC)
+sed 's/^frequency.*/vectfit = 1 Z\nfrequency = 1e5 1e8 100 log/' "$SRC/rlc_series.peec" > "$WORK/vf_rlcz.peec"
+run vf_rlcz.peec
+awk -F, "$VFLOAD"'
+END {
+	R = 50; L = 1e-6; C = 1e-9;
+	e1 = sqrt(((RR[1, 1, 1] - 1 / C) ^ 2) + (RI[1, 1, 1] ^ 2)) * C;
+	e2 = ab(D[1, 1] - R) / R; e3 = ab(E[1, 1] - L) / L;
+	me = e1; if (e2 > me) me = e2; if (e3 > me) me = e3;
+	p = sqrt((PR[1] ^ 2) + (PI_[1] ^ 2));
+	ok = (np == 1) && (p <= 1) && (me <= 1e-9) && (me == me);
+	printf "%-24s |pole|=%.2e 1/C,R,L max rel=%.2e -> %s (<= 1 / 1e-9)\n", "vectfit RLC Z", p, me, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/vfit.csv" || status=1
+# (5) PEEC の構造 : 半波長ダイポール付近の S を 12 極で
+sed -e 's/^frequency.*/frequency = 1e7 4e8 100/' -e 's/^end$/vectfit = 12\nend/' "$SRC/dipole_full.peec" > "$WORK/vf_dip.peec"
+run vf_dip.peec
+awk -F, '$1 == "pole" { n++; if (!($5 < 0)) u++ } END {
+	ok = (n == 12) && (u == 0); printf "%-24s poles=%d unstable=%d -> %s\n", "vectfit PEEC poles", n, u, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' "$WORK/vfit.csv" || status=1
+vfrel="$(sed -n 's/^vectfit : S, 12 poles, .*(relative \([^)]*\)).*/\1/p' "$log")"
+awk -v r="$vfrel" 'BEGIN {
+	ok = (r != "") && (r + 0 <= 1e-5); printf "%-24s relative rms=%s -> %s (<= 1e-5)\n", "vectfit PEEC rms", r, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' || status=1
+# (6) 既定で無効、不正な入力は拒否
+rm -f "$WORK/vfit.csv"
+sed '/^vectfit = /d' "$SRC/vectfit_pi.peec" > "$WORK/vf_off.peec"
+run vf_off.peec
+vfbad=0
+for v in "vectfit = 0" "vectfit = 3 H" "vectfit = 3 S 0" "vectfit = 300"; do
+	sed "s/^vectfit = 3\$/$v/" "$SRC/vectfit_pi.peec" > "$WORK/vf_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 vf_bad.peec > vf_bad.out 2>&1) && vfbad=1
+done
+sed -e 's/^vectfit = 3$/vectfit = 10/' -e 's/^frequency.*/frequency = 1e6 1e9 10 log/' "$SRC/vectfit_pi.peec" > "$WORK/vf_bad.peec"
+(cd "$WORK" && "$PEEC" -n 1 vf_bad.peec > vf_bad.out 2>&1) && vfbad=1
+grep -q 'need at least 12 frequencies' "$WORK/vf_bad.out" || vfbad=1
+printf 'OpenPEEC 1 0\ntitle = singular Z\nresistor = 1 0 50\nport = 1 0 50\nport = 1 0 50\nvectfit = 1 Y\nfrequency = 1e6 1e7 5\nend\n' > "$WORK/vf_bad.peec"
+(cd "$WORK" && "$PEEC" -n 1 vf_bad.peec > vf_bad.out 2>&1) && vfbad=1
+grep -q 'Z is singular' "$WORK/vf_bad.out" || vfbad=1
+if [ ! -f "$WORK/vfit.csv" ] && [ "$vfbad" = 0 ]; then
+	printf "%-24s -> OK (no vfit.csv without the key, 6 invalid inputs rejected)\n" "vectfit default/guard"
+else
+	printf "%-24s -> NG\n" "vectfit default/guard" >&2
+	status=1
+fi
+
 echo "--- HDF5 converter (tools/peec2h5.py)"
 # ソルバー本体は依存ゼロなので、変換スクリプトは numpy + h5py がある環境
 # でだけ検証する (無ければスキップ : CI の 3 OS には入れない)。

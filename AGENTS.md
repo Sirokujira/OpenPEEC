@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、286 判定)
+# 検証 (解析解・文献値との比較、293 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 286 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 293 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -65,6 +65,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) の結合 K / X、平面波の右辺と遠方界の傾斜関数の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
 | `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (sparam) の読み込みと周波数補間 |
+| `src/vfit.c` | 有理関数近似 (vectfit → vfit.csv、vector fitting : 緩和版 + fast VF、Householder QR と Hessenberg + 複素 QR 法の固有値) |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
 | `src/lu.c` | 複素 LU 分解 (部分ピボット) |
@@ -344,6 +345,13 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     Zin や S は変わらない。
     (`passivity 3dB line` / `passivity lossless` / `passivity amplifier` /
     `passivity 2x2 closed` / `passivity PEEC 4-port`)
+26. **vectfit の基底は実の留数を持つ形、共役対の留数は c1 ± j c2 (vectfit)** —
+    共役対 a, a* の基底は φ1 = 1/(s−a) + 1/(s−a*)、φ2 = j/(s−a) − j/(s−a*) で、
+    極の同定の行列は A = [[α, β], [−β, α]]、b = [2, 0] (この組でないと σ の零点が
+    ずれる)。s は ω_max で規格化して解き、出力で a·ω0、r·ω0、e/ω0 に戻す。
+    S には e を付けない (S は有界)。後処理なので Zin や S は変わらない。
+    (`vectfit pi S` / `vectfit pi Y` / `vectfit RLC S real` / `vectfit RLC Z` /
+    `vectfit PEEC poles` / `vectfit PEEC rms`)
 
 ## メモリ
 
