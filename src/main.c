@@ -170,6 +170,10 @@ int main(int argc, char *argv[])
 	if (peec.vfnp > 0) {
 		strcat(str, ", ");
 		strcat(str, FN_VF);
+		if (peec.vfspice) {
+			strcat(str, ", ");
+			strcat(str, FN_VFCIR);
+		}
 	}
 	if (peec.nnf > 0) {
 		strcat(str, ", ");

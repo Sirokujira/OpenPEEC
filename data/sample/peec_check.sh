@@ -2973,6 +2973,117 @@ else
 	status=1
 fi
 
+echo "--- rational macromodel netlist (vfspice = 1)"
+# (bs) vectfit_pi.peec の先頭コメント (7) - (11)。vfit.cir を awk の節点解析で解く
+# cirz <cir> <zin.csv> <label> <tol> <点数> : サブサーキットの R / L / C 行だけから節点
+#      アドミタンス行列を作り、各ポートに 1 A を注入した Zin を zin.csv と比べる。
+#      未知の行・重複した素子名は失敗。内部節点を先に消去する (端子は最後)
+cirz() {
+	awk -v lb="$3" -v tol="$4" -v want="$5" '
+	FNR == NR {
+		if ($1 ~ /^\*/) next;
+		if ($1 == ".subckt") { np = NF - 3; for (i = 1; i <= np; i++) term[$(i + 2)] = i; ref = $NF; next }
+		if ($1 == ".ends") { ended = 1; next }
+		t = substr($1, 1, 1);
+		if (((t != "R") && (t != "L") && (t != "C")) || (NF != 4) || ($1 in seen)) bad = 1;
+		seen[$1] = 1; ne++; ty[ne] = t; na[ne] = $2; nb[ne] = $3; va[ne] = $4 + 0;
+		for (q = 2; q <= 3; q++) if (($q != ref) && !($q in term) && !($q in id)) id[$q] = ++ni;
+		next
+	}
+	FNR == 1 {
+		n = ni + np; id[ref] = 0;
+		for (s in term) id[s] = ni + term[s];
+		split($0, junk, ","); next
+	}
+	{
+		split($0, c, ","); port = c[1] + 0; f = c[2]; w = 8 * atan2(1, 1) * f;
+		split("", A); split("", B);
+		for (e = 1; e <= ne; e++) {
+			gr = 0; gi = 0;
+			if (ty[e] == "R") gr = 1 / va[e]; else if (ty[e] == "L") gi = -1 / (w * va[e]); else gi = w * va[e];
+			a = id[na[e]]; b = id[nb[e]];
+			if (a) { A[a, a] += gr; B[a, a] += gi }
+			if (b) { A[b, b] += gr; B[b, b] += gi }
+			if (a && b) { A[a, b] -= gr; B[a, b] -= gi; A[b, a] -= gr; B[b, a] -= gi }
+		}
+		for (i = 1; i <= n; i++) { xr[i] = 0; xi[i] = 0 }
+		xr[ni + port] = 1;
+		for (k = 1; k < n; k++) {
+			dd = (A[k, k] ^ 2) + (B[k, k] ^ 2); m = 0;
+			for (j = k + 1; j <= n; j++) if ((k, j) in A) col[++m] = j;
+			for (i = k + 1; i <= n; i++) if ((i, k) in A) {
+				fr = ((A[i, k] * A[k, k]) + (B[i, k] * B[k, k])) / dd; fi = ((B[i, k] * A[k, k]) - (A[i, k] * B[k, k])) / dd;
+				for (q = 1; q <= m; q++) {
+					j = col[q];
+					A[i, j] -= (fr * A[k, j]) - (fi * B[k, j]); B[i, j] -= (fr * B[k, j]) + (fi * A[k, j]);
+				}
+				tr = xr[k]; ti = xi[k]; xr[i] -= (fr * tr) - (fi * ti); xi[i] -= (fr * ti) + (fi * tr);
+			}
+		}
+		for (i = n; i >= ni + 1; i--) {
+			tr = xr[i]; ti = xi[i];
+			for (j = i + 1; j <= n; j++) if ((i, j) in A) { tr -= (A[i, j] * xr[j]) - (B[i, j] * xi[j]); ti -= (A[i, j] * xi[j]) + (B[i, j] * xr[j]) }
+			dd = (A[i, i] ^ 2) + (B[i, i] ^ 2);
+			xr[i] = ((tr * A[i, i]) + (ti * B[i, i])) / dd; xi[i] = ((ti * A[i, i]) - (tr * B[i, i])) / dd;
+		}
+		er = sqrt(((xr[ni + port] - c[3]) ^ 2) + ((xi[ni + port] - c[4]) ^ 2)) / sqrt((c[3] ^ 2) + (c[4] ^ 2));
+		if (!(er <= mx)) mx = er; rows++
+	}
+	END {
+		ok = !bad && ended && (rows == want) && (mx <= tol);
+		printf "%-24s elements=%d rows=%d max|dZ/Z|=%.2e -> %s (<= %g)\n", lb, ne, rows, mx, ok ? "OK" : "NG", tol;
+		exit ok ? 0 : 1
+	}' "$1" "$2" || status=1
+}
+# (7) 直列 RLC の Y、2 極 : 共役対の枝が元の L / R / C そのものになる
+sed 's/^frequency.*/vectfit = 2 Y\nvfspice = 1\nfrequency = 1e5 1e8 100 log/' "$SRC/rlc_series.peec" > "$WORK/vs_rlc.peec"
+run vs_rlc.peec
+awk 'function rel(a, b) { a = (a - b) / b; return (a < 0) ? -a : a }
+/^L/ { nl++; me = rel($4, 1e-6) } /^R1_0/ { nr++; e = rel($4, 50); if (!(e <= me)) me = e }
+/^C1/ { nc++; e = rel($4, 1e-9); if (!(e <= me)) me = e } /^CE|^RD/ { nx++ }
+/^RP/ { v = ($4 < 0) ? -$4 : $4; if (v < 1e9) nx++ } END {
+	ok = (nl == 1) && (nr == 1) && (nc == 1) && (nx == 0) && (me <= 1e-9);
+	printf "%-24s L/R/C max rel=%.2e -> %s (<= 1e-9)\n", "vfspice RLC elements", me, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' "$WORK/vfit.cir" || status=1
+# (8) pi 型回路 : 直列枝 L、並列枝 C だけになり、Zin が元の回路と一致
+sed 's/^vectfit = 3$/vectfit = 1 Y\nvfspice = 1/' "$SRC/vectfit_pi.peec" > "$WORK/vs_pi.peec"
+run vs_pi.peec
+awk 'function rel(a, b) { a = (a - b) / b; return (a < 0) ? -a : a }
+/^L1_2/ { n++; e = rel($4, 100e-9); if (!(e <= me)) me = e } /^CE[12]_0/ { n++; e = rel($4, 10e-12); if (!(e <= me)) me = e }
+/^RD/ { n = -99 } END {
+	ok = (n == 3) && (me <= 1e-9);
+	printf "%-24s L/C/C max rel=%.2e -> %s (<= 1e-9)\n", "vfspice pi elements", me, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' "$WORK/vfit.cir" || status=1
+# (9) 遅延ありの半波長ダイポール (準静的な peec.cir では書けない)、14 極
+sed -e 's/^frequency.*/frequency = 5e7 8e8 60/' -e 's/^end$/vectfit = 14 Y\nvfspice = 1\nend/' "$SRC/dipole_halfwave.peec" > "$WORK/vs_dip.peec"
+run vs_dip.peec
+cirz "$WORK/vfit.cir" "$csv" "vfspice retarded dipole" 1e-6 61
+# (10) 地板上の 4 ポート (端子間の枝 6 本 + 基準への枝 4 本)、10 極
+sed -e 's/^frequency.*/frequency = 1e8 1e9 14/' -e 's/^end$/vectfit = 10 Y\nvfspice = 1\nend/' "$SRC/mm_twinline.peec" > "$WORK/vs_twin.peec"
+run vs_twin.peec
+cirz "$WORK/vfit.cir" "$csv" "vfspice 4-port" 1e-6 60
+# (11) 既定で無効、書けない入力は拒否
+rm -f "$WORK/vfit.cir"
+sed 's/^vfspice = 1$/vfspice = 0/' "$WORK/vs_pi.peec" > "$WORK/vs_off.peec"
+run vs_off.peec
+vsbad=0
+vsrej() {
+	(cd "$WORK" && "$PEEC" -n 1 vs_bad.peec > vs_bad.out 2>&1) && vsbad=1
+	grep -q "$1" "$WORK/vs_bad.out" || vsbad=1
+}
+sed 's/^vectfit = 1 Y$/vectfit = 3 S/' "$WORK/vs_pi.peec" > "$WORK/vs_bad.peec"; vsrej 'requires vectfit'
+sed '/^vectfit = /d' "$WORK/vs_pi.peec" > "$WORK/vs_bad.peec"; vsrej 'requires vectfit'
+sed 's/^vfspice = 1$/vfspice = 2/' "$WORK/vs_pi.peec" > "$WORK/vs_bad.peec"; vsrej 'invalid vfspice'
+sed 's/^port = 2 0 50$/port = 2 1 50/' "$WORK/vs_pi.peec" > "$WORK/vs_bad.peec"; vsrej 'share the negative node'
+printf '# Hz S RI R 50\n1e8 0 0 2 0 0 0 0 0\n3e8 0 0 2 0 0 0 0 0\n' > "$WORK/vs_amp.s2p"
+printf 'OpenPEEC 1 0\ntitle = amplifier\nsparam = vs_amp.s2p 1 0 2 0\nport = 1 0 50\nport = 2 0 50\nvectfit = 1 Y\nvfspice = 1\nfrequency = 1e8 3e8 4\nend\n' > "$WORK/vs_bad.peec"; vsrej 'not reciprocal'
+if [ ! -f "$WORK/vfit.cir" ] && [ "$vsbad" = 0 ]; then
+	printf "%-24s -> OK (no vfit.cir without the key, 5 invalid inputs rejected)\n" "vfspice default/guard"
+else
+	printf "%-24s -> NG\n" "vfspice default/guard" >&2
+	status=1
+fi
+
 echo "--- HDF5 converter (tools/peec2h5.py)"
 # ソルバー本体は依存ゼロなので、変換スクリプトは numpy + h5py がある環境
 # でだけ検証する (無ければスキップ : CI の 3 OS には入れない)。

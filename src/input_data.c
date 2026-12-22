@@ -908,6 +908,14 @@ int input_data(FILE *fp, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "vfspice")) {
+			// vfspice = 1 : vectfit = N Y の有理モデルを R / L / C のサブサーキットに書く
+			p->vfspice = atoi(token[2]);
+			if ((p->vfspice != 0) && (p->vfspice != 1)) {
+				printf(errfmt2, "vfspice");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "vectfit")) {
 			// vectfit = npoles [S|Y|Z] [iterations] : 掃引した S / Y / Z を共通の極の
 			// 有理関数に当てはめる (vfit.csv)
@@ -1073,6 +1081,20 @@ int input_data(FILE *fp, peec_t *p)
 		printf("*** vectfit : %d poles need at least %d frequencies (have %d)\n",
 			p->vfnp, p->vfnp + 2, p->nfreq);
 		return 1;
+	}
+	// vfspice : 端子間の枝に分けられるのは Y だけ。サブサーキットの基準端子は 1 個なので、
+	// 多ポートでは全ポートの負側の節点が共通であること
+	if (p->vfspice) {
+		if ((p->vfnp <= 0) || (p->vfpar != 'Y')) {
+			printf("%s\n", "*** vfspice = 1 requires vectfit = npoles Y");
+			return 1;
+		}
+		for (int i = 1; i < p->nport; i++) {
+			if (p->port[i].n2 != p->port[0].n2) {
+				printf("*** vfspice : ports 1 and %d must share the negative node\n", i + 1);
+				return 1;
+			}
+		}
 	}
 	// 誘電体は電位係数 (束縛電荷) が無いと意味を持たない
 	if ((p->ndiel > 0) && !p->capacitance) {

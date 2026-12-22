@@ -227,7 +227,9 @@ same portability rules, no external numerical libraries.
   掃引全体をファイルが覆っている必要があります。H / G パラメータと混合モードの
   ファイルは未対応です。
 - `vectfit` は掃引した結果に有理関数を当てはめて極・留数を出すだけで、受動性の
-  強制 (passivity enforcement) はせず、モデルを過渡応答や SPICE 出力には使いません。
+  強制 (passivity enforcement) はせず、モデルを過渡応答 (`transient`) には使いません。
+  `vfspice = 1` で SPICE に書き出したモデルも受動とは限らないので、時間領域の解析では
+  発散し得ます。有効なのは掃引した帯域の中だけです。
   重みは一様 (絶対誤差の最小二乗) なので、値の桁が大きく変わる Y / Z では小さい値の
   周波数の相対誤差が大きくなり得ます (有界な S の近似が既定なのはこのため)。
 - `skineffect` / `capacitance` / `retardation` は既定で無効です
@@ -331,7 +333,7 @@ same portability rules, no external numerical libraries.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値と比較、293 判定。許容は判定ごとに 1e-12 〜 3%)
+# 検証 (解析解・文献値と比較、298 判定。許容は判定ごとに 1e-12 〜 3%)
 # 実行ファイルは相対パスでもよい (スクリプトが絶対パスに直す)
 sh data/sample/peec_check.sh bin/peec /tmp/peec-check
 
@@ -416,6 +418,7 @@ peec [-n <threads>] input.peec
 | `peec.cir` | 準静的な PEEC 等価回路の SPICE ネットリスト (`spice = 1` 指定時のみ) |
 | `peec.ts` | S パラメータの Touchstone 2.0 形式 (`touchstone = 2` 指定時のみ。ポートごとの基準抵抗を `[Reference]` に全部記録、行列は行優先) |
 | `vfit.csv` | 有理関数近似の極・留数・定数項 (`vectfit` 指定時のみ)。列は `kind,i,j,n,re,im` で、`pole` 行 (極 a_n [1/s]、共役対は虚部正・負の順)、`residue` 行 (要素 (i, j) の極 n の留数 r [1/s × パラメータの単位])、`d` / `e` 行 (定数項と s の係数)。P_ij(jω) ≈ Σ_n r/(jω − a_n) + d + jω e |
+| `vfit.cir` | Y の有理モデルの SPICE サブサーキット `PEECFIT P1 ... PN REF` (`vfspice = 1` 指定時のみ)。R / L / C だけで、値は負になり得る |
 | `passivity.csv` | 周波数ごとの S の最大特異値 σ_max (受動なら ≤ 1) と非対称性 max\|S − Sᵀ\|/max\|S\| (`passivity = 1` 指定時のみ) |
 | `farpw.csv` | 平面波の散乱遠方界 r·E_s と双方向レーダー断面積 RCS [m²] / [dBsm] (`farfield` と `planewave` の併用時のみ) |
 | `near.csv` | 近傍界 E / H の各成分と |E| / |H| (`nearfield` 指定時のみ) |
@@ -515,6 +518,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `touchstone` | `touchstone = 1 \| 2` | 2 で `peec.sNp` (1.1) に加えて Touchstone 2.0 の `peec.ts` も書く (ポートごとの基準抵抗を記録)。省略時 1 |
 | `passivity` | `passivity = 0 \| 1` | 1 で S の受動性 (最大特異値 σ_max ≤ 1) と相反性 (max\|S − Sᵀ\|/max\|S\|) を周波数ごとに `passivity.csv` と `peec.log` に出し、σ_max > 1 + 1e-9 の周波数があれば警告する (遅延ありの PEEC の高周波での受動性の喪失や、`sparam` で読んだデータの確認用)。省略時 0 |
 | `vectfit` | `vectfit = npoles [S\|Y\|Z] [iterations]` | 掃引した S (既定) / Y / Z の全要素を共通の npoles 個の極の有理関数 Σ r/(s − a) + d (+ s e : Y / Z) に当てはめ (vector fitting、緩和版 + fast VF、不安定な極は折り返す)、`vfit.csv` と `peec.log` (反復ごとの rms 誤差と極の表) に出す。iterations は極の同定の反復回数 (省略時 10)。周波数点は npoles + 2 以上必要。省略時は無効 |
+| `vfspice` | `vfspice = 0 \| 1` | 1 で `vectfit = npoles Y` の有理モデルを R / L / C のサブサーキット `vfit.cir` に書き出す。`spice = 1` (準静的) と違い、遅延・表皮効果・誘電損を含む掃引結果をそのまま回路シミュレータに渡せる。相反な Y と、全ポートで共通の負側の節点が必要。掃引値との差をログに出し、最大 \|Y\| の 1% を超えたら警告する。省略時 0 |
 | `basis` | `basis = 1` | 1 で区分線形の電流基底 (細線のみ、`capacitance = 1` 必須。面導体・体積セル・誘電体・`compression` とは併用不可。近傍界にも傾斜関数を含める)。省略時 0 = 区間ごとに一定の電流 |
 | `compression` | `compression = 1 [tol]` | 1 で Lp (と `capacitance = 1` なら P) の H 行列圧縮 + 行列フリー GMRES (省略時 0 = 密行列)。tol は ACA の相対許容誤差 (省略時 1e-6) で Zin にほぼそのまま伝わる。`acceleration = 1` とは併用不可 |
 | `distribution` | `distribution = 1` | 1 で電流・電荷分布を `dist.csv` に出力 (省略時 0)。多ポートでは「ポート j に 1A、他は開放」の分布をポートごとに出す |
@@ -646,6 +650,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `sparam` の Y / Z パラメータ | ts2_star の星形回路の閉形式 Z (Z_ij = R_i δ_ij + Z0) と Y (中心節点の消去 Y_ij = G_i δ_ij − G_iG_j/(ΣG + Y0)) を 1.1 (規格化、R = 50 / 25) と 2.0 (規格化なし、`[Matrix Format]` Lower / Upper) で書いて読み、基準抵抗 50 / 75 / 100 Ω のポートで解いた S から組み直した Z が閉形式と一致 (実測 2.7e-10)。1.1 の Z を規格化なしで書くと一致しないこと (規格化の感度) | 1e-7 / 一致 |
 | `passivity_line.peec` 受動性・相反性の検査 (`passivity = 1`) | 整合した 3 dB 線路で σ_max = 10^(−3/20) (実測 1e-16)、無損失線路 (ユニタリ) で σ_max = 1 (2e-13)、増幅器のファイル (\|S21\| = 2) で σ_max = 2・非対称性 1 と警告、一般の非相反な 2 ポートで 2x2 の閉形式 σ² = (T + √(T² − 4\|det S\|²))/2 と一致 (6e-17、べき乗法の番人)、PEEC の 4 ポート (mm_twinline) が受動かつ相反、既定で無効・不正値の拒否 | 1e-12 / 1e-9 / 1e-12 / 1e-9 / 1 / 一致 |
 | `vectfit_pi.peec` 有理関数近似 (`vectfit`) | LC の π 型回路の 2 ポート S を 3 極で : 偶 / 奇モードの閉形式の極 (−2e9、(−1 ± j)·1e9 rad/s)・4 要素の留数・定数項と一致し、`vfit.csv` から組み立てたモデルが 41 周波数で閉形式の S と一致 (実測 2.5e-15)。同じ回路の Y (極 0、留数 ±1/L、e = C)、過減衰の直列 RLC の S (実の極 2 個)、Z (d = R、e = L、留数 1/C)。半波長ダイポール付近の PEEC の S を 12 極で相対 rms 4.8e-7・全極安定。不正な入力 6 種の拒否 | 1e-9 / 1e-9 / 1e-5 |
+| 有理モデルの SPICE サブサーキット (`vfspice = 1`) | 直列 RLC と π 型回路の Y から元の素子値 (L / R / C) がそのまま戻る (実測 1.2e-13 以下)。遅延ありの半波長ダイポール (14 極) と地板上の 4 ポート (10 極) の `vfit.cir` を awk の独立な節点解析で解いた Zin が掃引値と一致 (6e-8 / 9e-9)。書けない入力 5 種の拒否 | 1e-9 / 1e-6 |
 | `quad_skin_layers.peec` パネルの厚み方向分割 | 対称サンドイッチの中心板を quad (nt 層) に : nt = 6/12/24 の補外が 1D スラブ解 1.897806 (実測 −1.78%)、O(層厚²) 収束 (差の比 0.27)、plate 版の補外値と 0.09% で一致。DC 抵抗 0.1% | 3.5% / 0.35 / 0.5% / 0.1% |
 | `disk_annulus.peec` + `分割数t = 3` | 同一層の並列なので DC 抵抗が 1 層と一致 (法線・層の複製の経路)。分割数 0 は拒否 | 1e-6 / 2/2 |
 | `pw_counter.peec` 逆向きの 2 波の同時入射 | 自由空間の定在波 E_z = −2cos(kx)、H_y = −(2j/η0)sin(kx) を x = 0、λ/8、λ/4 で (散乱体は e·t = 0 で結合しない : 実測 4e-10) | 2e-6 |

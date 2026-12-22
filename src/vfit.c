@@ -487,6 +487,203 @@ static int cinv(d_complex_t *a, int n, d_complex_t *w)
 	return 0;
 }
 
+// Y の有理モデルを R / L / C のサブサーキットに書く (vfspice = 1)
+// 端子 i と j の間の枝は −Y_ij、端子 i と基準の間の枝は Σ_j Y_ij。枝ごとに
+//   d          : 抵抗 1/d、  s e : 容量 e
+//   実の極     : r/(s − a) = 1/(sL + R)、L = 1/r、R = −a/r
+//   共役対     : (b1 s + b0)/(s² + a1 s + a0) = 1/(sL + R + 1/(sC + G))
+// を並列にする。素子の値は負になり得る (受動化はしない)。
+// 書いた素子の値から Y を組み直し、近似式・掃引値との差をログに出す。
+static int vf_spice(const peec_t *p, const d_complex_t *hs, const d_complex_t *sk,
+	const d_complex_t *pole, const int *kind, const double *x, double w0, FILE *fp_log)
+{
+	const int n = p->nport, nk = p->nfreq, np = p->vfnp, nl = np + 2;
+	double ymax = 0, asym = 0;
+	for (size_t q = 0; q < (size_t)n * n * nk; q++) {
+		if (d_abs(hs[q]) > ymax) ymax = d_abs(hs[q]);
+	}
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < i; j++) {
+			for (int k = 0; k < nk; k++) {
+				const double e = d_abs(d_sub(hs[((size_t)(i * n + j) * nk) + k], hs[((size_t)(j * n + i) * nk) + k]));
+				if (e > asym) asym = e;
+			}
+		}
+	}
+	if (asym > 1e-6 * ymax) {
+		printf("*** vfspice : Y is not reciprocal (max |Y - Y^T| / max |Y| = %.3e)\n", asym / ymax);
+		return 1;
+	}
+	FILE *fp = fopen(FN_VFCIR, "w");
+	if (fp == NULL) {
+		printf("*** %s open error\n", FN_VFCIR);
+		return 1;
+	}
+	fprintf(fp, "* OpenPEEC rational macromodel (vector fitting of Y, %d poles)\n", np);
+	fprintf(fp, "* title : %s\n", p->title);
+	fprintf(fp, "* fitted band : %.6e - %.6e Hz (not valid outside; passivity is not enforced)\n",
+		freq_at(p, 0), freq_at(p, nk - 1));
+	fprintf(fp, "* terminals : P<i> = positive node of port i, REF = common negative node\n");
+	fprintf(fp, ".subckt PEECFIT");
+	for (int i = 0; i < n; i++) fprintf(fp, " P%d", i + 1);
+	fprintf(fp, " REF\n");
+
+	d_complex_t *yn = (d_complex_t *)calloc((size_t)nk * n * n, sizeof(d_complex_t));
+	double *c = (double *)malloc((size_t)nl * sizeof(double));
+	const double tiny = 1e-12 * ymax;          // 帯域内でこれ以下の項は書かない
+	int nel = 0;
+	for (int i = 0; i < n; i++) {
+		for (int j = i; j < n; j++) {
+			// 枝の係数 c (j == i は基準への枝)
+			for (int q = 0; q < nl; q++) {
+				c[q] = 0;
+				if (j == i) {
+					for (int m = 0; m < n; m++) {
+						c[q] += 0.5 * (x[((size_t)(i * n + m) * nl) + q] + x[((size_t)(m * n + i) * nl) + q]);
+					}
+				}
+				else c[q] = -0.5 * (x[((size_t)(i * n + j) * nl) + q] + x[((size_t)(j * n + i) * nl) + q]);
+			}
+			char na[32], nb[32], id[32];
+			snprintf(na, sizeof(na), "P%d", i + 1);
+			if (j == i) {
+				snprintf(nb, sizeof(nb), "REF");
+				snprintf(id, sizeof(id), "%d_0", i + 1);
+			}
+			else {
+				snprintf(nb, sizeof(nb), "P%d", j + 1);
+				snprintf(id, sizeof(id), "%d_%d", i + 1, j + 1);
+			}
+			// t : 0 ... np-1 = 極、np = d、np + 1 = e
+			for (int t = 0; t < nl; t++) {
+				if ((t < np) && (kind[t] == 2)) continue;
+				// 規格化した分子・分母 (b1 s + b0)/(s² + a1 s + a0)
+				double b1 = 0, b0 = 0, a1 = 0, a0 = 0;
+				const int pair = (t < np) && (kind[t] == 1);
+				if (pair) {
+					const d_complex_t a = pole[t];
+					b1 = 2 * c[t];
+					b0 = -2 * ((c[t] * a.r) + (c[t + 1] * a.i));
+					a1 = -2 * a.r;
+					a0 = d_norm(a);
+				}
+				// 帯域内の大きさ
+				double mag = 0;
+				for (int k = 0; k < nk; k++) {
+					const double w = sk[k].i;
+					double v;
+					if (pair) v = d_abs(d_div(d_complex(b0, b1 * w), d_complex(a0 - (w * w), a1 * w)));
+					else if (t < np) v = fabs(c[t]) / d_abs(d_sub(sk[k], pole[t]));
+					else v = fabs(c[t]) * ((t == np) ? 1 : w);
+					if (v > mag) mag = v;
+				}
+				if (mag <= tiny) continue;
+
+				double r = 0, l = 0, cp = 0, g = 0;    // 物理単位の素子値
+				int par = 0;                           // 1 : 並列 (C, G) の段がある
+				if (t == np) {
+					r = 1 / c[t];
+					fprintf(fp, "RD%s %s %s %.16e\n", id, na, nb, r);
+					nel++;
+				}
+				else if (t == np + 1) {
+					cp = c[t] / w0;
+					fprintf(fp, "CE%s %s %s %.16e\n", id, na, nb, cp);
+					nel++;
+				}
+				else {
+					if (pair) {
+						// b1 = 0 は L が無限大になり RLC で書けないので、わずかにずらす
+						const double bmin = 1e-5 * fabs(b0) / sqrt(a0);
+						if (fabs(b1) < bmin) b1 = (b1 < 0) ? -bmin : bmin;
+						const double q0 = b0 / b1, q1 = a1 - q0;
+						const double rem = a0 - (q1 * q0);
+						l = 1 / (b1 * w0);
+						r = q1 / b1;
+						par = (fabs(rem) > 1e-14 * (a0 + fabs(q1 * q0)));
+						if (par) {
+							cp = b1 / (rem * w0);
+							g = b0 / rem;
+						}
+					}
+					else {
+						l = 1 / (c[t] * w0);
+						r = -pole[t].r / c[t];
+					}
+					// 直列 : L - R - (C || 1/G)。無い段は次の節点を直結する
+					char x1[64], x2[64];
+					snprintf(x2, sizeof(x2), "%s", nb);
+					if (par) snprintf(x2, sizeof(x2), "Y%s_%d", id, t + 1);
+					snprintf(x1, sizeof(x1), "%s", x2);
+					if (r != 0) snprintf(x1, sizeof(x1), "X%s_%d", id, t + 1);
+					fprintf(fp, "L%s_%d %s %s %.16e\n", id, t + 1, na, x1, l);
+					nel++;
+					if (r != 0) {
+						fprintf(fp, "R%s_%d %s %s %.16e\n", id, t + 1, x1, x2, r);
+						nel++;
+					}
+					if (par) {
+						fprintf(fp, "C%s_%d %s %s %.16e\n", id, t + 1, x2, nb, cp);
+						nel++;
+						if (g != 0) {
+							fprintf(fp, "RP%s_%d %s %s %.16e\n", id, t + 1, x2, nb, 1 / g);
+							nel++;
+						}
+					}
+				}
+				// 素子値から枝のアドミタンスを組み直す
+				for (int k = 0; k < nk; k++) {
+					const double w = sk[k].i * w0;
+					d_complex_t y;
+					if (t == np) y = d_complex(1 / r, 0);
+					else if (t == np + 1) y = d_complex(0, w * cp);
+					else {
+						d_complex_t z = d_complex(r, w * l);
+						if (par) z = d_add(z, d_inv(d_complex(g, w * cp)));
+						y = d_inv(z);
+					}
+					d_complex_t *m = &yn[(size_t)k * n * n];
+					m[(i * n) + i] = d_add(m[(i * n) + i], y);
+					if (j != i) {
+						m[(j * n) + j] = d_add(m[(j * n) + j], y);
+						m[(i * n) + j] = d_sub(m[(i * n) + j], y);
+						m[(j * n) + i] = d_sub(m[(j * n) + i], y);
+					}
+				}
+			}
+		}
+	}
+	fprintf(fp, ".ends PEECFIT\n");
+	fclose(fp);
+
+	// 誤差 : 掃引値 (hs) と近似式 (x) に対して
+	double es = 0, ef = 0;
+	d_complex_t *phi = (d_complex_t *)malloc((size_t)np * sizeof(d_complex_t));
+	for (int k = 0; k < nk; k++) {
+		vf_basis(sk[k], pole, kind, np, phi);
+		for (int m = 0; m < n * n; m++) {
+			const double *xm = &x[(size_t)m * nl];
+			d_complex_t v = d_complex(xm[np], xm[np + 1] * sk[k].i);
+			for (int q = 0; q < np; q++) v = d_add(v, d_rmul(xm[q], phi[q]));
+			const d_complex_t y = yn[((size_t)k * n * n) + m];
+			const double e1 = d_abs(d_sub(y, hs[((size_t)m * nk) + k])), e2 = d_abs(d_sub(y, v));
+			if (!(e1 <= es)) es = e1;
+			if (!(e2 <= ef)) ef = e2;
+		}
+	}
+	free(yn);
+	free(c);
+	free(phi);
+	if (ymax <= 0) ymax = 1;
+	fprintf(fp_log, "vfspice : %s, %d elements, max |Y_netlist - Y_sweep| / max |Y| = %.3e, max |Y_netlist - Y_fit| / max |Y| = %.3e\n",
+		FN_VFCIR, nel, es / ymax, ef / ymax);
+	if (!(es <= 0.01 * ymax)) {
+		printf("*** warning : %s differs from the swept Y by %.1f%% of max |Y| (try more poles)\n",
+			FN_VFCIR, 100 * es / ymax);
+	}
+	return 0;
+}
+
 int output_vectfit(const peec_t *p, const char *fn, FILE *fp_log)
 {
 	if (p->vfnp <= 0) return 0;
@@ -605,9 +802,10 @@ int output_vectfit(const peec_t *p, const char *fn, FILE *fp_log)
 	fclose(fp);
 	fprintf(fp_log, "vectfit : %c, %d poles, rms error = %.6e (relative %.6e), max error = %.6e\n",
 		p->vfpar, np, rms, (hrms > 0) ? (rms / hrms) : 0, maxe);
+	if (p->vfspice) err = vf_spice(p, hs, sk, pole, kind, x, w0, fp_log);
 
 	free(hs);
 	free(sk);
 	free(x);
-	return 0;
+	return err;
 }

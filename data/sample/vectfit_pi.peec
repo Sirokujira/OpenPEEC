@@ -30,6 +30,19 @@
 #       相対 rms 誤差 <= 1e-5 で全極が安定 (Re < 0)
 #   (6) キーが無ければ vfit.csv を作らない。vectfit = 0、パラメータ H、反復 0、
 #       周波数点が極数 + 2 より少ない入力、Z が特異で Y が無い回路は拒否
+#
+#   Y の有理モデルの SPICE サブサーキット (vfspice = 1 → vfit.cir) の判定。枝は端子間が
+#   −Y_ij、端子と基準の間が Σ_j Y_ij。共役対の項は (b1 s + b0)/(s² + a1 s + a0) =
+#   1/(sL + R + 1/(sC + G)) の L = 1/b1、R = (a1 − b0/b1)/b1、C = b1/m、G = b0/m
+#   (m = a0 − (a1 − b0/b1) b0/b1)。
+#   (7) 直列 RLC (rlc_series.peec) の Y = 1/(sL + R + 1/(sC)) は b0 = 0 の 1 対なので、
+#       枝の素子が元の L = 1 uH、R = 50 ohm、C = 1 nF そのものになる (1e-9)
+#   (8) この π 型回路の Y は直列枝 L = 100 nH と並列枝 C = 10 pF の 3 素子に戻る (1e-9)
+#   (9) 遅延ありの半波長ダイポール (14 極) : netlist を awk の節点解析 (peec とは独立) で
+#       解いた Zin が zin.csv と一致 (1e-6 : 14 極の近似誤差を含む。実測 6e-8)
+#   (10) 地板上の 4 ポート mm_twinline (10 極) : 4 ポートの Zin (1e-6、実測 9e-9)
+#   (11) キーが無ければ vfit.cir を作らない。S の近似、vectfit なし、vfspice = 2、
+#       負側の節点が共通でない多ポート、非相反な Y は拒否
 OpenPEEC 1 0
 title = LC pi network, vector fitting of S
 inductor = L1 1 2 100e-9
