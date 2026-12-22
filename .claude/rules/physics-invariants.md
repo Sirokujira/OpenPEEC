@@ -762,7 +762,7 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 ## (27) vector fitting の基底・極の同定行列・規格化の組 (vectfit)
 
 `vectfit` (vfit.c の `output_vectfit()`) は後処理なので、壊れても Zin や S は
-変わらない。`vfit.csv` の極と留数だけが静かに狂う。守るべき約束は 4 つ。
+変わらない。`vfit.csv` の極と留数だけが静かに狂う。守るべき約束は 5 つ。
 
 - **共役対の基底と同定行列は組で決まる**。対 a = α + jβ, a* の基底は
   φ1 = 1/(s−a) + 1/(s−a*)、φ2 = j/(s−a) − j/(s−a*) で、σ(s) = d̃ + c̃ᵀ(sI − A)⁻¹b が
@@ -783,7 +783,9 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 **番人**: `vectfit pi S` (π 型回路の極・留数・d の閉形式と、vfit.csv から組み立てた
 モデルを閉形式の S と比べる : 書式と ω0 の戻しの番人) / `vectfit pi Y` (Y = Z⁻¹ の
 経路、e = C) / `vectfit RLC S real` (実の極 2 個) / `vectfit RLC Z` (d = R、e = L) /
-`vectfit PEEC poles` / `vectfit PEEC rms` / `vectfit default/guard`
+`vectfit PEEC poles` / `vectfit PEEC rms` / `vectfit default/guard` /
+`vfspice RLC elements` / `vfspice pi elements` / `vfspice retarded dipole` /
+`vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard`
 
 ## 並列化
 

@@ -20,6 +20,9 @@ fast VF の要素ごとの QR 縮約)。極は複素共役の対か実で、不�
 で、留数は a に c_1 + j c_2、a* に c_1 − j c_2。条件数のため s は
 ω_max = 2π f_max で規格化して解き、出力のときに戻す。
 
+vfspice = 1 なら Y の有理モデルを R / L / C の SPICE サブサーキットにも書く
+(vf_spice)。
+
 外部ライブラリは使わない : 最小二乗は Householder QR、固有値は
 Hessenberg 化 (ガウス消去) + Wilkinson シフト付き複素 QR 法。
 */
