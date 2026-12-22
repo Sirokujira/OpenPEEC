@@ -345,6 +345,7 @@ typedef struct {
 	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
 	int    vfpar;                 // 近似するパラメータ 'S' (既定) / 'Y' / 'Z'
 	int    vfspice;               // vfspice = 1 : Y の有理モデルを SPICE のサブサーキットに書く (vfit.cir)
+	int    vfpassive;             // vfpassive = 1 : Y の有理モデルの受動性を全周波数で検査、2 : 受動化もする
 	int    vfiter;                // 極の同定の反復回数 (既定 10)
 	double spkmin;                // spice の結合係数の打ち切り (|k| <= spkmin は省く、既定 0)
 	int    compress;              // compression = 1 : 部分インダクタンスを H 行列で圧縮

@@ -908,6 +908,14 @@ int input_data(FILE *fp, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "vfpassive")) {
+			// vfpassive = 1 : vectfit = N Y のモデルの受動性を検査、2 : 受動化もする
+			p->vfpassive = atoi(token[2]);
+			if ((p->vfpassive < 0) || (p->vfpassive > 2)) {
+				printf(errfmt2, "vfpassive");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "vfspice")) {
 			// vfspice = 1 : vectfit = N Y の有理モデルを R / L / C のサブサーキットに書く
 			p->vfspice = atoi(token[2]);
@@ -1080,6 +1088,10 @@ int input_data(FILE *fp, peec_t *p)
 	if ((p->vfnp > 0) && (p->nfreq < p->vfnp + 2)) {
 		printf("*** vectfit : %d poles need at least %d frequencies (have %d)\n",
 			p->vfnp, p->vfnp + 2, p->nfreq);
+		return 1;
+	}
+	if (p->vfpassive && ((p->vfnp <= 0) || (p->vfpar != 'Y'))) {
+		printf("%s\n", "*** vfpassive requires vectfit = npoles Y");
 		return 1;
 	}
 	// vfspice : 端子間の枝に分けられるのは Y だけ。サブサーキットの基準端子は 1 個なので、

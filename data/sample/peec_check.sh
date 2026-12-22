@@ -3084,6 +3084,101 @@ else
 	status=1
 fi
 
+echo "--- passivity of the rational model (vfpassive)"
+# (bt) vectfit_pi.peec の先頭コメント (12) - (16)
+# vpfile <1|2 ポート> : Y の偶モード g0 - gp 2 al s/(s^2 + 2 al s + w0^2)、奇モード 0.03 S
+#      (1 ポートは偶モードだけ)。w0 = 2 pi 417 MHz は掃引点 (100 MHz + 40 MHz k) の間にある
+vpfile() {
+	awk -v two="$1" 'BEGIN {
+		pi = atan2(0, -1); print "# Hz Y RI R 1";
+		for (k = 0; k <= 20; k++) {
+			f = 1e8 + (k * 4e7); w = 2 * pi * f; w0 = 2 * pi * 4.17e8; al = 2 * pi * 5e7;
+			ni = 2 * al * w; dr = (w0 * w0) - (w * w); d = (dr * dr) + (ni * ni);
+			er = 0.01 - (0.015 * ni * ni / d); ei = -0.015 * ni * dr / d;
+			a = (er + 0.03) / 2; b = ei / 2; c = (er - 0.03) / 2;
+			if (two == 2) printf "%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", f, a, b, c, b, c, b, a, b;
+			else printf "%.17g %.17g %.17g\n", f, er, ei
+		}
+	}'
+}
+vpfile 1 > "$WORK/vp_1.y1p"
+vpfile 2 > "$WORK/vp_2.y2p"
+printf 'OpenPEEC 1 0\ntitle = negative conductance\nsparam = vp_1.y1p 1 0\nport = 1 0 50\nvectfit = 2 Y\nvfpassive = 1\nfrequency = 1e8 9e8 20\nend\n' > "$WORK/vp_1.peec"
+printf 'OpenPEEC 1 0\ntitle = negative conductance, even mode\nsparam = vp_2.y2p 1 0 2 0\nport = 1 0 50\nport = 2 0 50\nvectfit = 2 Y\nvfpassive = 1\nfrequency = 1e8 9e8 20\nend\n' > "$WORK/vp_2.peec"
+# vpmin <label> : 最小値 g0 - gp = -5 mS と、その周波数 417 MHz
+vpmin() {
+	sed -n 's/^vfpassive : min eigenvalue of Re Y = \([^ ]*\) S at \([^ ]*\) Hz.* -> \(.*\)$/\1 \2 \3/p' "$log" | awk -v lb="$1" '{
+		e = ($1 / -0.005) - 1; if (e < 0) e = -e; d = ($2 / 4.17e8) - 1; if (d < 0) d = -d; n++; np = ($3 == "NOT")
+	} END {
+		ok = (n == 1) && np && (e <= 1e-6) && (d <= 1e-4);
+		printf "%-24s dG/G=%.2e df/f=%.2e -> %s (<= 1e-6 / 1e-4)\n", lb, e, d, ok ? "OK" : "NG"; exit ok ? 0 : 1
+	}' || status=1
+}
+# (12) (13) 掃引点の間にある違反の最小値 (1 ポートと、2 ポートの偶モード)
+run vp_1.peec
+vpmin "vfpassive worst 1-port"
+run vp_2.peec
+vpmin "vfpassive worst 2-port"
+# psd <vfit.csv> <tol> : CSV のモデルの Re Y + tol が半正定値かを 1e5 - 1e13 Hz と極の
+#      周辺で Cholesky 分解で調べ、破れた点数を出す
+psd() {
+	awk -F, -v tol="$2" '$1 == "pole" { np++; a[np] = $5 + 0; b[np] = $6 + 0 }
+	$1 == "residue" { r[$2, $3, $4] = $5 + 0; q[$2, $3, $4] = $6 + 0; if ($2 > n) n = $2 + 0 }
+	$1 == "d" { d[$2, $3] = $5 + 0 }
+	function test(w,   i, j, k, t, dd, u) {
+		for (i = 1; i <= n; i++) for (j = 1; j <= i; j++) {
+			t = d[i, j] + ((i == j) ? tol : 0);
+			for (k = 1; k <= np; k++) { dd = (a[k] ^ 2) + ((w - b[k]) ^ 2); t += ((-r[i, j, k] * a[k]) + (q[i, j, k] * (w - b[k]))) / dd }
+			for (k = 1; k < j; k++) t -= L[i, k] * L[j, k];
+			if (i == j) { if (!(t >= 0)) { bad++; return } L[i, i] = sqrt(t) }
+			else L[i, j] = (L[j, j] > 0) ? (t / L[j, j]) : 0;
+		}
+	}
+	END {
+		pi = atan2(0, -1); test(0);
+		for (s = 0; s <= 1600; s++) test(2 * pi * 1e5 * (10 ^ (s / 200)));
+		for (k0 = 1; k0 <= np; k0++) if (b[k0] >= 0) for (s = -20; s <= 20; s++) { w = b[k0] + (s * a[k0] / 5); if (w >= 0) test(w) }
+		printf "%d\n", bad
+	}' "$1"
+}
+# (14) 地板上の 4 ポート : 受動化の前は帯域外で非受動、後は全周波数で受動。帯域内の変化は小さい
+sed -e 's/^frequency.*/frequency = 1e8 1e9 40/' -e 's/^end$/vectfit = 10 Y\nvfspice = 1\nend/' "$SRC/mm_twinline.peec" > "$WORK/vp_t0.peec"
+run vp_t0.peec
+vpb0="$(psd "$WORK/vfit.csv" 0)"
+sed 's/^vfspice = 1$/vfspice = 1\nvfpassive = 2/' "$WORK/vp_t0.peec" > "$WORK/vp_t2.peec"
+run vp_t2.peec
+vpb2="$(psd "$WORK/vfit.csv" 0)"
+vpch="$(sed -n 's/^vfpassive : enforced .* in the band = \([^ ]*\) of .*/\1/p' "$log")"
+awk -v b0="$vpb0" -v b2="$vpb2" -v c="$vpch" 'BEGIN {
+	ok = (b0 > 0) && (b2 == "0") && (c != "") && (c + 0 <= 1e-5);
+	printf "%-24s violations=%d -> %d, band change=%s -> %s (0, <= 1e-5)\n", "vfpassive 4-port", b0, b2, c, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' || status=1
+# (15) 受動化した netlist の Zin も掃引値と一致する
+cirz "$WORK/vfit.cir" "$csv" "vfpassive 4-port Zin" 2e-4 164
+# (16) 既定では何も変えない、受動なモデルはそのまま、不正な入力は拒否
+sed 's/^vectfit = 3$/vectfit = 1 Y\nvfpassive = 1/' "$SRC/vectfit_pi.peec" > "$WORK/vp_pi.peec"
+run vp_pi.peec
+vpbad=0
+grep -q '^vfpassive : .* -> passive$' "$log" || vpbad=1
+cp "$WORK/vfit.csv" "$WORK/vp_pi.csv"
+sed '/^vfpassive = /d' "$WORK/vp_pi.peec" > "$WORK/vp_off.peec"
+run vp_off.peec
+cmp -s "$WORK/vfit.csv" "$WORK/vp_pi.csv" || vpbad=1
+grep -q '^vfpassive' "$log" && vpbad=1
+(cd "$WORK" && "$PEEC" -n 1 vp_1.peec > vp_1.out)
+grep -q 'warning : the rational model of Y is not passive' "$WORK/vp_1.out" || vpbad=1
+for v in 's/^vfpassive = 1$/vfpassive = 3/' 's/^vectfit = 1 Y$/vectfit = 3 S/' '/^vectfit = /d'; do
+	sed "$v" "$WORK/vp_pi.peec" > "$WORK/vp_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 vp_bad.peec > vp_bad.out 2>&1) && vpbad=1
+	grep -q 'vfpassive' "$WORK/vp_bad.out" || vpbad=1
+done
+if [ "$vpbad" = 0 ]; then
+	printf "%-24s -> OK (passive model kept, warning shown, 3 invalid inputs rejected)\n" "vfpassive default/guard"
+else
+	printf "%-24s -> NG\n" "vfpassive default/guard" >&2
+	status=1
+fi
+
 echo "--- HDF5 converter (tools/peec2h5.py)"
 # ソルバー本体は依存ゼロなので、変換スクリプトは numpy + h5py がある環境
 # でだけ検証する (無ければスキップ : CI の 3 OS には入れない)。

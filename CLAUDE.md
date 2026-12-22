@@ -20,9 +20,10 @@ S パラメータは Touchstone 1.1 (`peec.sNp`) に加えて 2.0 (`touchstone =
 S の受動性 (最大特異値) と相反性を検査できる (`passivity = 1` → `passivity.csv`)。
 掃引した S / Y / Z を共通の極の有理関数に当てはめられる (vector fitting、`vectfit` → `vfit.csv`)。
 Y の有理モデルは遅延込みの SPICE サブサーキットに書ける (`vfspice = 1` → `vfit.cir`)。
+その有理モデルの受動性を全周波数で検査し、受動化もできる (`vfpassive = 1` / `2`)。
 逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z パラメータを N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
-`nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` は既定で無効 (キー省略時は従来動作と
+`nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` は既定で無効 (キー省略時は従来動作と
 完全一致)。
 
 CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本体は
@@ -67,7 +68,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) : 傾斜関数の結合 K / X、平面波の右辺・遠方界の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → `peec.cir`) |
 | `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (`sparam`) の読み込みと周波数補間 |
-| `src/vfit.c` | 有理関数近似 (`vectfit` → `vfit.csv`、Y の SPICE サブサーキット `vfspice` → `vfit.cir`、vector fitting。最小二乗は Householder QR、極は Hessenberg + 複素 QR 法の固有値) |
+| `src/vfit.c` | 有理関数近似 (`vectfit` → `vfit.csv`、Y の SPICE サブサーキット `vfspice` → `vfit.cir`、受動性の検査と受動化 `vfpassive`、vector fitting。最小二乗は Householder QR、極は Hessenberg + 複素 QR 法の固有値) |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
 | `src/lu.c` | 複素 LU 分解 (部分ピボット) |
