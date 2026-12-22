@@ -6,6 +6,7 @@ input_data.c
 */
 
 #include "peec.h"
+#include <ctype.h>
 
 #define MAXTOKEN 100
 
@@ -907,6 +908,35 @@ int input_data(FILE *fp, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "vfspice")) {
+			// vfspice = 1 : vectfit = N Y の有理モデルを R / L / C のサブサーキットに書く
+			p->vfspice = atoi(token[2]);
+			if ((p->vfspice != 0) && (p->vfspice != 1)) {
+				printf(errfmt2, "vfspice");
+				return 1;
+			}
+		}
+		else if (!strcmp(strkey, "vectfit")) {
+			// vectfit = npoles [S|Y|Z] [iterations] : 掃引した S / Y / Z を共通の極の
+			// 有理関数に当てはめる (vfit.csv)
+			p->vfnp = atoi(token[2]);
+			p->vfpar = 'S';
+			p->vfiter = 10;
+			int bad = (p->vfnp < 1) || (p->vfnp > VF_MAXPOLE);
+			if (ntoken >= 4) {
+				const char c = (char)toupper((unsigned char)token[3][0]);
+				if (((c != 'S') && (c != 'Y') && (c != 'Z')) || (token[3][1] != '\0')) bad = 1;
+				p->vfpar = c;
+			}
+			if (ntoken >= 5) {
+				p->vfiter = atoi(token[4]);
+				if ((p->vfiter < 1) || (p->vfiter > 1000)) bad = 1;
+			}
+			if (bad) {
+				printf(errfmt2, "vectfit");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "touchstone")) {
 			// touchstone = 1 (peec.sNp のみ、既定) | 2 (Touchstone 2.0 の peec.ts も書く)
 			p->tsver = atoi(token[2]);
@@ -1042,6 +1072,26 @@ int input_data(FILE *fp, peec_t *p)
 			if (!sp_covers(&p->sb[b], f)) {
 				printf("*** sparam : %g Hz is outside the frequency range of %s (%g - %g Hz)\n",
 					f, p->sb[b].fn, p->sb[b].freq[0], p->sb[b].freq[p->sb[b].nf - 1]);
+				return 1;
+			}
+		}
+	}
+	// vectfit : 未知数の数 (要素ごとに極 + d + e と共有の σ) より周波数点が多いこと
+	if ((p->vfnp > 0) && (p->nfreq < p->vfnp + 2)) {
+		printf("*** vectfit : %d poles need at least %d frequencies (have %d)\n",
+			p->vfnp, p->vfnp + 2, p->nfreq);
+		return 1;
+	}
+	// vfspice : 端子間の枝に分けられるのは Y だけ。サブサーキットの基準端子は 1 個なので、
+	// 多ポートでは全ポートの負側の節点が共通であること
+	if (p->vfspice) {
+		if ((p->vfnp <= 0) || (p->vfpar != 'Y')) {
+			printf("%s\n", "*** vfspice = 1 requires vectfit = npoles Y");
+			return 1;
+		}
+		for (int i = 1; i < p->nport; i++) {
+			if (p->port[i].n2 != p->port[0].n2) {
+				printf("*** vfspice : ports 1 and %d must share the negative node\n", i + 1);
 				return 1;
 			}
 		}

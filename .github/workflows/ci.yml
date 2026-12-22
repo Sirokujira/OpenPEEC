@@ -146,9 +146,12 @@ jobs:
   # 状態を見逃す。密行列 (部分インダクタンス・電位係数) は規模に比例して
   # 大きくなるので、リークの有無は実用上も効く。
   # -fno-sanitize-recover=all で UBSan の検出も致命エラーにする。
+  #
+  # 所要は 21〜28 分 (うち basis = 1 の区画が ASan 下で約 18 分)。30 分の上限では
+  # push と pull_request の 2 本が同時に走ると打ち切られた (実際に踏んだ) ので 45 分。
   sanitize:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 

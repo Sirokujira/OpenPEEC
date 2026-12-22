@@ -127,6 +127,7 @@ int main(int argc, char *argv[])
 	if (output_csv(&peec, FN_CSV) || output_touchstone(&peec) ||
 	    output_touchstone2(&peec, FN_TS2) ||
 	    output_passivity(&peec, FN_PASS, fp_log) ||
+	    output_vectfit(&peec, FN_VF, fp_log) ||
 	    output_mixed(&peec, FN_MM, fp_log) ||
 	    output_dist(&peec, FN_DIST) || output_far(&peec, FN_FAR, fp_log) ||
 	    output_farpw(&peec, FN_FARPW, fp_log) ||
@@ -165,6 +166,14 @@ int main(int argc, char *argv[])
 	if (peec.passchk) {
 		strcat(str, ", ");
 		strcat(str, FN_PASS);
+	}
+	if (peec.vfnp > 0) {
+		strcat(str, ", ");
+		strcat(str, FN_VF);
+		if (peec.vfspice) {
+			strcat(str, ", ");
+			strcat(str, FN_VFCIR);
+		}
 	}
 	if (peec.nnf > 0) {
 		strcat(str, ", ");

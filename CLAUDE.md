@@ -18,9 +18,11 @@ EMC イミュニティ)、過渡応答 (`transient` → `tran.csv`、掃引の�
 SPICE ネットリスト (`spice = 1` → `peec.cir`) に書き出せる。
 S パラメータは Touchstone 1.1 (`peec.sNp`) に加えて 2.0 (`touchstone = 2` → `peec.ts`) でも書ける。
 S の受動性 (最大特異値) と相反性を検査できる (`passivity = 1` → `passivity.csv`)。
+掃引した S / Y / Z を共通の極の有理関数に当てはめられる (vector fitting、`vectfit` → `vfit.csv`)。
+Y の有理モデルは遅延込みの SPICE サブサーキットに書ける (`vfspice = 1` → `vfit.cir`)。
 逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z パラメータを N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
-`nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` は既定で無効 (キー省略時は従来動作と
+`nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` は既定で無効 (キー省略時は従来動作と
 完全一致)。
 
 CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本体は
@@ -44,7 +46,7 @@ cmake --build build -j"$(nproc)"
 #        平面波入射 / 過渡応答 / 縁寄せ格子 / Debye・Lorentz 分散 /
 #        混合モード S / 散乱遠方界・RCS / 伝送線路 / 区分線形の電流基底 /
 #        SPICE 出力の読み戻し / Touchstone 2.0 からの Z の組み直し /
-#        S パラメータ素子 / 受動性・相反性)
+#        S パラメータ素子 / 受動性・相反性 / 有理関数近似)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 ```
 
@@ -65,6 +67,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) : 傾斜関数の結合 K / X、平面波の右辺・遠方界の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → `peec.cir`) |
 | `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (`sparam`) の読み込みと周波数補間 |
+| `src/vfit.c` | 有理関数近似 (`vectfit` → `vfit.csv`、Y の SPICE サブサーキット `vfspice` → `vfit.cir`、vector fitting。最小二乗は Householder QR、極は Hessenberg + 複素 QR 法の固有値) |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
 | `src/lu.c` | 複素 LU 分解 (部分ピボット) |
@@ -88,7 +91,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 - `.claude/rules/portability.md` — MSVC で実際に踏んだ落とし穴
   (VLA 禁止 / OpenMP インデックス事前宣言 / `<complex.h>` 不可 など)。
   編集のたびに `.claude/hooks/check-portability.sh` が自動検査する。
-- `.claude/rules/physics-invariants.md` — **壊すと結果が静かに狂う 26 個の
+- `.claude/rules/physics-invariants.md` — **壊すと結果が静かに狂う 27 個の
   不変条件**と、その番人になっている検証判定の対応。幾何積分・セル構成・
   MNA・圧縮経路に触る前に必読。
 - `.claude/rules/validation.md` — 入力キーの後方互換規則と、検証ケースの

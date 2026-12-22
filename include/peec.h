@@ -33,6 +33,9 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 #define FN_CIR "peec.cir"
 #define FN_TS2 "peec.ts"
 #define FN_PASS "passivity.csv"
+#define FN_VF   "vfit.csv"
+#define FN_VFCIR "vfit.cir"
+#define VF_MAXPOLE 200               // vectfit の極の数の上限
 #define PW_MAX 8                  // planewave の行 (同時入射の波) の上限
 #define PW_WMAX (8 * PW_MAX)      // 地板 (3 面まで) の反射波を含む波の数の上限
 
@@ -339,6 +342,10 @@ typedef struct {
 	int    spice;                 // spice = 1 : 準静的な等価回路を SPICE ネットリストに出す (spice.c)
 	int    tsver;                 // touchstone = 2 : peec.sNp に加えて Touchstone 2.0 (peec.ts) も書く
 	int    passchk;               // passivity = 1 : S の最大特異値と非対称性 (passivity.csv)
+	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
+	int    vfpar;                 // 近似するパラメータ 'S' (既定) / 'Y' / 'Z'
+	int    vfspice;               // vfspice = 1 : Y の有理モデルを SPICE のサブサーキットに書く (vfit.cir)
+	int    vfiter;                // 極の同定の反復回数 (既定 10)
 	double spkmin;                // spice の結合係数の打ち切り (|k| <= spkmin は省く、既定 0)
 	int    compress;              // compression = 1 : 部分インダクタンスを H 行列で圧縮
 	double ctol;                  // ACA の相対許容誤差 (既定 1e-6)
@@ -543,6 +550,8 @@ void output_spara(const peec_t *p, FILE *fp_log);
 int  output_touchstone(const peec_t *p);
 int  output_touchstone2(const peec_t *p, const char *fn);
 int  output_passivity(const peec_t *p, const char *fn, FILE *fp_log);
+// vfit.c
+int  output_vectfit(const peec_t *p, const char *fn, FILE *fp_log);
 int  output_mixed(const peec_t *p, const char *fn, FILE *fp_log);
 int  output_dist(const peec_t *p, const char *fn);
 int  output_pw(const peec_t *p, const char *fn, FILE *fp_log);
