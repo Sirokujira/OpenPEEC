@@ -778,14 +778,23 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 
 - **SPICE の枝の符号と行和 (`vfspice = 1`)** : 端子 i–j の枝は −Y_ij、端子 i と基準の
   間の枝は Σ_j Y_ij。1 ポートでは符号も行和も現れないので、多ポートの判定が要る。
-  素子の値は負になってよい (受動化しない)。
+  素子の値は負になってよい (受動化しても個々の素子は負になり得る)。
+- **受動性は全周波数の固有値で見る (`vfpassive`)** : Re Y の対称部の最小固有値を、
+  Hamiltonian 行列の虚軸固有値と**全部の極の周辺** (|Re a| の倍数) で区切った区間ごとに
+  調べ、区間の中の落ち込みは黄金分割で詰める。掃引点だけ・対角要素だけの検査は見逃す。
+  虚軸固有値だけに頼ると、弱減衰の極 (|Re a| が周波数の 1e-6) の鋭い違反が固有値の
+  丸め誤差に埋もれて落ちる (実際に踏んだ : 「受動」と報告したモデルに −0.05 S が残った)。
+- **受動化したモデルの留数は対称にする** : 検査は対称部で行うので、当てはめの丸めで残る
+  非対称 (相対 1e-9) を放置すると、弱減衰の極の近くで片側の三角だけを使う検算が破れる。
 
 **番人**: `vectfit pi S` (π 型回路の極・留数・d の閉形式と、vfit.csv から組み立てた
 モデルを閉形式の S と比べる : 書式と ω0 の戻しの番人) / `vectfit pi Y` (Y = Z⁻¹ の
 経路、e = C) / `vectfit RLC S real` (実の極 2 個) / `vectfit RLC Z` (d = R、e = L) /
 `vectfit PEEC poles` / `vectfit PEEC rms` / `vectfit default/guard` /
 `vfspice RLC elements` / `vfspice pi elements` / `vfspice retarded dipole` /
-`vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard`
+`vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard` / `vfpassive worst 1-port` /
+`vfpassive worst 2-port` (対角ではなく固有値) / `vfpassive 4-port` (vfit.csv から組んだ
+Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default/guard`
 
 ## 並列化
 
