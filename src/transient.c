@@ -175,3 +175,112 @@ int output_tran(const peec_t *p, const char *fn, FILE *fp_log)
 
 	return 0;
 }
+
+/*
+有理モデルの時間応答 (vftran → vftran.csv)
+
+vectfit の H(s) = Σ r_n/(s − a_n) + d + s e に、区分線形の励振
+  x(t) = Σ_k m_k (t − t_k)_+      (傾きの変化 m_k の和。ステップ・台形波)
+を加えた応答を閉形式で計算する (時間刻みの誤差も 1/Δf の巻き込みも無い) :
+  y(t) = Σ_k m_k Σ_n r_n R(a_n, t − t_k) + d x(t) + e x'(t)
+  R(a, t) = ∫_0^t e^{a(t−τ)} τ dτ = t² φ2(a t)、  φ2(z) = (e^z − 1 − z) / z²
+共役対の寄与は 2 Re(r R(a, t))。極は規格化したまま (a/ω0) 使い、時間を ω0 t で測る。
+vectfit が不安定な極を折り返しているので e^{at} は発散しない。
+*/
+
+// φ2(z) = (e^z − 1 − z) / z²
+static d_complex_t phi2(d_complex_t z)
+{
+	if (d_abs(z) < 0.5) {
+		// 桁落ちを避けて級数 Σ z^k / (k + 2)!
+		d_complex_t s = d_complex(0, 0), t = d_complex(0.5, 0);
+		for (int k = 0; k < 20; k++) {
+			s = d_add(s, t);
+			t = d_rmul(1.0 / (k + 3), d_mul(t, z));
+		}
+		return s;
+	}
+	const double m = exp(z.r);
+	const d_complex_t u = d_complex((m * cos(z.i)) - 1 - z.r, (m * sin(z.i)) - z.i);
+	return d_div(u, d_mul(z, z));
+}
+
+// x : [nport² × nl] 要素ごとの係数 (極の係数、d、(Y / Z だけ) e)。vfit.c の配置
+int output_vftran(const peec_t *p, const char *fn, const d_complex_t *pole, const int *kind,
+	const double *x, int nl, double w0, FILE *fp_log)
+{
+	const int np = p->vfnp, nt = p->vftran, nm = p->nport * p->nport;
+	double tk[4], mk[4];
+	int nb = 0;
+	tk[nb] = 0;
+	mk[nb++] = 1 / p->vftr;
+	tk[nb] = p->vftr;
+	mk[nb++] = -1 / p->vftr;
+	if (p->vftw >= 0) {
+		tk[nb] = p->vftr + p->vftw;
+		mk[nb++] = -1 / p->vftf;
+		tk[nb] = p->vftr + p->vftw + p->vftf;
+		mk[nb++] = 1 / p->vftf;
+	}
+
+	double *g = (double *)malloc((size_t)(np + 2) * sizeof(double));
+	double *y = (double *)malloc((size_t)(nt + 1) * (nm + 1) * sizeof(double));
+	FILE *fp = fopen(fn, "w");
+	if ((g == NULL) || (y == NULL) || (fp == NULL)) {
+		printf("*** %s : memory allocation or file open error\n", fn);
+		free(g);
+		free(y);
+		if (fp != NULL) fclose(fp);
+		return 1;
+	}
+
+	for (int k = 0; k <= nt; k++) {
+		const double t = p->vftstop * k / nt;
+		// g : 基底ごとの応答 (vf_basis と同じ並び)、g[np] = x(t)、g[np + 1] = x'(t)/ω0
+		for (int q = 0; q < np + 2; q++) g[q] = 0;
+		for (int b = 0; b < nb; b++) {
+			const double u = t - tk[b];
+			if (u < 0) continue;
+			const double w = w0 * u, m = mk[b] / w0;
+			g[np] += mk[b] * u;
+			g[np + 1] += m;
+			for (int q = 0; q < np; q++) {
+				if (kind[q] == 2) continue;
+				const d_complex_t r = d_rmul(m * w * w, phi2(d_rmul(w, pole[q])));
+				if (kind[q] == 0) g[q] += r.r;
+				else {
+					// 留数 c1 + j c2 の対 : 2 Re((c1 + j c2) R)
+					g[q] += 2 * r.r;
+					g[q + 1] -= 2 * r.i;
+				}
+			}
+		}
+		y[k] = g[np];
+		for (int m = 0; m < nm; m++) {
+			double s = 0;
+			for (int q = 0; q < nl; q++) s += x[((size_t)m * nl) + q] * g[q];
+			y[((size_t)(m + 1) * (nt + 1)) + k] = s;
+		}
+	}
+
+	fprintf(fp, "type,i,j,time[s],value\n");
+	for (int m = 0; m <= nm; m++) {
+		for (int k = 0; k <= nt; k++) {
+			const double t = p->vftstop * k / nt, v = y[((size_t)m * (nt + 1)) + k];
+			if (m == 0) fprintf(fp, "X,0,0,%.9e,%.9e\n", t, v);
+			else fprintf(fp, "%c,%d,%d,%.9e,%.9e\n", p->vfpar, ((m - 1) / p->nport) + 1, ((m - 1) % p->nport) + 1, t, v);
+		}
+	}
+	fclose(fp);
+	free(g);
+	free(y);
+
+	const double tmin = ((p->vftw >= 0) && (p->vftf < p->vftr)) ? p->vftf : p->vftr;
+	const double fk = 0.35 / tmin;        // 立上り時間に対応する帯域の目安
+	fprintf(fp_log, "vftran : %s, %d intervals, span = %.5e s, rise = %.5e s (bandwidth 0.35/tr = %.5e Hz, sweep up to %.5e Hz)\n",
+		fn, nt, p->vftstop, p->vftr, fk, freq_at(p, p->nfreq - 1));
+	if (fk > freq_at(p, p->nfreq - 1)) {
+		printf("*** warning : vftran : the edge (0.35/tr = %.3e Hz) exceeds the swept band, the rational model is extrapolated\n", fk);
+	}
+	return 0;
+}

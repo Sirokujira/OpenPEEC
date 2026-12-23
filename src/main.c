@@ -174,6 +174,10 @@ int main(int argc, char *argv[])
 			strcat(str, ", ");
 			strcat(str, FN_VFCIR);
 		}
+		if (peec.vftran) {
+			strcat(str, ", ");
+			strcat(str, FN_VFTRAN);
+		}
 	}
 	if (peec.nnf > 0) {
 		strcat(str, ", ");

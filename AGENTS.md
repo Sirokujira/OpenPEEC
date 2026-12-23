@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、303 判定)
+# 検証 (解析解・文献値との比較、308 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 303 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 308 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -77,7 +77,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/output.c` | `peec.log` の表、`zin.csv`、Touchstone `peec.sNp` / 2.0 `peec.ts`、受動性 `passivity.csv`、混合モード `mixed.csv`、`dist.csv` |
 | `src/farfield.c` | 遠方界後処理 (`farfield` → `far.csv`、D / G / 放射効率。平面波の散乱界・RCS・光学定理 → `farpw.csv`) |
 | `src/nearfield.c` | 近傍界後処理 (`nearfield` → `near.csv` / 平面波の全界 `nearpw.csv`、E / H の遅延ポテンシャル) |
-| `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換) |
+| `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換。有理モデルの時間応答 `vftran` → `vftran.csv`) |
 | `tools/peec2h5.py` | CSV → HDF5 変換 (本体の依存を増やさないための外付け) |
 | `tools/basis_study.py` | 電流基底の次数の検討 (純 Python の独立実装。basis = 1 の検証の参照値) |
 
@@ -362,6 +362,11 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     留数を対称化する (検査は対称部で行うため)。
     (`vfpassive worst 1-port` / `vfpassive worst 2-port` / `vfpassive 4-port` /
     `vfpassive 4-port Zin` / `vfpassive default/guard`)
+    `vftran` は区分線形の励振の応答を ∫e^{a(t−τ)}τdτ = t²φ2(at) の重ね合わせで閉形式に
+    計算する。共役対の寄与は 2Re(r·R)、つまり c1 に 2Re R、c2 に −2Im R。時間は ω0·t、
+    s e の項は x'(t)/ω0 (規格化の戻し忘れは S では見えず Z / Y でだけ狂う)。
+    (`vftran RLC Q=100 Y` / `vftran R-L-RC Z pulse` / `vftran pi S` / `vftran PEEC dipole` /
+    `vftran default/guard`)
 
 ## メモリ
 

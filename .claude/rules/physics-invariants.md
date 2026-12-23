@@ -786,6 +786,10 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
   丸め誤差に埋もれて落ちる (実際に踏んだ : 「受動」と報告したモデルに −0.05 S が残った)。
 - **受動化したモデルの留数は対称にする** : 検査は対称部で行うので、当てはめの丸めで残る
   非対称 (相対 1e-9) を放置すると、弱減衰の極の近くで片側の三角だけを使う検算が破れる。
+- **時間応答は閉形式 (`vftran`)** : 傾き m の折れ線の応答は m t² φ2(at)、
+  φ2(z) = (e^z − 1 − z)/z² (|z| < 0.5 は級数。直接計算は桁落ちする)。共役対は c1 に
+  2Re R、c2 に −2Im R。時間は ω0 t、s e の項は x'(t)/ω0 で測る。戻し忘れは e の無い S では
+  見えないので Z / Y の判定が要る。
 
 **番人**: `vectfit pi S` (π 型回路の極・留数・d の閉形式と、vfit.csv から組み立てた
 モデルを閉形式の S と比べる : 書式と ω0 の戻しの番人) / `vectfit pi Y` (Y = Z⁻¹ の
@@ -794,7 +798,9 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 `vfspice RLC elements` / `vfspice pi elements` / `vfspice retarded dipole` /
 `vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard` / `vfpassive worst 1-port` /
 `vfpassive worst 2-port` (対角ではなく固有値) / `vfpassive 4-port` (vfit.csv から組んだ
-Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default/guard`
+Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default/guard` /
+`vftran RLC Q=100 Y` / `vftran R-L-RC Z pulse` (実の極・d・e) / `vftran pi S` /
+`vftran PEEC dipole` (掃引値のフーリエ級数) / `vftran default/guard`
 
 ## 並列化
 
