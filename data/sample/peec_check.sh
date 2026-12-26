@@ -2103,11 +2103,11 @@ fi
 # (bd) RLGC 線路 (tline ... rlgc) : 電信方程式の Zin (複素 Z0・γ)、集中定数の
 #      梯子 (独立なモデル)、無損失の rlgc = Z0/遅延の形
 tlrlgc() {
-	awk -F, -v len=0.5 -v r="$1" -v l=2.5e-7 -v g="$2" -v c=1e-10 -v rs="$3" -v tand="$4" -v zl=100 '
+	awk -F, -v len=0.5 -v r="$1" -v l=2.5e-7 -v g="$2" -v c=1e-10 -v rs="$3" -v tand="$4" -v rsx="${5:-0}" -v zl=100 '
 	function csq(ar, ai,   m, a) {m = sqrt(sqrt((ar * ar) + (ai * ai))); a = atan2(ai, ar) / 2; SR = m * cos(a); SI = m * sin(a)}
 	NR > 1 {
 		PI = atan2(0, -1); f = $2; w = 2 * PI * f;
-		zr = r + (rs * sqrt(f)); zi = w * l; yr = g + (w * c * tand); yi = w * c;
+		zr = r + (rs * sqrt(f)); zi = (w * l) + (rsx * rs * sqrt(f)); yr = g + (w * c * tand); yi = w * c;
 		yy = (yr * yr) + (yi * yi); qr = ((zr * yr) + (zi * yi)) / yy; qi = ((zi * yr) - (zr * yi)) / yy;
 		csq(qr, qi); z0r = SR; z0i = SI;
 		csq((zr * yr) - (zi * yi), (zr * yi) + (zi * yr)); x = SR * len; y = SI * len;
@@ -2182,6 +2182,117 @@ if [ "$nbad" -eq 4 ]; then
 	printf "%-24s -> OK (4/4 malformed inputs rejected)\n" "tline rlgc parser guard"
 else
 	printf "%-24s -> NG (%d/4 malformed inputs rejected)\n" "tline rlgc parser guard" "$nbad" >&2
+	status=1
+fi
+
+# (by) 同軸線路 (tline ... coax) と rlgc の内部リアクタンス。tline_coax.peec の先頭コメント (1) - (6)
+# tlcoax <zl> <mode> : mode = ode なら導体の場の方程式の Runge-Kutta 解、dc なら低周波の教科書の
+#      R・L を電信方程式に入れて zin.csv と比べる。出力は 点数、Zin の相対誤差、Xin の相対誤差
+tlcoax() {
+	awk -F, -v zl="$1" -v mode="$2" -v len=10 -v a=0.45e-3 -v b=1.47e-3 -v c=1.6e-3 -v s1=5.8e7 -v s2=3e7 -v er0=2.25 -v tand=4e-4 '
+	function der(r, sg) { dEr = -W * MU * ui / r; dEi = W * MU * ur / r; dur = sg * r * Er; dui = sg * r * Ei }
+	function surf(r0, r1, sg, n,   h, k, r, a1,a2,a3,a4,b1,b2,b3,b4,c1,c2,c3,c4,d1,d2,d3,d4,E0,E1,u0,u1) {
+		Er = 1; Ei = 0; ur = 0; ui = 0; h = (r1 - r0) / n;
+		for (k = 0; k < n; k++) {
+			r = r0 + (k * h); E0 = Er; E1 = Ei; u0 = ur; u1 = ui;
+			if (r > 0) der(r, sg); else { dEr = dEi = dur = dui = 0 }
+			a1 = dEr; b1 = dEi; c1 = dur; d1 = dui;
+			Er = E0 + h * a1 / 2; Ei = E1 + h * b1 / 2; ur = u0 + h * c1 / 2; ui = u1 + h * d1 / 2; der(r + h / 2, sg);
+			a2 = dEr; b2 = dEi; c2 = dur; d2 = dui;
+			Er = E0 + h * a2 / 2; Ei = E1 + h * b2 / 2; ur = u0 + h * c2 / 2; ui = u1 + h * d2 / 2; der(r + h / 2, sg);
+			a3 = dEr; b3 = dEi; c3 = dur; d3 = dui;
+			Er = E0 + h * a3; Ei = E1 + h * b3; ur = u0 + h * c3; ui = u1 + h * d3; der(r + h, sg);
+			a4 = dEr; b4 = dEi; c4 = dur; d4 = dui;
+			Er = E0 + h * (a1 + 2 * a2 + 2 * a3 + a4) / 6; Ei = E1 + h * (b1 + 2 * b2 + 2 * b3 + b4) / 6;
+			ur = u0 + h * (c1 + 2 * c2 + 2 * c3 + c4) / 6; ui = u1 + h * (d1 + 2 * d2 + 2 * d3 + d4) / 6;
+		}
+		k = 2 * PI * ((ur * ur) + (ui * ui)); if (h < 0) k = -k;
+		ZR = ((Er * ur) + (Ei * ui)) / k; ZI = ((Ei * ur) - (Er * ui)) / k;
+	}
+	function csq(ar, ai,   m, t) {m = sqrt(sqrt((ar * ar) + (ai * ai))); t = atan2(ai, ar) / 2; SR = m * cos(t); SI = m * sin(t)}
+	BEGIN {PI = atan2(0, -1); MU = 4e-7 * PI; C0 = 299792458}
+	NR > 1 {
+		W = 2 * PI * $2; lr = log(b / a); l = MU * lr / (2 * PI); cc = 2 * PI * er0 / (C0 * C0 * MU * lr);
+		if (mode == "ode") { surf(0, a, s1, 4000); zr = ZR; zi = ZI; surf(c, b, s2, 4000); zr += ZR; zi += ZI + (W * l) }
+		else {
+			d = (c * c) - (b * b); zr = (1 / (s1 * PI * a * a)) + (1 / (s2 * PI * d));
+			zi = W * (l + ((MU / (2 * PI)) * (0.25 + ((c ^ 4) * log(c / b) / (d * d)) - (((3 * c * c) - (b * b)) / (4 * d)))))
+		}
+		yr = W * cc * tand; yi = W * cc;
+		yy = (yr * yr) + (yi * yi); qr = ((zr * yr) + (zi * yi)) / yy; qi = ((zi * yr) - (zr * yi)) / yy;
+		csq(qr, qi); z0r = SR; z0i = SI;
+		csq((zr * yr) - (zi * yi), (zr * yi) + (zi * yr)); x = SR * len; y = SI * len;
+		cx = (exp(x) + exp(-x)) / 2; sx = (exp(x) - exp(-x)) / 2;
+		chr = cx * cos(y); chi = sx * sin(y); shr = sx * cos(y); shi = cx * sin(y);
+		nr = (zl * chr) + ((z0r * shr) - (z0i * shi)); ni = (zl * chi) + ((z0r * shi) + (z0i * shr));
+		dr = ((z0r * chr) - (z0i * chi)) + (zl * shr); di = ((z0r * chi) + (z0i * chr)) + (zl * shi);
+		tr = (z0r * nr) - (z0i * ni); ti = (z0r * ni) + (z0i * nr); dd = (dr * dr) + (di * di);
+		wr = ((tr * dr) + (ti * di)) / dd; wi = ((ti * dr) - (tr * di)) / dd;
+		e = sqrt((($3 - wr) ^ 2) + (($4 - wi) ^ 2)) / sqrt((wr * wr) + (wi * wi)); if (!(e <= mx)) mx = e;
+		e = ($4 / wi) - 1; if (e < 0) e = -e; if (!(e <= mi)) mi = e; n++
+	} END {printf "%d %.3e %.3e\n", n, mx, mi}' "$csv"
+}
+# tlok <label> <点数> <期待の点数> <誤差> <許容>
+tlok() {
+	awk -v lb="$1" -v n="$2" -v n0="$3" -v e="$4" -v t="$5" 'BEGIN {
+		ok = (n == n0) && (e != "") && (e + 0 <= t + 0);
+		printf "%-24s freqs=%d max rel err=%.3e -> %s (<= %g)\n", lb, n, e, ok ? "OK" : "NG", t; exit ok ? 0 : 1
+	}' || status=1
+}
+cp "$SRC/tline_coax.peec" "$WORK/"
+run tline_coax.peec
+set -- $(tlcoax 100 ode)
+tlok "tline coax Zin" "$1" 6 "$2" 1e-7
+sed -e 's/^resistor = 2 0 100$/resistor = 2 0 1e-3/' -e 's/^frequency = .*/frequency = 100 100 0/' "$SRC/tline_coax.peec" > "$WORK/tline_coax_dc.peec"
+run tline_coax_dc.peec
+set -- $(tlcoax 1e-3 dc)
+tlok "tline coax low-f L" "$1" 1 "$3" 1e-5
+sed 's/^frequency = .*/frequency = 1e8 1e9 9/' "$SRC/tline_coax.peec" > "$WORK/tline_coax_hf.peec"
+run tline_coax_hf.peec
+cp "$csv" "$WORK/zin_coax_hf.csv"
+tlhf="$(awk 'BEGIN {
+	PI = atan2(0, -1); MU = 4e-7 * PI; C0 = 299792458; a = 0.45e-3; b = 1.47e-3; s1 = 5.8e7; s2 = 3e7; lr = log(b / a);
+	printf "tline = 1 0 2 0 rlgc 10 %.15g %.15g 0 %.15g %.15g 4e-4 1", ((1 / (s1 * a * a)) - (1 / (s2 * b * b))) / (4 * PI), MU * lr / (2 * PI),
+		2 * PI * 2.25 / (C0 * C0 * MU * lr), sqrt(PI * MU) * ((1 / (a * sqrt(s1))) + (1 / (b * sqrt(s2)))) / (2 * PI)
+}')"
+sed "s/^tline = .*/$tlhf/" "$WORK/tline_coax_hf.peec" > "$WORK/tline_coax_hf2.peec"
+run tline_coax_hf2.peec
+set -- $(paste -d, "$WORK/zin_coax_hf.csv" "$csv" | awk -F, 'NR > 1 {
+	e = sqrt((($3 - $10) ^ 2) + (($4 - $11) ^ 2)) / sqrt(($3 ^ 2) + ($4 ^ 2)); if (!(e <= mx)) mx = e; n++
+} END {printf "%d %.3e\n", n, mx}')
+tlok "tline coax = rlgc (HF)" "$1" 10 "$2" 1e-5
+sed 's/ 1e-3 0.01$/ 1e-3 0.01 1/' "$SRC/tline_rlgc.peec" > "$WORK/tline_rlgcx.peec"
+run tline_rlgcx.peec
+set -- $(tlrlgc 5 1e-4 1e-3 0.01 1)
+tlok "tline rlgc skin L" "$1" 5 "$2" 1e-8
+for x in 0 1; do
+	printf 'OpenPEEC 1 0\ntitle = skin-effect line, transmission\ntransient = 1\ntline = 1 0 2 0 rlgc 1 0 2.5e-7 0 1e-10 1e-3 0 %d\nport = 1 0 50\nport = 2 0 50\nfrequency = 2e7 2.048e10 1023\nend\n' "$x" > "$WORK/tline_causal.peec"
+	run tline_causal.peec
+	tlp=$(awk -F, '($1 == "S") && ($2 == 2) && ($3 == 1) {v = ($5 < 0) ? -$5 : $5; if (v > pk) pk = v; if (($4 < 4.7e-9) && (v > pre)) pre = v}
+		END {printf "%.3e", (pk > 0.4) ? (pre / pk) : 1}' "$WORK/tran.csv")
+	if [ "$x" = 0 ]; then tlp0=$tlp; else tlp1=$tlp; fi
+done
+awk -v a="$tlp0" -v b="$tlp1" 'BEGIN {
+	ok = (b + 0 <= 2e-3) && (a + 0 >= 5 * b);
+	printf "%-24s precursor/peak R only=%s, R + jX=%s -> %s (<= 2e-3, ratio >= 5)\n", "tline skin causality", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' || status=1
+run tline_rlgc.peec
+cp "$csv" "$WORK/zin_rlgc_def.csv"
+sed 's/ 1e-3 0.01$/ 1e-3 0.01 0/' "$SRC/tline_rlgc.peec" > "$WORK/tline_rlgcx0.peec"
+run tline_rlgcx0.peec
+tlbad=0
+cmp -s "$csv" "$WORK/zin_rlgc_def.csv" || tlbad=1
+for tl in "coax 10 0.45e-3 1.47e-3 1.6e-3" "coax 10 1.5e-3 1.47e-3 1.6e-3 5.8e7" "coax 10 0.45e-3 1.47e-3 1.4e-3 5.8e7" \
+          "coax 10 0.45e-3 1.47e-3 1.6e-3 0" "coax 10 0.45e-3 1.47e-3 1.6e-3 5.8e7 0.5" "coax 10 0.45e-3 1.47e-3 1.6e-3 5.8e7 2 0 -1" \
+          "rlgc 0.5 5 2.5e-7 1e-4 1e-10 1e-3 0.01 2"; do
+	sed "s/^tline = .*/tline = 1 0 2 0 $tl/" "$SRC/tline_coax.peec" > "$WORK/tline_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 tline_bad.peec > tline_bad.out 2>&1) && tlbad=1
+	grep -q 'tline' "$WORK/tline_bad.out" || tlbad=1
+done
+if [ "$tlbad" = 0 ]; then
+	printf "%-24s -> OK (skin L = 0 is the default, 7/7 malformed inputs rejected)\n" "tline coax guard"
+else
+	printf "%-24s -> NG\n" "tline coax guard" >&2
 	status=1
 fi
 

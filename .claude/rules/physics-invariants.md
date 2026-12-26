@@ -587,6 +587,13 @@ Z0 = √((R+jωL)/(G+jωC)) と T = e^{−γ·長さ} (γ = √((R+jωL)(G+jωC)
 を取ること : 逆の枝を取ると Re γ < 0 で増幅する線路になる。損失なし
 (R = G = Rs = tanδ = 0) では Z0/遅延の形とビット近くで一致する。
 
+表皮効果の抵抗には**同じ大きさの内部リアクタンスが付く** (Rs√f (1 + j))。抵抗だけの √f は
+Kramers–Kronig の関係を満たさず、時間応答に先行波が出る。`rlgc` の既定 (内部L = 0) は後方互換の
+ため抵抗だけのまま。`coax` の形は円筒の厳密解 (skin.c の `zint_core` / `zint_tube`) を足す。
+シールドの境界条件は r = c で H = 0 (外側の電流は無い) で、符号や I / K の組を間違えると直流で
+1/(σπ(c² − b²)) にならない。Bessel 関数は e^{∓z} を外した形で求め、残る指数は
+e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)。
+
 未知数ブロック (offT, 1 本 2 個) は offS より前 = 回路側なので、圧縮経路
 (compression = 1) では前処理の Schur 補元に入る。対角が −Z0 で構造的に
 ゼロではないので、閾値ピボットの非対角落ち (不変条件 17) にも頼らない。
@@ -598,7 +605,10 @@ Z0 = √((R+jωL)/(G+jωC)) と T = e^{−γ·長さ} (γ = √((R+jωL)(G+jωC)
 (圧縮経路の回路側、ビット一致) / `tline parser guard` / `tline rlgc Zin`
 (表皮効果 + 誘電損の電信方程式、実測 3.5e-10) / `tline rlgc vs ladder`
 (集中定数の T 形梯子という独立なモデルへの O(段長²) 収束 : 64 段で 4.4e-4、
-32 段との比 4.01) / `tline rlgc = Z0/td` (無損失の極限) / `tline rlgc parser guard`
+32 段との比 4.01) / `tline rlgc = Z0/td` (無損失の極限) / `tline rlgc parser guard` /
+`tline coax Zin` (場の方程式の Runge-Kutta 解) / `tline coax low-f L` (内部インダクタンス) /
+`tline coax = rlgc (HF)` (√f の漸近形) / `tline rlgc skin L` / `tline skin causality` /
+`tline coax guard`
 
 ## (22) 励振の重みはポート解の重ね合わせ (excitation)
 

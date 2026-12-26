@@ -77,6 +77,100 @@ d_complex_t zint_round(double len, double a, double sigma, double freq)
 }
 
 /*
+同軸線路の導体の内部インピーダンス (単位長さあたり、tline ... coax)
+
+  芯線 (半径 a)                : Z = k / (2 pi a sigma) * I0(ka) / I1(ka)
+  シールド (内 / 外半径 b / c)  : Z = k / (2 pi b sigma)
+       * [I0(kb) K1(kc) + K0(kb) I1(kc)] / [I1(kc) K1(kb) - I1(kb) K1(kc)]
+  k = (1 + j) / delta。シールドは外側 (r = c) で H = 0 (全電流が内側を行き帰りする)
+  の解 (Schelkunoff) で、低周波で 1/(sigma pi (c^2 - b^2)) になる。
+
+Bessel 関数は指数を外した e^{-z} I_n(z)、e^{z} K_n(z) を積分表示の台形則で求める
+(被積分関数が周期的 / 二重指数的に減衰するので指数収束し、|z| の大小を問わない)。
+|z| < 2 の I_n だけは桁落ちを避けて級数を使う。
+*/
+static d_complex_t cexp_neg(d_complex_t z)
+{
+	const double e = exp(-z.r);
+	return d_complex(e * cos(z.i), -e * sin(z.i));
+}
+
+// e^{-z} I0(z)、e^{-z} I1(z) (Re z > 0)
+static void bessel_i(d_complex_t z, d_complex_t *i0, d_complex_t *i1)
+{
+	const double az = d_abs(z);
+	if (az < 2) {
+		const d_complex_t q = d_rmul(0.25, d_mul(z, z)), e = cexp_neg(z);
+		d_complex_t s0 = d_complex(1, 0), s1 = d_complex(1, 0);
+		d_complex_t t0 = s0, t1 = s1;
+		for (int k = 1; k <= 30; k++) {
+			t0 = d_rmul(1.0 / ((double)k * k), d_mul(t0, q));
+			t1 = d_rmul(1.0 / ((double)k * (k + 1)), d_mul(t1, q));
+			s0 = d_add(s0, t0);
+			s1 = d_add(s1, t1);
+		}
+		*i0 = d_mul(e, s0);
+		*i1 = d_mul(e, d_mul(d_rmul(0.5, z), s1));
+		return;
+	}
+	const int n = 40 + (int)(12 * sqrt(az));
+	d_complex_t s0 = d_complex(0, 0), s1 = d_complex(0, 0);
+	for (int k = 0; k <= n; k++) {
+		const double th = PI * k / n, sh = sin(0.5 * th);
+		const d_complex_t e = d_rmul((((k == 0) || (k == n)) ? 0.5 : 1.0) / n, cexp_neg(d_rmul(2 * sh * sh, z)));
+		s0 = d_add(s0, e);
+		s1 = d_add(s1, d_rmul(cos(th), e));
+	}
+	*i0 = s0;
+	*i1 = s1;
+}
+
+// e^{z} K0(z)、e^{z} K1(z) (Re z > 0)
+static void bessel_k(d_complex_t z, d_complex_t *k0, d_complex_t *k1)
+{
+	const double h = 0.1 / sqrt(1 + d_abs(z));
+	const double tm = 2 * asinh(sqrt(35 / z.r));      // Re z (cosh t - 1) = 70
+	const int n = (int)(tm / h) + 1;
+	d_complex_t s0 = d_complex(0, 0), s1 = d_complex(0, 0);
+	for (int k = 0; k <= n; k++) {
+		const double t = k * h, sh = sinh(0.5 * t);
+		const d_complex_t e = d_rmul((k == 0) ? (0.5 * h) : h, cexp_neg(d_rmul(2 * sh * sh, z)));
+		s0 = d_add(s0, e);
+		s1 = d_add(s1, d_rmul(cosh(t), e));
+	}
+	*k0 = s0;
+	*k1 = s1;
+}
+
+d_complex_t zint_core(double a, double sigma, double freq)
+{
+	if (freq <= 0) return d_complex(1 / (sigma * PI * a * a), 0);
+	const double q = sqrt(PI * freq * MU0 * sigma);      // 1 / delta
+	const double kf = q / (2 * PI * a * sigma);
+	d_complex_t i0, i1;
+	bessel_i(d_complex(q * a, q * a), &i0, &i1);
+	return d_mul(d_complex(kf, kf), d_div(i0, i1));
+}
+
+d_complex_t zint_tube(double b, double c, double sigma, double freq)
+{
+	if (freq <= 0) return d_complex(1 / (sigma * PI * ((c * c) - (b * b))), 0);
+	const double q = sqrt(PI * freq * MU0 * sigma);
+	const double kf = q / (2 * PI * b * sigma);
+	d_complex_t i0b, i1b, i0c, i1c, k0b, k1b, k0c, k1c;
+	bessel_i(d_complex(q * b, q * b), &i0b, &i1b);
+	bessel_i(d_complex(q * c, q * c), &i0c, &i1c);
+	bessel_k(d_complex(q * b, q * b), &k0b, &k1b);
+	bessel_k(d_complex(q * c, q * c), &k0c, &k1c);
+	// 分子・分母に e^{-k(c - b)} を掛け、残る指数は e^{-2k(c - b)} だけにする
+	const double d = 2 * q * (c - b);
+	const d_complex_t e = cexp_neg(d_complex(d, d));
+	const d_complex_t num = d_add(d_mul(e, d_mul(i0b, k1c)), d_mul(k0b, i1c));
+	const d_complex_t den = d_sub(d_mul(i1c, k1b), d_mul(e, d_mul(i1b, k1c)));
+	return d_mul(d_complex(kf, kf), d_div(num, den));
+}
+
+/*
 角線 (矩形断面) の内部インピーダンス
 
 丸線のような閉形式が無いため、両極限が厳密になる工学的な合成式を使う :
