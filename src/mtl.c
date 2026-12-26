@@ -1,0 +1,205 @@
+/*
+mtl.c
+
+多導体の伝送線路 (mtl) : n 本の信号導体 + 基準導体
+
+  dV/dz = -Zs I,  dI/dz = -Yp V       (V は基準導体に対する電圧)
+  Zs = R + Rs sqrt(f) (1 + j) + j w L
+  Yp = G + w C tanδ + j w C           (どれも n x n の対称行列)
+
+電信方程式の解は、1 本の線路 (mna.c の tline) と同じ進行波の形を行列にした
+
+  V1 - Zc I1 = P (V2 + Zc I2),   V2 - Zc I2 = P (V1 + Zc I1)
+  Γ = sqrt(Zs Yp),  Zc = Γ^-1 Zs,  P = exp(-Γ len)
+
+になる (I1、I2 はどちらの端でも線路へ流れ込む向き)。cot / csc を含まないので、どの電気長でも
+係数は有界。
+
+モード分解 (Zs Yp の固有ベクトル) は使わない。均質な媒質では L C が単位行列の定数倍になって
+固有値が全部重なり、固有ベクトルが決まらない (損失を少し入れると欠陥に近い行列にもなる) ので、
+平方根と指数関数を行列のまま計算する :
+  平方根 : Denman-Beavers 反復。無損失だと Zs Yp = -w^2 L C の固有値が主値の分岐 (負の実軸) に
+           ちょうど乗る。固有値の偏角は [0, π] にあるので、M = -j Zs Yp に回して [-π/2, π/2] に
+           し、Γ = e^{jπ/4} sqrt(M) とする (Re Γ >= 0 の減衰側)
+  指数   : 2^-s 倍して Taylor 級数、s 回 2 乗
+*/
+
+#include "peec.h"
+
+// c = a b (n x n)
+static void mmul(int n, const d_complex_t *a, const d_complex_t *b, d_complex_t *c)
+{
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < n; j++) {
+			d_complex_t t = d_complex(0, 0);
+			for (int k = 0; k < n; k++) t = d_add(t, d_mul(a[(i * n) + k], b[(k * n) + j]));
+			c[(i * n) + j] = t;
+		}
+	}
+}
+
+// b = a^-1 (部分ピボットの Gauss-Jordan、w [n x n] は作業域)
+static void minv(int n, const d_complex_t *a, d_complex_t *b, d_complex_t *w)
+{
+	for (int q = 0; q < n * n; q++) {
+		w[q] = a[q];
+		b[q] = d_complex(((q % (n + 1)) == 0) ? 1 : 0, 0);
+	}
+	for (int k = 0; k < n; k++) {
+		int m = k;
+		for (int i = k + 1; i < n; i++) {
+			if (d_abs(w[(i * n) + k]) > d_abs(w[(m * n) + k])) m = i;
+		}
+		for (int j = 0; (m != k) && (j < n); j++) {
+			d_complex_t t = w[(k * n) + j];
+			w[(k * n) + j] = w[(m * n) + j];
+			w[(m * n) + j] = t;
+			t = b[(k * n) + j];
+			b[(k * n) + j] = b[(m * n) + j];
+			b[(m * n) + j] = t;
+		}
+		const d_complex_t pv = d_inv(w[(k * n) + k]);
+		for (int j = 0; j < n; j++) {
+			w[(k * n) + j] = d_mul(pv, w[(k * n) + j]);
+			b[(k * n) + j] = d_mul(pv, b[(k * n) + j]);
+		}
+		for (int i = 0; i < n; i++) {
+			if (i == k) continue;
+			const d_complex_t f = w[(i * n) + k];
+			for (int j = 0; j < n; j++) {
+				w[(i * n) + j] = d_sub(w[(i * n) + j], d_mul(f, w[(k * n) + j]));
+				b[(i * n) + j] = d_sub(b[(i * n) + j], d_mul(f, b[(k * n) + j]));
+			}
+		}
+	}
+}
+
+// 行の絶対値の和の最大値
+static double mnorm(int n, const d_complex_t *a)
+{
+	double m = 0;
+	for (int i = 0; i < n; i++) {
+		double t = 0;
+		for (int j = 0; j < n; j++) t += d_abs(a[(i * n) + j]);
+		if (t > m) m = t;
+	}
+	return m;
+}
+
+// 特性インピーダンス行列 zc と透過行列 pp (どちらも [n x n]、行優先)
+void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp)
+{
+	const int n = e->n, nn = n * n;
+	const double rf = sqrt(omega / (2 * PI));
+	d_complex_t *wk = (d_complex_t *)calloc((size_t)8 * nn, sizeof(d_complex_t));
+	d_complex_t *zs = wk, *yp = &wk[nn], *x = &wk[2 * nn], *y = &wk[3 * nn];
+	d_complex_t *xi = &wk[4 * nn], *yi = &wk[5 * nn], *w = &wk[6 * nn], *g = &wk[7 * nn];
+
+	for (int q = 0; q < nn; q++) {
+		const double s = e->rs[q] * rf;
+		zs[q] = d_rmul(e->len, d_complex(e->r[q] + s, s + (omega * e->l[q])));
+		yp[q] = d_rmul(e->len, d_complex(e->g[q] + (omega * e->c[q] * e->tand), omega * e->c[q]));
+	}
+
+	// x = M / sc、y = 1 から x -> sqrt(M / sc)
+	mmul(n, zs, yp, x);
+	const double sc = mnorm(n, x);
+	for (int q = 0; q < nn; q++) {
+		x[q] = d_rmul(1 / sc, d_complex(x[q].i, -x[q].r));
+		y[q] = d_complex(((q % (n + 1)) == 0) ? 1 : 0, 0);
+	}
+	double last = 1e300;
+	for (int it = 0; it < 60; it++) {
+		minv(n, x, xi, w);
+		minv(n, y, yi, w);
+		for (int q = 0; q < nn; q++) {
+			const d_complex_t xn = d_rmul(0.5, d_add(x[q], yi[q]));
+			w[q] = d_sub(xn, x[q]);
+			x[q] = xn;
+			y[q] = d_rmul(0.5, d_add(y[q], xi[q]));
+		}
+		// 2 次収束。丸めの水準に達して変化が減らなくなったら終わる
+		const double d = mnorm(n, w) / mnorm(n, x);
+		if ((d < 1e-15) || ((d < 1e-9) && (d >= last))) break;
+		last = d;
+	}
+
+	// g = Γ len = e^{jπ/4} sqrt(sc) x
+	const double h = sqrt(0.5 * sc);
+	for (int q = 0; q < nn; q++) g[q] = d_mul(d_complex(h, h), x[q]);
+	minv(n, g, xi, w);
+	mmul(n, xi, zs, zc);
+
+	// pp = exp(-g)
+	int s = 0;
+	double t = mnorm(n, g);
+	while (t > 0.5) {
+		t *= 0.5;
+		s++;
+	}
+	const double fs = -ldexp(1, -s);
+	for (int q = 0; q < nn; q++) {
+		g[q] = d_rmul(fs, g[q]);
+		y[q] = pp[q] = d_complex(((q % (n + 1)) == 0) ? 1 : 0, 0);
+	}
+	for (int k = 1; k <= 16; k++) {
+		mmul(n, y, g, w);
+		for (int q = 0; q < nn; q++) {
+			y[q] = d_rmul(1.0 / k, w[q]);
+			pp[q] = d_add(pp[q], y[q]);
+		}
+	}
+	for (int k = 0; k < s; k++) {
+		mmul(n, pp, pp, w);
+		memcpy(pp, w, (size_t)nn * sizeof(d_complex_t));
+	}
+	free(wk);
+}
+
+// 対称行列が (半) 正定値か。strict = 1 なら正定値
+static int isposdef(int n, const double *a, int strict)
+{
+	double *l = (double *)calloc((size_t)n * n, sizeof(double));
+	int ok = 1;
+	for (int i = 0; ok && (i < n); i++) {
+		for (int j = 0; j <= i; j++) {
+			double t = a[(i * n) + j];
+			for (int k = 0; k < j; k++) t -= l[(i * n) + k] * l[(j * n) + k];
+			const double eps = 1e-12 * sqrt(fabs(a[(i * n) + i] * a[(j * n) + j]));
+			if (i == j) {
+				if (strict ? (t <= eps) : (t < -eps)) ok = 0;
+				l[(i * n) + i] = (t > eps) ? sqrt(t) : 0;
+			}
+			else if (l[(j * n) + j] > 0) l[(i * n) + j] = t / l[(j * n) + j];
+			else if (fabs(t) > eps) ok = 0;
+		}
+	}
+	free(l);
+	return ok;
+}
+
+// 入力の検査。問題があれば理由を返す (無ければ NULL)
+const char *mtl_check(const mtl_t *e)
+{
+	const int n = e->n;
+	if (!e->setl) return "mtl_l is missing";
+	if (!e->setc) return "mtl_c is missing";
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < i; j++) {
+			if (e->c[(i * n) + j] > 0) return "off-diagonal elements of mtl_c must be <= 0 (Maxwell capacitance matrix)";
+			if (e->g[(i * n) + j] > 0) return "off-diagonal elements of mtl_g must be <= 0";
+		}
+	}
+	if (!isposdef(n, e->l, 1)) return "mtl_l is not positive definite";
+	if (!isposdef(n, e->c, 1)) return "mtl_c is not positive definite";
+	if (!isposdef(n, e->r, 0)) return "mtl_r is not positive semidefinite";
+	if (!isposdef(n, e->rs, 0)) return "mtl_rs is not positive semidefinite";
+	if (!isposdef(n, e->g, 0)) return "mtl_g is not positive semidefinite";
+	return NULL;
+}
+
+void mtl_free(mtl_t *e)
+{
+	free(e->node);
+	free(e->l);
+}

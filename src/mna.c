@@ -47,6 +47,11 @@ int mna_numbering(peec_t *p, FILE *fp_log)
 			markused(used, p->sb[b].node[i]);
 		}
 	}
+	for (int b = 0; b < p->nml; b++) {
+		for (int i = 0; i < (2 * p->ml[b].n) + 2; i++) {
+			markused(used, p->ml[b].node[i]);
+		}
+	}
 	for (int i = 0; i < p->nport; i++) {
 		markused(used, p->port[i].n1);
 		markused(used, p->port[i].n2);
@@ -99,7 +104,13 @@ int mna_numbering(peec_t *p, FILE *fp_log)
 		p->sb[b].off = p->offB + nbp;
 		nbp += p->sb[b].np;
 	}
-	p->offS = p->offB + nbp;
+	p->offM = p->offB + nbp;
+	int nml = 0;
+	for (int b = 0; b < p->nml; b++) {
+		p->ml[b].off = p->offM + nml;
+		nml += 2 * p->ml[b].n;
+	}
+	p->offS = p->offM + nml;
 	p->nunknown = p->offS + p->nseg;
 
 	/*
@@ -457,6 +468,46 @@ static void assemble(const peec_t *p, double f, sink_t *s, int skiplp)
 			}
 		}
 		free(sm);
+	}
+
+	/*
+	mtl (多導体の伝送線路、mtl.c) : tline の 2 行を行列にした
+	  V1_i - Σ_j Zc_ij I1_j - Σ_j P_ij V2_j - Σ_j (P Zc)_ij I2_j = 0  (端 2 も同様)
+	V は各端の基準導体に対する電圧。信号導体の電流の和は同じ端の基準導体へ戻る。
+	*/
+	for (int b = 0; b < p->nml; b++) {
+		const mtl_t *e = &p->ml[b];
+		const int n = e->n;
+		d_complex_t *zc = (d_complex_t *)malloc((size_t)3 * n * n * sizeof(d_complex_t));
+		d_complex_t *pp = &zc[n * n], *pz = &zc[2 * n * n];
+		mtl_wave(e, omega, zc, pp);
+		for (int i = 0; i < n; i++) {
+			for (int j = 0; j < n; j++) {
+				d_complex_t t = d_complex(0, 0);
+				for (int k = 0; k < n; k++) t = d_add(t, d_mul(pp[(i * n) + k], zc[(k * n) + j]));
+				pz[(i * n) + j] = t;
+			}
+		}
+		for (int t = 0; t < 2; t++) {                   // 端 t の行、o = 反対側の端
+			const int o = 1 - t;
+			const int rt = map[e->node[(2 * n) + t]], ro = map[e->node[(2 * n) + o]];
+			for (int i = 0; i < n; i++) {
+				const int row = e->off + (t * n) + i;
+				const int ni = map[e->node[(2 * i) + t]];
+				stamp(s, ni, row, d_complex(1, 0));
+				stamp(s, rt, row, d_complex(-1, 0));
+				stamp(s, row, ni, d_complex(1, 0));
+				stamp(s, row, rt, d_complex(-1, 0));
+				for (int j = 0; j < n; j++) {
+					const d_complex_t pij = pp[(i * n) + j];
+					stamp(s, row, e->off + (t * n) + j, d_rmul(-1, zc[(i * n) + j]));
+					stamp(s, row, e->off + (o * n) + j, d_rmul(-1, pz[(i * n) + j]));
+					stamp(s, row, map[e->node[(2 * j) + o]], d_rmul(-1, pij));
+					stamp(s, row, ro, pij);
+				}
+			}
+		}
+		free(zc);
 	}
 
 	// ワイヤ区間 (枝電流 + 密な相互インダクタンスブロック)

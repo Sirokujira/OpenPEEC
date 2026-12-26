@@ -594,7 +594,18 @@ Kramers–Kronig の関係を満たさず、時間応答に先行波が出る。
 1/(σπ(c² − b²)) にならない。Bessel 関数は e^{∓z} を外した形で求め、残る指数は
 e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)。
 
-未知数ブロック (offT, 1 本 2 個) は offS より前 = 回路側なので、圧縮経路
+多導体の `mtl` (mtl.c) は同じ形を行列にしたもの : V1 − Zc I1 = P (V2 + Zc I2)、
+Γ = √(Zs Yp)、Zc = Γ⁻¹ Zs、P = e^{−Γ·長さ}。守るべき約束は 4 つ。
+
+- **固有ベクトルを使わない**。均質な媒質では L C が単位行列の定数倍で固有値が全部重なり、
+  固有ベクトルが決まらない。平方根は Denman–Beavers 反復、指数は 2 乗の繰り返しで求める。
+- **平方根は −j Zs Yp に回してから取る**。無損失だと Zs Yp の固有値は負の実軸 = 主値の分岐に
+  乗り、反復が破綻する (実測 : 損失のある線路は通り、無損失だけ特異行列で止まる)。偏角は [0, π] なので、回して [−π/2, π/2] に入れ、e^{jπ/4} を掛け戻す。
+- **積の順序** : Γ² = Zs Yp (V の側) と Zc = Γ⁻¹ Zs は組。Zs Γ⁻¹ にすると、導体が 1 本や対称な
+  2 本では正しいまま、対称でない線路だけがずれる。
+- **電流の和は同じ端の基準導体へ戻す**。落とすと基準が接地されている回路では気付かない。
+
+未知数ブロック (offT, 1 本 2 個。mtl は offM から 1 本 2n 個) は offS より前 = 回路側なので、圧縮経路
 (compression = 1) では前処理の Schur 補元に入る。対角が −Z0 で構造的に
 ゼロではないので、閾値ピボットの非対角落ち (不変条件 17) にも頼らない。
 
@@ -608,7 +619,9 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
 32 段との比 4.01) / `tline rlgc = Z0/td` (無損失の極限) / `tline rlgc parser guard` /
 `tline coax Zin` (場の方程式の Runge-Kutta 解) / `tline coax low-f L` (内部インダクタンス) /
 `tline coax = rlgc (HF)` (√f の漸近形) / `tline rlgc skin L` / `tline skin causality` /
-`tline coax guard`
+`tline coax guard` / `mtl S vs telegrapher` (対称でない 3 本、Runge-Kutta 積分) /
+`mtl even / odd modes` / `mtl matched Z = v L` (縮退したモード) / `mtl n=1 = tline (dipole)`
+(浮いた基準導体) / `mtl compress = dense` / `mtl parser guard`
 
 ## (22) 励振の重みはポート解の重ね合わせ (excitation)
 

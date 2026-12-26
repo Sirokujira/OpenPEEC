@@ -7,7 +7,7 @@
 
 集中定数 MNA + 導体形状からの部分要素抽出 (インダクタンス L / 電位係数 P /
 抵抗 R) → 入力インピーダンス Zin(f)、Z / S 行列、電流・電荷分布、遠方界。
-集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) も含む。
+集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、330 判定)
+# 検証 (解析解・文献値との比較、336 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 330 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 336 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -64,6 +64,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) の結合 K / X、平面波の右辺と遠方界の傾斜関数の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
+| `src/mtl.c` | 多導体の伝送線路 (mtl) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
 | `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (sparam) の読み込みと周波数補間 |
 | `src/vfit.c` | 有理関数近似 (vectfit → vfit.csv、Y の SPICE サブサーキット vfspice → vfit.cir、受動性の検査と受動化 vfpassive、vector fitting : 緩和版 + fast VF、Householder QR と Hessenberg + 複素 QR 法の固有値) |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式)、同軸の芯線・シールドの内部インピーダンス (`tline ... coax`) |
@@ -299,6 +300,10 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     計算する (そのままだと高周波で溢れる)。
     (`tline coax Zin` / `tline coax low-f L` / `tline coax = rlgc (HF)` / `tline rlgc skin L` /
     `tline skin causality` / `tline coax guard`)
+    多導体の `mtl` は同じ形の行列版 (Γ = √(Zs Yp)、Zc = Γ⁻¹ Zs、P = e^{−Γ·長さ})。固有ベクトルは
+    使わない (均質な媒質で固有値が重なる)。Γ の平方根は −j Zs Yp に回してから取る。
+    (`mtl S vs telegrapher` / `mtl even / odd modes` / `mtl matched Z = v L` /
+    `mtl n=1 = tline (dipole)` / `mtl compress = dense` / `mtl parser guard`)
 21. **励振の重みはポート解の重ね合わせ、Pin は wᴴZw** — `excitation` の重み
     w_j で電流 (`segi`) と**電荷 (`cellq`) の両方**を重ね合わせる (output.c の
     `exc_mix()`。近傍界の −∇φ は電荷から来る)。入力電力は相互結合を含む

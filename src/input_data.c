@@ -131,7 +131,7 @@ int input_data(FILE *fp, peec_t *p)
 	const char sep[] = " \t";
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
-	int    ctl = 0, cexcit = 0, csb = 0;
+	int    ctl = 0, cexcit = 0, csb = 0, cml = 0;
 	int    cplate = 0, cpanel = 0, cdiel = 0, cnf = 0, chelix = 0;
 
 	// initialize (既定値 : キー省略時は従来動作)
@@ -368,6 +368,60 @@ int input_data(FILE *fp, peec_t *p)
 			}
 			if (err) {
 				printf(errfmt2, "tline");
+				return 1;
+			}
+		}
+		else if (!strcmp(strkey, "mtl")) {
+			// mtl = 長さ[m] 基準1 基準2 a1 b1 [a2 b2 ...] (多導体の伝送線路)
+			const int n = (ntoken - 5) / 2;
+			if ((ntoken < 7) || (((ntoken - 5) % 2) != 0) || (n > MTL_MAXN)) err = 1;
+			else {
+				APPEND(p->ml, p->nml, cml, mtl_t);
+				mtl_t *e = &p->ml[p->nml];
+				memset(e, 0, sizeof(mtl_t));
+				e->n = n;
+				e->len = atof(token[2]);
+				if (e->len <= 0) err = 1;
+				e->node = (int *)malloc((size_t)((2 * n) + 2) * sizeof(int));
+				e->l = (double *)calloc((size_t)5 * n * n, sizeof(double));
+				e->c = &e->l[n * n];
+				e->r = &e->l[2 * n * n];
+				e->rs = &e->l[3 * n * n];
+				e->g = &e->l[4 * n * n];
+				for (int i = 0; i < (2 * n) + 2; i++) {
+					e->node[i] = nodeid(token[(i < 2 * n) ? (5 + i) : (3 + i - (2 * n))], &err);
+					updatemax(p, e->node[i]);
+				}
+				for (int i = 0; i < 2 * n; i++) {
+					if (e->node[i] == e->node[(2 * n) + (i % 2)]) err = 1;
+				}
+				p->nml++;     // 失敗しても peec_free() が解放できるように数える
+			}
+			if (err) {
+				printf(errfmt2, "mtl");
+				return 1;
+			}
+		}
+		else if (!strcmp(strkey, "mtl_l") || !strcmp(strkey, "mtl_c") || !strcmp(strkey, "mtl_r") ||
+		         !strcmp(strkey, "mtl_rs") || !strcmp(strkey, "mtl_g")) {
+			// 単位長さあたりの行列の下三角 (m11 m21 m22 m31 ...)。直前の mtl に付く
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			if ((e == NULL) || (ntoken != 2 + ((e->n * (e->n + 1)) / 2))) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			double *a = !strcmp(strkey, "mtl_l") ? e->l : !strcmp(strkey, "mtl_c") ? e->c :
+			            !strcmp(strkey, "mtl_r") ? e->r : !strcmp(strkey, "mtl_rs") ? e->rs : e->g;
+			for (int i = 0, k = 2; i < e->n; i++) {
+				for (int j = 0; j <= i; j++, k++) a[(i * e->n) + j] = a[(j * e->n) + i] = atof(token[k]);
+			}
+			if (a == e->l) e->setl = 1;
+			if (a == e->c) e->setc = 1;
+		}
+		else if (!strcmp(strkey, "mtl_tand")) {
+			if (p->nml > 0) p->ml[p->nml - 1].tand = atof(token[2]);
+			if ((p->nml == 0) || (p->ml[p->nml - 1].tand < 0)) {
+				printf(errfmt2, strkey);
 				return 1;
 			}
 		}
@@ -1113,9 +1167,16 @@ int input_data(FILE *fp, peec_t *p)
 			return 1;
 		}
 	}
-	if ((p->nres + p->ncap + p->nind + p->ntl + p->nsb + p->nwire + p->nplate + p->npanel) <= 0) {
-		printf("%s\n", "*** no element data (resistor/capacitor/inductor/tline/sparam/wire/bar/plate/polygon/disk)");
+	if ((p->nres + p->ncap + p->nind + p->ntl + p->nml + p->nsb + p->nwire + p->nplate + p->npanel) <= 0) {
+		printf("%s\n", "*** no element data (resistor/capacitor/inductor/tline/mtl/sparam/wire/bar/plate/polygon/disk)");
 		return 1;
+	}
+	for (int b = 0; b < p->nml; b++) {
+		const char *msg = mtl_check(&p->ml[b]);
+		if (msg != NULL) {
+			printf("*** mtl #%d : %s\n", b + 1, msg);
+			return 1;
+		}
 	}
 	// sparam : 掃引の全周波数がファイルの範囲内であること (外挿しない)
 	for (int b = 0; b < p->nsb; b++) {
@@ -1195,6 +1256,7 @@ int input_data(FILE *fp, peec_t *p)
 		for (int i = 0; (why == NULL) && (i < p->ntl); i++) {
 			if (p->tl[i].rlgc || (p->tl[i].att != 1)) why = "lossless tline (Z0 / delay)";
 		}
+		if ((why == NULL) && (p->nml > 0)) why = "no mtl (use tline for uncoupled lossless lines)";
 		if ((why == NULL) && (p->nsb > 0)) why = "no sparam (S-parameter blocks have no SPICE equivalent here)";
 		if (why != NULL) {
 			printf("*** spice = 1 requires %s\n", why);
@@ -1251,6 +1313,10 @@ void peec_free(peec_t *p)
 		sp_free(&p->sb[b]);
 	}
 	free(p->sb);
+	for (int b = 0; b < p->nml; b++) {
+		mtl_free(&p->ml[b]);
+	}
+	free(p->ml);
 	free(p->exc);
 	free(p->port);
 	free(p->wire);

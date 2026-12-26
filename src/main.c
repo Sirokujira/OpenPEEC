@@ -73,6 +73,10 @@ int main(int argc, char *argv[])
 		peec.nres, peec.ncap, peec.nind, peec.nmut, peec.ntl, peec.nsrc,
 		peec.nwire, peec.nplate, peec.ndiel, peec.nport, peec.nfreq);
 	monitor(fp_log, str);
+	for (int b = 0; b < peec.nml; b++) {
+		snprintf(str, sizeof(str), "mtl %d : %d conductors + reference, length = %g m", b + 1, peec.ml[b].n, peec.ml[b].len);
+		monitor(fp_log, str);
+	}
 	for (int b = 0; b < peec.nsb; b++) {
 		snprintf(str, sizeof(str), "sparam %d : %s (%c parameters, %d ports, %d frequencies %g - %g Hz, Zr = %g ohm%s)",
 			b + 1, peec.sb[b].fn, "SYZ"[peec.sb[b].ptype], peec.sb[b].np, peec.sb[b].nf, peec.sb[b].freq[0],
