@@ -3167,7 +3167,7 @@ cmp -s "$WORK/vfit.csv" "$WORK/vp_pi.csv" || vpbad=1
 grep -q '^vfpassive' "$log" && vpbad=1
 (cd "$WORK" && "$PEEC" -n 1 vp_1.peec > vp_1.out)
 grep -q 'warning : the rational model of Y is not passive' "$WORK/vp_1.out" || vpbad=1
-for v in 's/^vfpassive = 1$/vfpassive = 3/' 's/^vectfit = 1 Y$/vectfit = 3 S/' '/^vectfit = /d'; do
+for v in 's/^vfpassive = 1$/vfpassive = 3/' 's/^vectfit = 1 Y$/vectfit = 3 Z/' '/^vectfit = /d'; do
 	sed "$v" "$WORK/vp_pi.peec" > "$WORK/vp_bad.peec"
 	(cd "$WORK" && "$PEEC" -n 1 vp_bad.peec > vp_bad.out 2>&1) && vpbad=1
 	grep -q 'vfpassive' "$WORK/vp_bad.out" || vpbad=1
@@ -3176,6 +3176,104 @@ if [ "$vpbad" = 0 ]; then
 	printf "%-24s -> OK (passive model kept, warning shown, 3 invalid inputs rejected)\n" "vfpassive default/guard"
 else
 	printf "%-24s -> NG\n" "vfpassive default/guard" >&2
+	status=1
+fi
+
+echo "--- passivity of the rational model of S (vfpassive, vectfit = N S)"
+# (bw) vectfit_pi.peec の先頭コメント (26) - (30)
+# vqfile <1|2 ポート> : Se = 0.3 + 0.75 2 al s/(s^2 + 2 al s + w0^2)、So = 0.3。2 ポートは
+#      偶奇モードで組んだ対称行列に左から回転 (30 度) を掛ける (特異値は同じで、非相反になる)
+vqfile() {
+	awk -v two="$1" 'BEGIN {
+		pi = atan2(0, -1); print "# Hz S RI R 50"; c = cos(pi / 6); q = sin(pi / 6);
+		for (k = 0; k <= 20; k++) {
+			f = 1e8 + (k * 4e7); w = 2 * pi * f; w0 = 2 * pi * 4.17e8; al = 2 * pi * 5e7;
+			ni = 2 * al * w; dr = (w0 * w0) - (w * w); d = (dr * dr) + (ni * ni);
+			er = 0.3 + (0.75 * ni * ni / d); ei = 0.75 * ni * dr / d;
+			ar = (er + 0.3) / 2; ai = ei / 2; br = (er - 0.3) / 2; bi = ei / 2;
+			if (two == 2) printf "%.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n", f, (c * ar) - (q * br), (c * ai) - (q * bi), (q * ar) + (c * br), (q * ai) + (c * bi), (c * br) - (q * ar), (c * bi) - (q * ai), (q * br) + (c * ar), (q * bi) + (c * ai);
+			else printf "%.17g %.17g %.17g\n", f, er, ei
+		}
+	}'
+}
+vqfile 1 > "$WORK/vq_1.s1p"
+vqfile 2 > "$WORK/vq_2.s2p"
+printf 'OpenPEEC 1 0\ntitle = active reflection\nsparam = vq_1.s1p 1 0\nport = 1 0 50\nvectfit = 2 S\nvfpassive = 1\nfrequency = 1e8 9e8 20\nend\n' > "$WORK/vq_1.peec"
+printf 'OpenPEEC 1 0\ntitle = active non-reciprocal 2-port\nsparam = vq_2.s2p 1 0 2 0\nport = 1 0 50\nport = 2 0 50\nvectfit = 2 S\nvfpassive = 1\nfrequency = 1e8 9e8 20\nend\n' > "$WORK/vq_2.peec"
+# vqmax <label> : 最大特異値 0.3 + 0.75 = 1.05 と、その周波数 417 MHz
+vqmax() {
+	sed -n 's/^vfpassive : max singular value of S = \([^ ]*\) at \([^ ]*\) Hz -> \(.*\)$/\1 \2 \3/p' "$log" | awk -v lb="$1" '{
+		e = $1 - 1.05; if (e < 0) e = -e; d = ($2 / 4.17e8) - 1; if (d < 0) d = -d; n++; np = ($3 == "NOT")
+	} END {
+		ok = (n == 1) && np && (e <= 1e-6) && (d <= 1e-4);
+		printf "%-24s dS=%.2e df/f=%.2e -> %s (<= 1e-6 / 1e-4)\n", lb, e, d, ok ? "OK" : "NG"; exit ok ? 0 : 1
+	}' || status=1
+}
+# (26) (27) 掃引点の間にある最大特異値
+run vq_1.peec
+vqmax "vfpassive S worst 1-port"
+run vq_2.peec
+vqmax "vfpassive S worst 2-port"
+# bnd <vfit.csv> : CSV のモデルの I - S^H S が半正定値かを psd と同じ点で複素 Cholesky
+#      分解で調べ、破れた点数を出す
+bnd() {
+	awk -F, '$1 == "pole" { np++; a[np] = $5 + 0; b[np] = $6 + 0 }
+	$1 == "residue" { r[$2, $3, $4] = $5 + 0; q[$2, $3, $4] = $6 + 0; if ($2 > n) n = $2 + 0 }
+	$1 == "d" { d[$2, $3] = $5 + 0 }
+	function test(w,   i, j, k, t, u, dd, x, y) {
+		for (k = 1; k <= np; k++) { dd = (a[k] ^ 2) + ((w - b[k]) ^ 2); pr[k] = -a[k] / dd; pi_[k] = -(w - b[k]) / dd }
+		for (i = 1; i <= n; i++) for (j = 1; j <= n; j++) {
+			x = d[i, j]; y = 0;
+			for (k = 1; k <= np; k++) { x += (r[i, j, k] * pr[k]) - (q[i, j, k] * pi_[k]); y += (r[i, j, k] * pi_[k]) + (q[i, j, k] * pr[k]) }
+			sr[i, j] = x; si[i, j] = y
+		}
+		for (i = 1; i <= n; i++) for (j = 1; j <= i; j++) {
+			t = (i == j) ? 1 : 0; u = 0;
+			for (k = 1; k <= n; k++) { t -= (sr[k, i] * sr[k, j]) + (si[k, i] * si[k, j]); u -= (sr[k, i] * si[k, j]) - (si[k, i] * sr[k, j]) }
+			for (k = 1; k < j; k++) { t -= (Lr[i, k] * Lr[j, k]) + (Li[i, k] * Li[j, k]); u -= (Li[i, k] * Lr[j, k]) - (Lr[i, k] * Li[j, k]) }
+			if (i == j) { if (!(t >= 0)) { bad++; return } Lr[i, i] = sqrt(t); Li[i, i] = 0 }
+			else { Lr[i, j] = (Lr[j, j] > 0) ? (t / Lr[j, j]) : 0; Li[i, j] = (Lr[j, j] > 0) ? (u / Lr[j, j]) : 0 }
+		}
+	}
+	END {
+		pi = atan2(0, -1); test(0);
+		for (s = 0; s <= 1600; s++) test(2 * pi * 1e5 * (10 ^ (s / 200)));
+		for (k0 = 1; k0 <= np; k0++) if (b[k0] >= 0) for (s = -20; s <= 20; s++) { w = b[k0] + (s * a[k0] / 5); if (w >= 0) test(w) }
+		printf "%d\n", bad
+	}' "$1"
+}
+# vqenf <label> <before.peec> <変化の下限> <上限> : vfpassive = 1 と 2 の違反の点数と帯域内の変化
+vqenf() {
+	run "$2.peec"
+	vqb1="$(bnd "$WORK/vfit.csv")"
+	sed 's/^vfpassive = 1$/vfpassive = 2/' "$WORK/$2.peec" > "$WORK/$2e.peec"
+	run "$2e.peec"
+	vqb2="$(bnd "$WORK/vfit.csv")"
+	vqch="$(sed -n 's/^vfpassive : enforced .* in the band = \([^ ]*\) of .*/\1/p' "$log")"
+	awk -v lb="$1" -v b0="$vqb1" -v b2="$vqb2" -v c="$vqch" -v lo="$3" -v hi="$4" 'BEGIN {
+		ok = (b0 > 0) && (b2 == "0") && (c != "") && (c + 0 >= lo) && (c + 0 <= hi);
+		printf "%-24s violations=%d -> %d, band change=%s -> %s (0, %g - %g)\n", lb, b0, b2, c, ok ? "OK" : "NG"  , lo, hi; exit ok ? 0 : 1
+	}' || status=1
+}
+# (28) 非相反な 2 ポートの受動化
+vqenf "vfpassive S non-recip." vq_2 0.01 0.05
+# (29) 地板上の 4 ポート : 帯域外の違反だけを直す
+sed -e 's/^frequency.*/frequency = 1e8 1e9 40/' -e 's/^end$/vectfit = 10 S\nvfpassive = 1\nend/' "$SRC/mm_twinline.peec" > "$WORK/vq_t.peec"
+vqenf "vfpassive S 4-port" vq_t 0 1e-5
+# (30) 無損失の pi 型 (全周波数で特異値 = 1) は受動と判定し、検査だけなら何も変えない
+sed 's/^vectfit = 3$/vectfit = 3\nvfpassive = 1/' "$SRC/vectfit_pi.peec" > "$WORK/vq_pi.peec"
+run vq_pi.peec
+vqbad=0
+grep -q '^vfpassive : max singular value of S = \(1\.0000000\|0\.9999999\)[0-9]* .* -> passive$' "$log" || vqbad=1
+cp "$WORK/vfit.csv" "$WORK/vq_pi.csv"
+run vectfit_pi.peec
+cmp -s "$WORK/vfit.csv" "$WORK/vq_pi.csv" || vqbad=1
+(cd "$WORK" && "$PEEC" -n 1 vq_1.peec > vq_1.out)
+grep -q 'warning : the rational model of S is not passive' "$WORK/vq_1.out" || vqbad=1
+if [ "$vqbad" = 0 ]; then
+	printf "%-24s -> OK (lossless model passive and kept, warning shown)\n" "vfpassive S lossless"
+else
+	printf "%-24s -> NG\n" "vfpassive S lossless" >&2
 	status=1
 fi
 

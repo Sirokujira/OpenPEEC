@@ -490,7 +490,7 @@ static int cinv(d_complex_t *a, int n, d_complex_t *w)
 	return 0;
 }
 
-// 掃引した Y の最大値を返し、非相反なら 1
+// 掃引した Y (S) の最大値を返し、非相反なら 1 (key = NULL ならメッセージ無し)
 static int vf_recip(const d_complex_t *hs, int n, int nk, const char *key, double *ymax)
 {
 	double asym = 0;
@@ -507,6 +507,7 @@ static int vf_recip(const d_complex_t *hs, int n, int nk, const char *key, doubl
 		}
 	}
 	if (asym > 1e-6 * (*ymax)) {
+		if (key == NULL) return 1;
 		printf("*** %s : Y is not reciprocal (max |Y - Y^T| / max |Y| = %.3e)\n", key, asym / (*ymax));
 		return 1;
 	}
@@ -559,11 +560,91 @@ static double sym_eig(double *a, int n, double *v)
 	return m;
 }
 
-// モデルの Re Y(jw) の対称部の最小固有値 (w は規格化、w < 0 なら w → ∞ の極限 = d)
-static double vf_gmin(double w, int n, int np, const d_complex_t *pole, const int *kind,
+// モデルの S(jw) の 1 − σ_max (w の規約は vf_gmin と同じ)。sg != NULL なら特異値を大きい順に
+// sg [n] へ、特異ベクトルから作った制約の重み P_ij = −conj(u_i) v_j を pm [n x n x n] へ入れる
+// (Re Σ P_ij S_ij = −σ)。S^H S (エルミート) は 2n x 2n の実対称行列にして解く
+static double vf_sigma(double w, int n, int np, const d_complex_t *pole, const int *kind,
+	const double *x, d_complex_t *phi, double *sg, d_complex_t *pm)
+{
+	const int nl = np + 1, m = 2 * n;
+	double buf[2 * 64];
+	d_complex_t sbuf[16];
+	double *a = (n <= 4) ? buf : (double *)malloc((size_t)2 * m * m * sizeof(double));
+	d_complex_t *sm = (n <= 4) ? sbuf : (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t));
+	double *v = &a[m * m];
+	if (w >= 0) vf_basis(d_complex(0, w), pole, kind, np, phi);
+	for (int q = 0; q < n * n; q++) {
+		const double *u = &x[(size_t)q * nl];
+		double re = u[np], im = 0;
+		for (int k = 0; (w >= 0) && (k < np); k++) {
+			re += u[k] * phi[k].r;
+			im += u[k] * phi[k].i;
+		}
+		sm[q] = d_complex(re, im);
+	}
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < n; j++) {
+			d_complex_t t = d_complex(0, 0);
+			for (int k = 0; k < n; k++) t = d_add(t, d_mul(d_conj(sm[(k * n) + i]), sm[(k * n) + j]));
+			a[(i * m) + j] = a[((i + n) * m) + j + n] = t.r;
+			a[((i + n) * m) + j] = t.i;
+			a[(i * m) + j + n] = -t.i;
+		}
+	}
+	sym_eig(a, m, (sg != NULL) ? v : NULL);
+	double smax = 0;
+	for (int i = 0; i < m; i++) {
+		if (a[(i * m) + i] > smax) smax = a[(i * m) + i];
+	}
+	if (sg != NULL) {
+		// 固有値は 2 重に出る (v と jv)。大きい順に取り、採用済みと複素直交な成分だけを残す
+		d_complex_t *vs = (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t));
+		int ns = 0;
+		for (int it = 0; (it < m) && (ns < n); it++) {
+			int b = -1;
+			for (int i = 0; i < m; i++) {
+				if ((b < 0) || (a[(i * m) + i] > a[(b * m) + b])) b = i;
+			}
+			const double s2 = a[(b * m) + b];
+			a[(b * m) + b] = -1e300;     // 採用済み
+			d_complex_t *vc = &vs[ns * n];
+			for (int i = 0; i < n; i++) vc[i] = d_complex(v[(i * m) + b], v[((i + n) * m) + b]);
+			for (int c = 0; c < ns; c++) {
+				d_complex_t t = d_complex(0, 0);
+				for (int i = 0; i < n; i++) t = d_add(t, d_mul(d_conj(vs[(c * n) + i]), vc[i]));
+				for (int i = 0; i < n; i++) vc[i] = d_sub(vc[i], d_mul(t, vs[(c * n) + i]));
+			}
+			double nr = 0;
+			for (int i = 0; i < n; i++) nr += d_norm(vc[i]);
+			if (nr < 0.1) continue;
+			for (int i = 0; i < n; i++) vc[i] = d_rmul(1 / sqrt(nr), vc[i]);
+			const double s1 = sqrt((s2 > 0) ? s2 : 0);
+			sg[ns] = s1;
+			for (int i = 0; i < n; i++) {
+				d_complex_t u = d_complex(0, 0);
+				for (int k = 0; k < n; k++) u = d_add(u, d_mul(sm[(i * n) + k], vc[k]));
+				u = d_rmul((s1 > 0) ? (-1 / s1) : 0, u);
+				for (int j = 0; j < n; j++) pm[(((ns * n) + i) * n) + j] = d_mul(d_conj(u), vc[j]);
+			}
+			ns++;
+		}
+		for (; ns < n; ns++) sg[ns] = 0;
+		free(vs);
+	}
+	if (n > 4) {
+		free(a);
+		free(sm);
+	}
+	return 1 - sqrt(smax);
+}
+
+// 受動性の余裕 : モデルの Re Y(jw) の対称部の最小固有値 (w は規格化、w < 0 なら w → ∞ の
+// 極限 = d)。sp = 1 (S のモデル) なら 1 − σ_max
+static double vf_gmin(int sp, double w, int n, int np, const d_complex_t *pole, const int *kind,
 	const double *x, d_complex_t *phi, double *g, double *v)
 {
 	const int nl = np + 2;
+	if (sp) return vf_sigma(w, n, np, pole, kind, x, phi, NULL, NULL);
 	if (w >= 0) vf_basis(d_complex(0, w), pole, kind, np, phi);
 	for (int i = 0; i < n; i++) {
 		for (int j = 0; j < n; j++) {
@@ -609,15 +690,26 @@ G(w) = Re Y(jw) が半正定値、かつ E が半正定値。掃引点だけを�
 反復では収束しない)。
 帯域外の極の寄与は W で軽いので、帯域内をほとんど変えずに直せる。残った違反は
 全ポートと基準の間の一様なコンダクタンスで消す。
+
+S のモデル (sp = 1) では受動 ⇔ 全ての w で σ_max(S(jw)) <= 1 (S に s E の項は無い)。
+余裕を 1 − σ_max に置き換えて同じ手順を使う。σ が γ = 1 + lev を横切る w は、
+R = γ² I − DᵀD として
+    M = [ A + B R⁻¹ Dᵀ C          B R⁻¹ Bᵀ          ]
+        [ −Cᵀ (I + D R⁻¹ Dᵀ) C    −Aᵀ − Cᵀ D R⁻¹ Bᵀ ]
+の虚軸上の固有値。制約は Re(uᴴ S(jw) v) <= 1 (u, v は違反の見つかった特異ベクトル)。
+単位ベクトルの u, v なら左辺は常に σ_max 以下なので、これも受動性の必要条件で、S に線形。
+残った違反はモデル全体の一様な縮小で消す。
+Y の制約も同じ形 (重み P_ij = v_i v_j) で書けるので、制約 a の重みを P_a、
+f_a,ij = Re(P_a,ij φ(jw_a)) として Δx_ij = Σ_a λ_a W⁻¹ f_a,ij、K_ab = Σ_ij f_a,ijᵀ W⁻¹ f_b,ij。
 */
 
 // λmin(G) < −lev となる区間を探し、各区間の最小点を wv に入れて個数を返す
 // (w → ∞ の極限は −1)。失敗で −1。gmin / wmin は見た中での最小値
 #define VF_MAXVIOL 256
-static int vf_violation(int n, int np, const d_complex_t *pole, const int *kind, const double *x,
+static int vf_violation(int sp, int n, int np, const d_complex_t *pole, const int *kind, const double *x,
 	double lev, double *wv, double *gmin, double *wmin)
 {
-	const int nl = np + 2, ns = n * np, nh = 2 * ns;
+	const int nl = np + (sp ? 1 : 2), ns = n * np, nh = 2 * ns;
 	d_complex_t *phi = (d_complex_t *)malloc((size_t)np * sizeof(d_complex_t));
 	double *g = (double *)malloc((size_t)n * n * sizeof(double));
 	d_complex_t *rc = (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t));
@@ -635,6 +727,13 @@ static int vf_violation(int n, int np, const d_complex_t *pole, const int *kind,
 	for (int i = 0; i < n; i++) {
 		for (int j = 0; j < n; j++) {
 			const double *u = &x[(size_t)((i * n) + j) * nl], *ut = &x[(size_t)((j * n) + i) * nl];
+			if (sp) {
+				for (int q = 0; q < np; q++) cm[(i * ns) + (j * np) + q] = u[q];
+				double t = (i == j) ? ((1 + lev) * (1 + lev)) : 0;
+				for (int k = 0; k < n; k++) t -= x[((size_t)((k * n) + i) * nl) + np] * x[((size_t)((k * n) + j) * nl) + np];
+				rc[(i * n) + j] = d_complex(t, 0);
+				continue;
+			}
 			for (int q = 0; q < np; q++) cm[(i * ns) + (j * np) + q] = 0.5 * (u[q] + ut[q]);
 			rc[(i * n) + j] = d_complex(u[np] + ut[np] + ((i == j) ? (2 * lev) : 0), 0);
 		}
@@ -642,9 +741,20 @@ static int vf_violation(int n, int np, const d_complex_t *pole, const int *kind,
 	for (int q = 0; q < np; q++) bv[q] = (kind[q] == 0) ? 1 : ((kind[q] == 1) ? 2 : 0);
 	if (cinv(rc, n, wk)) nv = -1;
 	if (nv == 0) {
+		// S : dc = Dᵀ C、rcm = R⁻¹ Dᵀ C
+		double *dc = NULL;
+		if (sp) {
+			dc = (double *)calloc((size_t)n * ns, sizeof(double));
+			for (int i = 0; i < n; i++) {
+				for (int j = 0; j < n; j++) {
+					for (int b = 0; b < ns; b++) dc[(i * ns) + b] += x[((size_t)((j * n) + i) * nl) + np] * cm[(j * ns) + b];
+				}
+			}
+		}
+		const double *cr = sp ? dc : cm;
 		for (int i = 0; i < n; i++) {
 			for (int j = 0; j < n; j++) {
-				for (int b = 0; b < ns; b++) rcm[(i * ns) + b] += rc[(i * n) + j].r * cm[(j * ns) + b];
+				for (int b = 0; b < ns; b++) rcm[(i * ns) + b] += rc[(i * n) + j].r * cr[(j * ns) + b];
 			}
 		}
 		// 状態 (ポート j、極 q) = j*np + q
@@ -653,7 +763,8 @@ static int vf_violation(int n, int np, const d_complex_t *pole, const int *kind,
 			for (int b = 0; b < ns; b++) {
 				const int pb = b / np, qb = b % np;
 				double cc = 0;
-				for (int i = 0; i < n; i++) cc += cm[(i * ns) + a] * rcm[(i * ns) + b];
+				for (int i = 0; i < n; i++) cc += cr[(i * ns) + a] * rcm[(i * ns) + b];
+				for (int i = 0; sp && (i < n); i++) cc += cm[(i * ns) + a] * cm[(i * ns) + b];
 				double aab = 0, aba = 0;           // A(a, b)、A(b, a)
 				if (pa == pb) {
 					if (qa == qb) aab = aba = pole[qa].r;
@@ -666,12 +777,15 @@ static int vf_violation(int n, int np, const d_complex_t *pole, const int *kind,
 						aba = pole[qb].i;
 					}
 				}
-				h[((size_t)a * nh) + b] = aab - (bv[qa] * rcm[(pa * ns) + b]);
-				h[((size_t)a * nh) + ns + b] = -bv[qa] * rc[(pa * n) + pb].r * bv[qb];
-				h[((size_t)(ns + a) * nh) + b] = cc;
-				h[((size_t)(ns + a) * nh) + ns + b] = -aba + (rcm[(pb * ns) + a] * bv[qb]);
+				// sg : S では B の側の項の符号が Y と逆になる
+				const double sg = sp ? -1 : 1;
+				h[((size_t)a * nh) + b] = aab - (sg * bv[qa] * rcm[(pa * ns) + b]);
+				h[((size_t)a * nh) + ns + b] = -sg * bv[qa] * rc[(pa * n) + pb].r * bv[qb];
+				h[((size_t)(ns + a) * nh) + b] = sg * cc;
+				h[((size_t)(ns + a) * nh) + ns + b] = -aba + (sg * rcm[(pb * ns) + a] * bv[qb]);
 			}
 		}
+		free(dc);
 		// 対角ブロックの尺度の比で釣り合わせる (相似変換なので固有値は同じ)
 		double m12 = 0, m21 = 0;
 		for (int a = 0; a < ns; a++) {
@@ -711,7 +825,7 @@ static int vf_violation(int n, int np, const d_complex_t *pole, const int *kind,
 			for (int k = 0; k < m; k++) {
 				const double t = (double)k / m;      // 左端を含む (右端は次の区間が見る)
 				const double w = last ? (ws[q] + (t / (1 - t))) : (ws[q] + ((ws[q + 1] - ws[q]) * t));
-				const double v = vf_gmin(w, n, np, pole, kind, x, phi, g, NULL);
+				const double v = vf_gmin(sp, w, n, np, pole, kind, x, phi, g, NULL);
 				if ((k == 0) || (v < vb)) {
 					vb = v;
 					tb = t;
@@ -721,7 +835,7 @@ static int vf_violation(int n, int np, const d_complex_t *pole, const int *kind,
 			double wb = last ? (ws[q] + (tb / (1 - tb))) : (ws[q] + ((ws[q + 1] - ws[q]) * tb));
 			// 黄金分割で最小点を詰める。試料が全部正でも、間に狭い違反があり得る (実際に
 			// 踏んだ) ので、区間の中で大きく落ち込んでいれば詰める
-			if ((vb < -lev) || (vb < 0.3 * vm)) {
+			if ((vb < -lev) || ((vb < 0.3 * vm) && (!sp || (vm > lev)))) {
 				double lo = tb - (1.0 / m), hi = tb + (1.0 / m);
 				if (lo < 0) lo = 0;
 				if (hi > 1 - 1e-9) hi = last ? (1 - 1e-9) : 1;
@@ -729,8 +843,8 @@ static int vf_violation(int n, int np, const d_complex_t *pole, const int *kind,
 					const double t1 = hi - (0.6180339887498949 * (hi - lo)), t2 = lo + (0.6180339887498949 * (hi - lo));
 					const double w1 = last ? (ws[q] + (t1 / (1 - t1))) : (ws[q] + ((ws[q + 1] - ws[q]) * t1));
 					const double w2 = last ? (ws[q] + (t2 / (1 - t2))) : (ws[q] + ((ws[q + 1] - ws[q]) * t2));
-					const double v1 = vf_gmin(w1, n, np, pole, kind, x, phi, g, NULL);
-					const double v2 = vf_gmin(w2, n, np, pole, kind, x, phi, g, NULL);
+					const double v1 = vf_gmin(sp, w1, n, np, pole, kind, x, phi, g, NULL);
+					const double v2 = vf_gmin(sp, w2, n, np, pole, kind, x, phi, g, NULL);
 					if (v1 < vb) {
 						vb = v1;
 						wb = w1;
@@ -752,7 +866,7 @@ static int vf_violation(int n, int np, const d_complex_t *pole, const int *kind,
 		// 端点 w = 0 と w → ∞
 		for (int k = 0; k < 2; k++) {
 			const double w = k ? -1 : 0;
-			const double v = vf_gmin(w, n, np, pole, kind, x, phi, g, NULL);
+			const double v = vf_gmin(sp, w, n, np, pole, kind, x, phi, g, NULL);
 			if (v < -lev) wv[nv++] = w;
 			if (v < *gmin) {
 				*gmin = v;
@@ -862,15 +976,17 @@ static int vf_dual(const double *k, int ld, const double *r, int nc, double eps,
 }
 
 // 切除平面法による留数・定数項の修正 (x を上書き)。反復回数を返す (失敗で −1)
-static int vf_enforce(int n, int np, int nk, const d_complex_t *sk, const d_complex_t *pole, const int *kind,
+static int vf_enforce(int sp, int recip, int n, int np, int nk, const d_complex_t *sk, const d_complex_t *pole, const int *kind,
 	double *x, double tol)
 {
-	const int nl = np + 2, nb = np + 1;        // 動かすのは c と d
+	const int nl = np + (sp ? 1 : 2), nb = np + 1, nn = n * n;        // 動かすのは c と d
 	const int maxit = 100, maxc = 1500;
 	double *l = (double *)calloc((size_t)nb * nb, sizeof(double));       // 正規化した W の Cholesky 因子
 	double *sc = (double *)calloc((size_t)nb, sizeof(double));
-	double *z = (double *)malloc((size_t)maxc * nb * sizeof(double));    // L⁻¹ S φ_a
-	double *vv = (double *)malloc((size_t)maxc * n * sizeof(double));
+	double *z = (double *)malloc((size_t)maxc * 2 * nb * sizeof(double));    // L⁻¹ S φ_a の実部・虚部
+	d_complex_t *vv = (d_complex_t *)malloc((size_t)maxc * nn * sizeof(d_complex_t));    // 重み P_a
+	double *sg = (double *)malloc((size_t)n * sizeof(double));
+	d_complex_t *pm = (d_complex_t *)malloc((size_t)n * nn * sizeof(d_complex_t));
 	double *rhs = (double *)malloc((size_t)maxc * sizeof(double));
 	double *lam = (double *)calloc((size_t)maxc, sizeof(double));
 	double *kk = (double *)malloc((size_t)maxc * maxc * sizeof(double));
@@ -901,7 +1017,7 @@ static int vf_enforce(int n, int np, int nk, const d_complex_t *sk, const d_comp
 	double wv[VF_MAXVIOL];
 	for (int it = 0; it <= maxit; it++) {
 		double gm = 0, wm = 0;
-		const int nv = vf_violation(n, np, pole, kind, x, tol, wv, &gm, &wm);
+		const int nv = vf_violation(sp, n, np, pole, kind, x, tol, wv, &gm, &wm);
 		if (nv < 0) break;
 		ret = it;
 		if ((nv == 0) || (it == maxit)) break;
@@ -911,8 +1027,8 @@ static int vf_enforce(int n, int np, int nk, const d_complex_t *sk, const d_comp
 			for (int a = 0; a < nc; a++) {
 				if (lam[a] <= 0) continue;
 				if (m != a) {
-					memcpy(&z[(size_t)m * nb], &z[(size_t)a * nb], (size_t)nb * sizeof(double));
-					memcpy(&vv[(size_t)m * n], &vv[(size_t)a * n], (size_t)n * sizeof(double));
+					memcpy(&z[(size_t)m * 2 * nb], &z[(size_t)a * 2 * nb], (size_t)2 * nb * sizeof(double));
+					memcpy(&vv[(size_t)m * nn], &vv[(size_t)a * nn], (size_t)nn * sizeof(d_complex_t));
 					rhs[m] = rhs[a];
 					lam[m] = lam[a];
 					for (int b = 0; b < nc; b++) kk[((size_t)m * maxc) + b] = kk[((size_t)a * maxc) + b];
@@ -925,37 +1041,60 @@ static int vf_enforce(int n, int np, int nk, const d_complex_t *sk, const d_comp
 		}
 		// 同じ落ち込みを分け合う隣の区間は、極小の点だけを制約にする
 		double val[VF_MAXVIOL];
-		for (int q = 0; q < nv; q++) val[q] = vf_gmin(wv[q], n, np, pole, kind, x, phi, g, NULL);
+		for (int q = 0; q < nv; q++) val[q] = vf_gmin(sp, wv[q], n, np, pole, kind, x, phi, g, NULL);
 		const int nc0 = nc;
 		for (int q = 0; q < nv; q++) {
 			if ((q > 0) && (val[q - 1] < val[q])) continue;
 			if ((q < nv - 1) && (val[q + 1] < val[q])) continue;
-			vf_gmin(wv[q], n, np, pole, kind, x, phi, g, ve);
+			// 違反している固有値 (特異値) ごとに制約を 1 本
+			if (sp) vf_sigma(wv[q], n, np, pole, kind, x, phi, sg, pm);
+			else vf_gmin(0, wv[q], n, np, pole, kind, x, phi, g, ve);
 			for (int e = 0; (e < n) && (nc < maxc); e++) {
-				if (g[(e * n) + e] >= -0.5 * tol) continue;
-				double *zc = &z[(size_t)nc * nb], *vc = &vv[(size_t)nc * n];
-				for (int i = 0; i < n; i++) vc[i] = ve[(i * n) + e];
-				// 制約 vᵀ G0(w) v + vᵀ ΔG(w) v >= 0 (x0 に対して)
-				double t = 0;
-				for (int b = 0; b < nb; b++) {
-					const double f = (b == np) ? 1 : ((wv[q] < 0) ? 0 : phi[b].r);
-					double u = 0;
-					for (int i = 0; i < n; i++) {
-						for (int j = 0; j < n; j++) u += vc[i] * vc[j] * x0[((size_t)((i * n) + j) * nl) + b];
+				if ((sp ? (1 - sg[e]) : g[(e * n) + e]) >= -0.5 * tol) continue;
+				double *zr = &z[(size_t)nc * 2 * nb], *zi = &zr[nb];
+				d_complex_t *vc = &vv[(size_t)nc * nn];
+				for (int i = 0; i < n; i++) {
+					for (int j = 0; j < n; j++) {
+						const d_complex_t *pe = &pm[e * nn];
+						if (!sp) vc[(i * n) + j] = d_complex(ve[(i * n) + e] * ve[(j * n) + e], 0);
+						else if (recip) vc[(i * n) + j] = d_rmul(0.5, d_add(pe[(i * n) + j], pe[(j * n) + i]));
+						else vc[(i * n) + j] = pe[(i * n) + j];
 					}
-					t += f * u;
-					zc[b] = f * sc[b];
+				}
+				// 制約 (S なら 1 +) Re Σ P_ij (x0 + Δx)_ij·φ >= 0
+				double t = sp ? 1 : 0;
+				for (int b = 0; b < nb; b++) {
+					const d_complex_t f = (b == np) ? d_complex(1, 0) : ((wv[q] < 0) ? d_complex(0, 0) : phi[b]);
+					for (int m = 0; m < nn; m++) t += ((vc[m].r * f.r) - (vc[m].i * f.i)) * x0[((size_t)m * nl) + b];
+					zr[b] = f.r * sc[b];
+					zi[b] = f.i * sc[b];
 				}
 				rhs[nc] = -t;
 				for (int b = 0; b < nb; b++) {
-					for (int c = 0; c < b; c++) zc[b] -= l[(b * nb) + c] * zc[c];
-					zc[b] /= l[(b * nb) + b];
+					for (int c = 0; c < b; c++) {
+						zr[b] -= l[(b * nb) + c] * zr[c];
+						zi[b] -= l[(b * nb) + c] * zi[c];
+					}
+					zr[b] /= l[(b * nb) + b];
+					zi[b] /= l[(b * nb) + b];
 				}
 				for (int c = 0; c <= nc; c++) {
-					double vd = 0, zd = 0;
-					for (int i = 0; i < n; i++) vd += vc[i] * vv[((size_t)c * n) + i];
-					for (int b = 0; b < nb; b++) zd += zc[b] * z[((size_t)c * nb) + b];
-					kk[((size_t)nc * maxc) + c] = kk[((size_t)c * maxc) + nc] = vd * vd * zd;
+					const d_complex_t *vd = &vv[(size_t)c * nn];
+					const double *yr = &z[(size_t)c * 2 * nb], *yi = &yr[nb];
+					double prr = 0, pri = 0, pir = 0, pii = 0, zrr = 0, zri = 0, zir = 0, zii = 0;
+					for (int m = 0; m < nn; m++) {
+						prr += vc[m].r * vd[m].r;
+						pri += vc[m].r * vd[m].i;
+						pir += vc[m].i * vd[m].r;
+						pii += vc[m].i * vd[m].i;
+					}
+					for (int b = 0; b < nb; b++) {
+						zrr += zr[b] * yr[b];
+						zri += zr[b] * yi[b];
+						zir += zi[b] * yr[b];
+						zii += zi[b] * yi[b];
+					}
+					kk[((size_t)nc * maxc) + c] = kk[((size_t)c * maxc) + nc] = (prr * zrr) - (pri * zri) - (pir * zir) + (pii * zii);
 				}
 				nc++;
 			}
@@ -971,8 +1110,10 @@ static int vf_enforce(int n, int np, int nk, const d_complex_t *sk, const d_comp
 			for (int j = 0; j < n; j++) {
 				for (int b = 0; b < nb; b++) dx[b] = 0;
 				for (int a = 0; a < nc; a++) {
-					const double f = lam[a] * vv[((size_t)a * n) + i] * vv[((size_t)a * n) + j];
-					for (int b = 0; (f != 0) && (b < nb); b++) dx[b] += f * z[((size_t)a * nb) + b];
+					if (lam[a] <= 0) continue;
+					const d_complex_t f = d_rmul(lam[a], vv[((size_t)a * nn) + (i * n) + j]);
+					const double *zr = &z[(size_t)a * 2 * nb], *zi = &zr[nb];
+					for (int b = 0; b < nb; b++) dx[b] += (f.r * zr[b]) - (f.i * zi[b]);
 				}
 				for (int b = nb - 1; b >= 0; b--) {
 					for (int c = b + 1; c < nb; c++) dx[b] -= l[(c * nb) + b] * dx[c];
@@ -986,6 +1127,8 @@ static int vf_enforce(int n, int np, int nk, const d_complex_t *sk, const d_comp
 	free(sc);
 	free(z);
 	free(vv);
+	free(sg);
+	free(pm);
 	free(rhs);
 	free(lam);
 	free(kk);
@@ -998,7 +1141,7 @@ static int vf_enforce(int n, int np, int nk, const d_complex_t *sk, const d_comp
 }
 
 // 全周波数での λmin(G) の最小値。失敗で 1
-static int vf_worst(int n, int np, const d_complex_t *pole, const int *kind, const double *x,
+static int vf_worst(int sp, int n, int np, const d_complex_t *pole, const int *kind, const double *x,
 	double tol, double *gmin, double *wmin)
 {
 	double wv[VF_MAXVIOL];
@@ -1007,7 +1150,7 @@ static int vf_worst(int n, int np, const d_complex_t *pole, const int *kind, con
 	// 見つかった最小値を次の水準にして、下回る区間が無くなるまで繰り返す
 	double lev = tol;
 	for (int it = 0; it < 50; it++) {
-		const int nv = vf_violation(n, np, pole, kind, x, lev, wv, gmin, wmin);
+		const int nv = vf_violation(sp, n, np, pole, kind, x, lev, wv, gmin, wmin);
 		if (nv < 0) return 1;
 		if (nv == 0) return 0;
 		lev = tol - *gmin;
@@ -1018,19 +1161,21 @@ static int vf_worst(int n, int np, const d_complex_t *pole, const int *kind, con
 static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t *sk,
 	const d_complex_t *pole, const int *kind, double *x, double w0, FILE *fp_log)
 {
-	const int n = p->nport, nk = p->nfreq, np = p->vfnp, nl = np + 2;
+	const int n = p->nport, nk = p->nfreq, np = p->vfnp;
+	const int sp = (p->vfpar == 'S'), nl = np + (sp ? 1 : 2);
 	double ymax = 0;
-	if (vf_recip(hs, n, nk, "vfpassive", &ymax)) return 1;
+	const int recip = !vf_recip(hs, n, nk, sp ? NULL : "vfpassive", &ymax);
+	if (!sp && !recip) return 1;
 	if (ymax <= 0) ymax = 1;
-	const double tol = 1e-7 * ymax;
+	const double tol = 1e-7 * (sp ? 1 : ymax);
 
 	double gmin, wmin;
-	if (vf_worst(n, np, pole, kind, x, tol, &gmin, &wmin)) {
+	if (vf_worst(sp, n, np, pole, kind, x, tol, &gmin, &wmin)) {
 		printf("%s\n", "*** vfpassive : the passivity test did not converge");
 		return 1;
 	}
-	double *g = (double *)malloc((size_t)n * n * sizeof(double));
-	for (int i = 0; i < n; i++) {
+	double *g = (double *)calloc((size_t)n * n, sizeof(double));
+	for (int i = 0; !sp && (i < n); i++) {
 		for (int j = 0; j < n; j++) {
 			g[(i * n) + j] = 0.5 * (x[((size_t)((i * n) + j) * nl) + np + 1] + x[((size_t)((j * n) + i) * nl) + np + 1]);
 		}
@@ -1042,10 +1187,14 @@ static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t 
 	char at[48];
 	if (wmin < 0) snprintf(at, sizeof(at), "f -> infinity");
 	else snprintf(at, sizeof(at), "%.6e Hz", wmin * w0 / (2 * PI));
-	fprintf(fp_log, "vfpassive : min eigenvalue of Re Y = %.9e S at %s (%.3e of max |Y|), min eigenvalue of e = %.6e F -> %s\n",
+	if (sp) fprintf(fp_log, "vfpassive : max singular value of S = %.9f at %s -> %s\n", 1 - gmin, at, bad ? "NOT passive" : "passive");
+	else fprintf(fp_log, "vfpassive : min eigenvalue of Re Y = %.9e S at %s (%.3e of max |Y|), min eigenvalue of e = %.6e F -> %s\n",
 		gmin, at, gmin / ymax, emin / w0, bad ? "NOT passive" : "passive");
 	if (p->vfpassive == 1) {
-		if (bad) {
+		if (bad && sp) {
+			printf("*** warning : the rational model of S is not passive (max singular value = %.6f at %s)\n", 1 - gmin, at);
+		}
+		else if (bad) {
 			printf("*** warning : the rational model of Y is not passive (min eigenvalue of Re Y = %.3e S at %s)\n", gmin, at);
 		}
 		return 0;
@@ -1056,7 +1205,7 @@ static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t 
 	memcpy(x0, x, (size_t)n * n * nl * sizeof(double));
 	// 当てはめの丸めで残る非対称をならす (検査は対称部で行うので、片側だけを使う
 	// netlist でも同じモデルになるようにする)
-	for (int i = 0; i < n; i++) {
+	for (int i = 0; recip && (i < n); i++) {
 		for (int j = 0; j < i; j++) {
 			double *u = &x[(size_t)((i * n) + j) * nl], *ut = &x[(size_t)((j * n) + i) * nl];
 			for (int q = 0; q < nl; q++) u[q] = ut[q] = 0.5 * (u[q] + ut[q]);
@@ -1064,17 +1213,19 @@ static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t 
 	}
 	int nit = 0;
 	if (gmin < -tol) {
-		nit = vf_enforce(n, np, nk, sk, pole, kind, x, tol);
-		if ((nit < 0) || vf_worst(n, np, pole, kind, x, tol, &gmin, &wmin)) {
+		nit = vf_enforce(sp, recip, n, np, nk, sk, pole, kind, x, tol);
+		if ((nit < 0) || vf_worst(sp, n, np, pole, kind, x, tol, &gmin, &wmin)) {
 			printf("%s\n", "*** vfpassive : the passivity enforcement failed");
 			free(x0);
 			return 1;
 		}
 	}
 	// 残り (検査の許容 tol を含む) は一様なコンダクタンス・容量で持ち上げる
+	// (S はモデル全体を 1/(1 + dd) に縮める)
 	const double dd = (gmin < tol) ? (tol - gmin) : 0;
 	const double de = (emin < 0) ? -emin : 0;
-	for (int i = 0; i < n; i++) {
+	for (int q = 0; sp && (q < n * n * nl); q++) x[q] /= 1 + dd;
+	for (int i = 0; !sp && (i < n); i++) {
 		x[((size_t)((i * n) + i) * nl) + np] += dd;
 		x[((size_t)((i * n) + i) * nl) + np + 1] += de;
 	}
@@ -1084,18 +1235,20 @@ static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t 
 		vf_basis(sk[k], pole, kind, np, phi);
 		for (int m = 0; m < n * n; m++) {
 			const double *u = &x[(size_t)m * nl], *u0 = &x0[(size_t)m * nl];
-			d_complex_t v = d_complex(u[np] - u0[np], (u[np + 1] - u0[np + 1]) * sk[k].i);
+			d_complex_t v = d_complex(u[np] - u0[np], sp ? 0 : ((u[np + 1] - u0[np + 1]) * sk[k].i));
 			for (int q = 0; q < np; q++) v = d_add(v, d_rmul(u[q] - u0[q], phi[q]));
 			if (!(d_abs(v) <= dmax)) dmax = d_abs(v);
 		}
 	}
 	free(phi);
 	free(x0);
-	fprintf(fp_log, "vfpassive : enforced in %d iterations, uniform shunt %.6e S, %.6e F, max change of Y in the band = %.3e of max |Y|\n",
+	if (sp) fprintf(fp_log, "vfpassive : enforced in %d iterations, uniform scaling 1 - %.3e, max change of S in the band = %.3e of max |S|\n",
+		nit, dd / (1 + dd), dmax / ymax);
+	else fprintf(fp_log, "vfpassive : enforced in %d iterations, uniform shunt %.6e S, %.6e F, max change of Y in the band = %.3e of max |Y|\n",
 		nit, dd, de / w0, dmax / ymax);
 	if (!(dmax <= 0.01 * ymax)) {
-		printf("*** warning : vfpassive changed Y by %.1f%% of max |Y| (try another number of poles or a wider sweep)\n",
-			100 * dmax / ymax);
+		printf("*** warning : vfpassive changed %c by %.1f%% of max |%c| (try another number of poles or a wider sweep)\n",
+			p->vfpar, 100 * dmax / ymax, p->vfpar);
 	}
 	return 0;
 }

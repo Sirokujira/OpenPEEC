@@ -786,6 +786,12 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
   丸め誤差に埋もれて落ちる (実際に踏んだ : 「受動」と報告したモデルに −0.05 S が残った)。
 - **受動化したモデルの留数は対称にする** : 検査は対称部で行うので、当てはめの丸めで残る
   非対称 (相対 1e-9) を放置すると、弱減衰の極の近くで片側の三角だけを使う検算が破れる。
+- **S のモデルの受動性は最大特異値で見る (`vfpassive`、`vectfit = N S`)** : 手順は Y と同じで、
+  余裕を 1 − σ_max に、Hamiltonian 行列を R = γ²I − DᵀD のものに置き換える。要素の絶対値
+  |S_ij| は 1 未満でも σ_max は 1 を超え得る。制約は Re(uᴴSv) <= 1 (複素の重み −conj(u_i) v_j)
+  で、虚部を落とすと帯域内の変化が 1e4 倍になる (4 ポートで 3e-6 → 2e-2)。S は非相反でもよいので、**対称化するのは掃引した S が
+  相反なときだけ** (無条件に対称化すると非相反なモデルが壊れる)。残りはコンダクタンスではなく
+  モデル全体の縮小で消す。
 - **時間応答は閉形式 (`vftran`)** : 傾き m の折れ線の応答は m t² φ2(at)、
   φ2(z) = (e^z − 1 − z)/z² (|z| < 0.5 は級数。直接計算は桁落ちする)。共役対は c1 に
   2Re R、c2 に −2Im R。時間は ω0 t、s e の項は x'(t)/ω0 で測る。戻し忘れは e の無い S では
@@ -802,6 +808,8 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 `vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard` / `vfpassive worst 1-port` /
 `vfpassive worst 2-port` (対角ではなく固有値) / `vfpassive 4-port` (vfit.csv から組んだ
 Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default/guard` /
+`vfpassive S worst 1-port` / `vfpassive S worst 2-port` (要素ではなく特異値) /
+`vfpassive S non-recip.` (複素の重みと対称化の条件) / `vfpassive S 4-port` / `vfpassive S lossless` /
 `vftran RLC Q=100 Y` / `vftran R-L-RC Z pulse` (実の極・d・e) / `vftran pi S` /
 `vftran PEEC dipole` (掃引値のフーリエ級数) / `vftran default/guard` / `vfit V loop (d/dt)` /
 `vfit V resonant loop` / `vfit V translation` (到達時刻の補正) / `vfit V PEEC dipole` /
