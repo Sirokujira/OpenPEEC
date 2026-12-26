@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、313 判定)
+# 検証 (解析解・文献値との比較、318 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 313 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 318 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -362,6 +362,11 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     留数を対称化する (検査は対称部で行うため)。
     (`vfpassive worst 1-port` / `vfpassive worst 2-port` / `vfpassive 4-port` /
     `vfpassive 4-port Zin` / `vfpassive default/guard`)
+    S のモデルでは 1 − 最大特異値を同じ手順で調べる (要素の絶対値では見逃す)。制約は
+    Re(uᴴSv) <= 1 で、S は非相反でもよく、対称化は掃引した S が相反なときだけ行う。
+    残りはモデル全体の縮小で消す。
+    (`vfpassive S worst 1-port` / `vfpassive S worst 2-port` / `vfpassive S non-recip.` /
+    `vfpassive S 4-port` / `vfpassive S lossless`)
     `vftran` は区分線形の励振の応答を ∫e^{a(t−τ)}τdτ = t²φ2(at) の重ね合わせで閉形式に
     計算する。共役対の寄与は 2Re(r·R)、つまり c1 に 2Re R、c2 に −2Im R。時間は ω0·t、
     s e の項は x'(t)/ω0 (規格化の戻し忘れは S では見えず Z / Y でだけ狂う)。
