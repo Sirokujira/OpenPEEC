@@ -3167,7 +3167,7 @@ cmp -s "$WORK/vfit.csv" "$WORK/vp_pi.csv" || vpbad=1
 grep -q '^vfpassive' "$log" && vpbad=1
 (cd "$WORK" && "$PEEC" -n 1 vp_1.peec > vp_1.out)
 grep -q 'warning : the rational model of Y is not passive' "$WORK/vp_1.out" || vpbad=1
-for v in 's/^vfpassive = 1$/vfpassive = 3/' 's/^vectfit = 1 Y$/vectfit = 3 Z/' '/^vectfit = /d'; do
+for v in 's/^vfpassive = 1$/vfpassive = 3/' 's/^vfpassive = 1$/vfpassive = -1/' '/^vectfit = /d'; do
 	sed "$v" "$WORK/vp_pi.peec" > "$WORK/vp_bad.peec"
 	(cd "$WORK" && "$PEEC" -n 1 vp_bad.peec > vp_bad.out 2>&1) && vpbad=1
 	grep -q 'vfpassive' "$WORK/vp_bad.out" || vpbad=1
@@ -3274,6 +3274,85 @@ if [ "$vqbad" = 0 ]; then
 	printf "%-24s -> OK (lossless model passive and kept, warning shown)\n" "vfpassive S lossless"
 else
 	printf "%-24s -> NG\n" "vfpassive S lossless" >&2
+	status=1
+fi
+
+echo "--- passivity of the rational model of Z (vfpassive, vectfit = N Z)"
+# (bx) vectfit_pi.peec の先頭コメント (31) - (36)
+# (31) (32) の Z は (12) (13) の Y (mS) を ohm に読み替えた双対
+awk '/^#/ { print "# Hz Z RI R 1"; next } { printf "%s", $1; for (i = 2; i <= NF; i++) printf " %.17g", 1000 * $i; print "" }' "$WORK/vp_1.y1p" > "$WORK/vz_1.z1p"
+awk '/^#/ { print "# Hz Z RI R 1"; next } { printf "%s", $1; for (i = 2; i <= NF; i++) printf " %.17g", 1000 * $i; print "" }' "$WORK/vp_2.y2p" > "$WORK/vz_2.z2p"
+sed -e 's/vp_1\.y1p/vz_1.z1p/' -e 's/^vectfit = 2 Y$/vectfit = 2 Z/' "$WORK/vp_1.peec" > "$WORK/vz_1.peec"
+sed -e 's/vp_2\.y2p/vz_2.z2p/' -e 's/^vectfit = 2 Y$/vectfit = 2 Z/' "$WORK/vp_2.peec" > "$WORK/vz_2.peec"
+vzmin() {
+	sed -n 's/^vfpassive : min eigenvalue of Re Z = \([^ ]*\) ohm at \([^ ]*\) Hz.* -> \(.*\)$/\1 \2 \3/p' "$log" | awk -v lb="$1" '{
+		e = ($1 / -5) - 1; if (e < 0) e = -e; d = ($2 / 4.17e8) - 1; if (d < 0) d = -d; n++; np = ($3 == "NOT")
+	} END {
+		ok = (n == 1) && np && (e <= 1e-6) && (d <= 1e-4);
+		printf "%-24s dR/R=%.2e df/f=%.2e -> %s (<= 1e-6 / 1e-4)\n", lb, e, d, ok ? "OK" : "NG"; exit ok ? 0 : 1
+	}' || status=1
+}
+run vz_1.peec
+vzmin "vfpassive Z worst 1-port"
+run vz_2.peec
+vzmin "vfpassive Z worst 2-port"
+# (33) 負のインダクタンス : Re Z は正でも e = -1 nH で非受動。受動化後は e >= 0
+awk 'BEGIN { pi = atan2(0, -1); print "# Hz Z RI R 1"; for (k = 0; k <= 20; k++) { f = 1e8 + (k * 4e7); w = 2 * pi * f; w0 = 2 * pi * 4.17e8; al = 2 * pi * 5e7;
+	ni = 2 * al * w; dr = (w0 * w0) - (w * w); d = (dr * dr) + (ni * ni); printf "%.17g %.17g %.17g\n", f, 10 + (5 * ni * ni / d), (5 * ni * dr / d) - (w * 1e-9) } }' > "$WORK/vz_e.z1p"
+printf 'OpenPEEC 1 0\ntitle = negative inductance\nsparam = vz_e.z1p 1 0\nport = 1 0 50\nvectfit = 2 Z\nvfpassive = 1\nfrequency = 1e8 9e8 20\nend\n' > "$WORK/vz_e.peec"
+run vz_e.peec
+vze1="$(sed -n 's/^vfpassive : min .* eigenvalue of e = \([^ ]*\) H -> NOT passive$/\1/p' "$log")"
+sed 's/^vfpassive = 1$/vfpassive = 2/' "$WORK/vz_e.peec" > "$WORK/vz_e2.peec"
+run vz_e2.peec
+vze2="$(awk -F, '$1 == "e" { print $5 }' "$WORK/vfit.csv")"
+vzb="$(psd "$WORK/vfit.csv" 0)"
+awk -v e1="$vze1" -v e2="$vze2" -v b="$vzb" 'BEGIN {
+	r = (e1 / -1e-9) - 1; if (r < 0) r = -r;
+	ok = (e1 != "") && (r <= 1e-6) && (e2 != "") && (e2 + 0 >= 0) && (b == "0");
+	printf "%-24s de/e=%.2e, e -> %s, violations=%s -> %s (<= 1e-6, >= 0, 0)\n", "vfpassive Z negative L", r, e2, b, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' || status=1
+# (34) 半波長ダイポール : 当てはめの e が負になる。e と留数を同時に動かせば帯域内はほとんど変わらない
+sed -e 's/^frequency.*/frequency = 5e7 8e8 60/' -e 's/^end$/vectfit = 10 Z\nvfpassive = 1\nend/' "$SRC/dipole_halfwave.peec" > "$WORK/vz_d.peec"
+run vz_d.peec
+vze1="$(awk -F, '$1 == "e" { print $5 }' "$WORK/vfit.csv")"
+sed 's/^vfpassive = 1$/vfpassive = 2/' "$WORK/vz_d.peec" > "$WORK/vz_d2.peec"
+run vz_d2.peec
+vze2="$(awk -F, '$1 == "e" { print $5 }' "$WORK/vfit.csv")"
+vzb="$(psd "$WORK/vfit.csv" 0)"
+vzc="$(sed -n 's/^vfpassive : enforced .* in the band = \([^ ]*\) of .*/\1/p' "$log")"
+awk -v e1="$vze1" -v e2="$vze2" -v b="$vzb" -v c="$vzc" 'BEGIN {
+	ok = (e1 + 0 < 0) && (e2 != "") && (e2 + 0 >= 0) && (b == "0") && (c != "") && (c + 0 <= 1e-4);
+	printf "%-24s e=%.2e -> %.2e, violations=%s, band change=%s -> %s (< 0 -> >= 0, 0, <= 1e-4)\n", "vfpassive Z dipole", e1, e2, b, c, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' || status=1
+# (35) 地板上の 4 ポート : 受動化後の Re Z を (14) と同じ独立な Cholesky 分解で判定
+sed -e 's/^vfspice = 1$/vfpassive = 1/' -e 's/^vectfit = 10 Y$/vectfit = 10 Z/' "$WORK/vp_t0.peec" > "$WORK/vz_t.peec"
+run vz_t.peec
+vzb0="$(psd "$WORK/vfit.csv" 0)"
+sed 's/^vfpassive = 1$/vfpassive = 2/' "$WORK/vz_t.peec" > "$WORK/vz_t2.peec"
+run vz_t2.peec
+vzb2="$(psd "$WORK/vfit.csv" 0)"
+vzc="$(sed -n 's/^vfpassive : enforced .* in the band = \([^ ]*\) of .*/\1/p' "$log")"
+awk -v b0="$vzb0" -v b2="$vzb2" -v c="$vzc" 'BEGIN {
+	ok = (b0 > 0) && (b2 == "0") && (c != "") && (c + 0 <= 1e-5);
+	printf "%-24s violations=%d -> %d, band change=%s -> %s (0, <= 1e-5)\n", "vfpassive Z 4-port", b0, b2, c, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' || status=1
+# (36) 直列 RLC (s = 0 の極を持つ) は受動で、検査だけなら vfit.csv は同じ。非相反な Z は拒否
+printf 'OpenPEEC 1 0\ntitle = series RLC\nresistor = 1 2 1\ninductor = L1 2 3 100e-9\ncapacitor = 3 0 10e-12\nport = 1 0 50\nvectfit = 1 Z\nvfpassive = 1\nfrequency = 1e7 5e8 40\nend\n' > "$WORK/vz_rlc.peec"
+run vz_rlc.peec
+vzbad=0
+sed -n 's/^vfpassive : min eigenvalue of Re Z = \([^ ]*\) ohm .* -> passive$/\1/p' "$log" | awk '{ n++; d = $1 - 1 } END { exit ((n == 1) && (d <= 1e-6) && (d >= -1e-6)) ? 0 : 1 }' || vzbad=1
+cp "$WORK/vfit.csv" "$WORK/vz_rlc.csv"
+sed '/^vfpassive = /d' "$WORK/vz_rlc.peec" > "$WORK/vz_off.peec"
+run vz_off.peec
+cmp -s "$WORK/vfit.csv" "$WORK/vz_rlc.csv" || vzbad=1
+printf '# Hz Z RI R 1\n1e8 5 0 2 0 0 0 5 0\n3e8 5 0 2 0 0 0 5 0\n' > "$WORK/vz_nr.z2p"
+printf 'OpenPEEC 1 0\ntitle = non-reciprocal\nsparam = vz_nr.z2p 1 0 2 0\nport = 1 0 50\nport = 2 0 50\nvectfit = 1 Z\nvfpassive = 1\nfrequency = 1e8 3e8 4\nend\n' > "$WORK/vz_nr.peec"
+(cd "$WORK" && "$PEEC" -n 1 vz_nr.peec > vz_nr.out 2>&1) && vzbad=1
+grep -q 'vfpassive : Z is not reciprocal' "$WORK/vz_nr.out" || vzbad=1
+if [ "$vzbad" = 0 ]; then
+	printf "%-24s -> OK (series RLC : 1 ohm, passive and kept; non-reciprocal Z rejected)\n" "vfpassive Z RLC/guard"
+else
+	printf "%-24s -> NG\n" "vfpassive Z RLC/guard" >&2
 	status=1
 fi
 

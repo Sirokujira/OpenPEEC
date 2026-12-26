@@ -346,7 +346,7 @@ typedef struct {
 	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
 	int    vfpar;                 // 近似するパラメータ 'S' (既定) / 'Y' / 'Z' / 'V' (平面波の誘起電圧)
 	int    vfspice;               // vfspice = 1 : Y の有理モデルを SPICE のサブサーキットに書く (vfit.cir)
-	int    vfpassive;             // vfpassive = 1 : S / Y の有理モデルの受動性を全周波数で検査、2 : 受動化もする
+	int    vfpassive;             // vfpassive = 1 : S / Y / Z の有理モデルの受動性を全周波数で検査、2 : 受動化もする
 	int    vftran;                // vftran = tstop samples tr [width [tf]] : 有理モデルの時間応答の区間数 (0 で無効)
 	double vftstop;               // 計算する時間の長さ [s]
 	double vftr, vftw, vftf;      // 台形波の立上り・平坦部・立下り [s] (vftw < 0 : ステップ)
