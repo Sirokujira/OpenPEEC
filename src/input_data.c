@@ -942,15 +942,15 @@ int input_data(FILE *fp, peec_t *p)
 			}
 		}
 		else if (!strcmp(strkey, "vectfit")) {
-			// vectfit = npoles [S|Y|Z] [iterations] : 掃引した S / Y / Z を共通の極の
-			// 有理関数に当てはめる (vfit.csv)
+			// vectfit = npoles [S|Y|Z|V] [iterations] : 掃引した S / Y / Z、または平面波の
+			// 誘起端子電圧 V を共通の極の有理関数に当てはめる (vfit.csv)
 			p->vfnp = atoi(token[2]);
 			p->vfpar = 'S';
 			p->vfiter = 10;
 			int bad = (p->vfnp < 1) || (p->vfnp > VF_MAXPOLE);
 			if (ntoken >= 4) {
 				const char c = (char)toupper((unsigned char)token[3][0]);
-				if (((c != 'S') && (c != 'Y') && (c != 'Z')) || (token[3][1] != '\0')) bad = 1;
+				if (((c != 'S') && (c != 'Y') && (c != 'Z') && (c != 'V')) || (token[3][1] != '\0')) bad = 1;
 				p->vfpar = c;
 			}
 			if (ntoken >= 5) {
@@ -1106,6 +1106,19 @@ int input_data(FILE *fp, peec_t *p)
 		printf("*** vectfit : %d poles need at least %d frequencies (have %d)\n",
 			p->vfnp, p->vfnp + 2, p->nfreq);
 		return 1;
+	}
+	if ((p->vfnp > 0) && (p->vfpar == 'V')) {
+		if (!p->pw) {
+			printf("%s\n", "*** vectfit = npoles V requires planewave");
+			return 1;
+		}
+		// 時間波形が実数になるのは V(-w) = V(w)* のときだけ : 一定の位相は表せない
+		for (int k = 0; k < p->npw; k++) {
+			if (fabs(sin(p->pwi_phase[k] * PI / 180)) > 1e-12) {
+				printf("%s\n", "*** vectfit = npoles V requires planewave phases of 0 or 180 deg");
+				return 1;
+			}
+		}
 	}
 	if (p->vftran && (p->vfnp <= 0)) {
 		printf("%s\n", "*** vftran requires vectfit");

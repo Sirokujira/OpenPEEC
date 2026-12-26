@@ -229,8 +229,10 @@ same portability rules, no external numerical libraries.
 - `vectfit` は掃引した結果に有理関数を当てはめて極・留数を出します。
   そのモデルの時間応答は `vftran` で計算できますが、`transient` は今も掃引の逆フーリエ変換です。
   `vftran` は励振の帯域 (目安 0.35/立上り時間) が掃引の外に出ると、モデルの外挿になります
-  (上側は警告。下側 = 最低周波数から DC までは常に外挿)。励振はステップと台形波だけで、
-  平面波の誘起電圧には使えません。当てはめたモデルは帯域外で受動とは限らず、
+  (上側は警告。下側 = 最低周波数から DC までは常に外挿)。励振はステップと台形波だけです。
+  平面波の誘起電圧 (`vectfit = N V`) は t = 0 を波面が導体に最初に届く時刻に取ります
+  (原点基準の位相との差は `vfit.csv` の `advance` 行とログに出します)。S / Y / Z のモデルとは
+  同時に作れず、平面波の位相は 0 / 180 度だけです。当てはめたモデルは帯域外で受動とは限らず、
   `vfspice = 1` で SPICE に書き出すと時間領域の解析で発散し得ます。
   `vfpassive = 1` で全周波数の受動性を検査し、`vfpassive = 2` で受動化できます
   (Y のみ。S / Z のモデルは対象外)。受動化しても、精度が有効なのは掃引した帯域の中だけです。
@@ -339,7 +341,7 @@ same portability rules, no external numerical libraries.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値と比較、308 判定。許容は判定ごとに 1e-12 〜 3%)
+# 検証 (解析解・文献値と比較、313 判定。許容は判定ごとに 1e-12 〜 3%)
 # 実行ファイルは相対パスでもよい (スクリプトが絶対パスに直す)
 sh data/sample/peec_check.sh bin/peec /tmp/peec-check
 
@@ -423,8 +425,8 @@ peec [-n <threads>] input.peec
 | `far.csv` | 遠方界パターン rE と D / G [dBi] (`farfield` 指定時のみ) |
 | `peec.cir` | 準静的な PEEC 等価回路の SPICE ネットリスト (`spice = 1` 指定時のみ) |
 | `peec.ts` | S パラメータの Touchstone 2.0 形式 (`touchstone = 2` 指定時のみ。ポートごとの基準抵抗を `[Reference]` に全部記録、行列は行優先) |
-| `vfit.csv` | 有理関数近似の極・留数・定数項 (`vectfit` 指定時のみ)。列は `kind,i,j,n,re,im` で、`pole` 行 (極 a_n [1/s]、共役対は虚部正・負の順)、`residue` 行 (要素 (i, j) の極 n の留数 r [1/s × パラメータの単位])、`d` / `e` 行 (定数項と s の係数)。P_ij(jω) ≈ Σ_n r/(jω − a_n) + d + jω e |
-| `vftran.csv` | 有理モデルの時間応答 (`type,i,j,time[s],value`。X = 励振、S / Y / Z = 当てはめたパラメータの各成分、`vftran` 指定時のみ) |
+| `vfit.csv` | 有理関数近似の極・留数・定数項 (`vectfit` 指定時のみ)。列は `kind,i,j,n,re,im` で、`pole` 行 (極 a_n [1/s]、共役対は虚部正・負の順)、`residue` 行 (要素 (i, j) の極 n の留数 r [1/s × パラメータの単位])、`d` / `e` 行 (定数項と s の係数)。P_ij(jω) ≈ Σ_n r/(jω − a_n) + d + jω e。`vectfit = N V` では j = 0 で、`advance` 行の τ [s] を使って Voc_i(jω) ≈ e^{jωτ} P_i(jω) |
+| `vftran.csv` | 有理モデルの時間応答 (`type,i,j,time[s],value`。X = 励振、S / Y / Z = 当てはめたパラメータの各成分、V = 平面波の誘起端子電圧 [V] (j = 0。X は波面が導体に届いた点での入射電界の波形)、`vftran` 指定時のみ) |
 | `vfit.cir` | Y の有理モデルの SPICE サブサーキット `PEECFIT P1 ... PN REF` (`vfspice = 1` 指定時のみ)。R / L / C だけで、値は負になり得る |
 | `passivity.csv` | 周波数ごとの S の最大特異値 σ_max (受動なら ≤ 1) と非対称性 max\|S − Sᵀ\|/max\|S\| (`passivity = 1` 指定時のみ) |
 | `farpw.csv` | 平面波の散乱遠方界 r·E_s と双方向レーダー断面積 RCS [m²] / [dBsm] (`farfield` と `planewave` の併用時のみ) |
@@ -524,7 +526,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `spice` | `spice = 1 [kmin]` | 1 で準静的な PEEC 等価回路を `peec.cir` (SPICE) に書き出す。|k| ≤ kmin の相互結合は省く (省略時 0 = すべて)。`compression`・`basis = 1`・誘電損/分散・損失のある線路とは併用不可 |
 | `touchstone` | `touchstone = 1 \| 2` | 2 で `peec.sNp` (1.1) に加えて Touchstone 2.0 の `peec.ts` も書く (ポートごとの基準抵抗を記録)。省略時 1 |
 | `passivity` | `passivity = 0 \| 1` | 1 で S の受動性 (最大特異値 σ_max ≤ 1) と相反性 (max\|S − Sᵀ\|/max\|S\|) を周波数ごとに `passivity.csv` と `peec.log` に出し、σ_max > 1 + 1e-9 の周波数があれば警告する (遅延ありの PEEC の高周波での受動性の喪失や、`sparam` で読んだデータの確認用)。省略時 0 |
-| `vectfit` | `vectfit = npoles [S\|Y\|Z] [iterations]` | 掃引した S (既定) / Y / Z の全要素を共通の npoles 個の極の有理関数 Σ r/(s − a) + d (+ s e : Y / Z) に当てはめ (vector fitting、緩和版 + fast VF、不安定な極は折り返す)、`vfit.csv` と `peec.log` (反復ごとの rms 誤差と極の表) に出す。iterations は極の同定の反復回数 (省略時 10)。周波数点は npoles + 2 以上必要。省略時は無効 |
+| `vectfit` | `vectfit = npoles [S\|Y\|Z\|V] [iterations]` | 掃引した S (既定) / Y / Z の全要素を共通の npoles 個の極の有理関数 Σ r/(s − a) + d (+ s e : Y / Z / V) に当てはめ (vector fitting、緩和版 + fast VF、不安定な極は折り返す)、`vfit.csv` と `peec.log` (反復ごとの rms 誤差と極の表) に出す。V は平面波 (`planewave`) の誘起端子電圧で、`vftran` と組み合わせるとイミュニティ波形が得られる。iterations は極の同定の反復回数 (省略時 10)。周波数点は npoles + 2 以上必要。省略時は無効 |
 | `vftran` | `vftran = tstop samples tr [width [tf]]` | `vectfit` の有理モデルの時間応答を閉形式で計算し `vftran.csv` に書く。励振は立上り `tr` [s] の振幅 1 のステップ、`width` を書くと台形波 (平坦部 `width`、立下り `tf`、省略時は `tr`)。時刻は 0 から `tstop` まで `samples` 等分。`transient` と違い、対数掃引でも使え、Q の高い共振でも 1/Δf の巻き込みが無い |
 | `vfspice` | `vfspice = 0 \| 1` | 1 で `vectfit = npoles Y` の有理モデルを R / L / C のサブサーキット `vfit.cir` に書き出す。`spice = 1` (準静的) と違い、遅延・表皮効果・誘電損を含む掃引結果をそのまま回路シミュレータに渡せる。相反な Y と、全ポートで共通の負側の節点が必要。掃引値との差をログに出し、最大 \|Y\| の 1% を超えたら警告する。省略時 0 |
 | `vfpassive` | `vfpassive = 0 \| 1 \| 2` | 1 で `vectfit = npoles Y` の有理モデルの受動性 (Re Y の最小固有値) を掃引点の間と帯域外を含む全周波数で検査し、最小値とその周波数をログに出す。2 で帯域内の変化が最小になるように留数と定数項を直して受動化し、`vfit.csv` / `vfit.cir` に反映する。相反な Y が必要。既定 0 |
@@ -661,6 +663,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `vectfit_pi.peec` 有理関数近似 (`vectfit`) | LC の π 型回路の 2 ポート S を 3 極で : 偶 / 奇モードの閉形式の極 (−2e9、(−1 ± j)·1e9 rad/s)・4 要素の留数・定数項と一致し、`vfit.csv` から組み立てたモデルが 41 周波数で閉形式の S と一致 (実測 2.5e-15)。同じ回路の Y (極 0、留数 ±1/L、e = C)、過減衰の直列 RLC の S (実の極 2 個)、Z (d = R、e = L、留数 1/C)。半波長ダイポール付近の PEEC の S を 12 極で相対 rms 4.8e-7・全極安定。不正な入力 6 種の拒否 | 1e-9 / 1e-9 / 1e-5 |
 | 有理モデルの SPICE サブサーキット (`vfspice = 1`) | 直列 RLC と π 型回路の Y から元の素子値 (L / R / C) がそのまま戻る (実測 1.2e-13 以下)。遅延ありの半波長ダイポール (14 極) と地板上の 4 ポート (10 極) の `vfit.cir` を awk の独立な節点解析で解いた Zin が掃引値と一致 (6e-8 / 9e-9)。書けない入力 5 種の拒否 | 1e-9 / 1e-6 |
 | 有理モデルの時間応答 (`vftran`) | Q = 100 の直列 RLC の Y (1/Δf の 25 倍の時間まで)、R-L-RC の Z と台形波、LC π 型回路の S 4 成分の閉形式と一致 (6e-11 〜 5e-10)。遅延ありの半波長ダイポールは掃引値から直接組んだフーリエ級数と 1.0% (級数の打ち切り誤差の上限 1.6% 以内)。不正な入力 7 種の拒否 |
+| 平面波の誘起電圧の有理モデル (`vectfit = N V`) | 微小ループの v = −(E₀A/c)x′ (0.06%)、コンデンサで閉じた共振ループ (Q = 41) の閉形式 (0.85%)、ダイポールを平行移動しても波面到達後の波形が不変 (2e-5)、`pw.csv` から直接組んだフーリエ級数 (0.34%)。不正な入力 4 種の拒否 |
 | 有理モデルの受動性 (`vfpassive`) | 掃引点の間に最小値を置いた負性コンダクタンスの閉形式 (g0 − gp = −5 mS、417 MHz) を 1 ポートと 2 ポートの偶モードで再現。地板上の 4 ポート (10 極) は当てはめのままでは帯域外で非受動 (最小固有値 −67 S)、`vfpassive = 2` で全周波数で受動 (awk の独立な Cholesky 判定)、帯域内の変化 7e-7。不正な入力 3 種の拒否 |
 | `quad_skin_layers.peec` パネルの厚み方向分割 | 対称サンドイッチの中心板を quad (nt 層) に : nt = 6/12/24 の補外が 1D スラブ解 1.897806 (実測 −1.78%)、O(層厚²) 収束 (差の比 0.27)、plate 版の補外値と 0.09% で一致。DC 抵抗 0.1% | 3.5% / 0.35 / 0.5% / 0.1% |
 | `disk_annulus.peec` + `分割数t = 3` | 同一層の並列なので DC 抵抗が 1 層と一致 (法線・層の複製の経路)。分割数 0 は拒否 | 1e-6 / 2/2 |

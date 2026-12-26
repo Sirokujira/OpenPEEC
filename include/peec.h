@@ -344,7 +344,7 @@ typedef struct {
 	int    tsver;                 // touchstone = 2 : peec.sNp に加えて Touchstone 2.0 (peec.ts) も書く
 	int    passchk;               // passivity = 1 : S の最大特異値と非対称性 (passivity.csv)
 	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
-	int    vfpar;                 // 近似するパラメータ 'S' (既定) / 'Y' / 'Z'
+	int    vfpar;                 // 近似するパラメータ 'S' (既定) / 'Y' / 'Z' / 'V' (平面波の誘起電圧)
 	int    vfspice;               // vfspice = 1 : Y の有理モデルを SPICE のサブサーキットに書く (vfit.cir)
 	int    vfpassive;             // vfpassive = 1 : Y の有理モデルの受動性を全周波数で検査、2 : 受動化もする
 	int    vftran;                // vftran = tstop samples tr [width [tf]] : 有理モデルの時間応答の区間数 (0 で無効)
@@ -515,6 +515,7 @@ typedef struct {
 } pw_wave_t;
 int  pw_waves(const peec_t *p, double kw, pw_wave_t *w);   // w は PW_WMAX 個
 void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b);
+double pw_advance(const peec_t *p);
 
 // lu.c
 int  lu_decomp(int n, d_complex_t *a, int *piv);
@@ -586,7 +587,7 @@ int  output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log
 
 // transient.c
 int  output_tran(const peec_t *p, const char *fn, FILE *fp_log);
-int  output_vftran(const peec_t *p, const char *fn, const d_complex_t *pole, const int *kind,
+int  output_vftran(const peec_t *p, const char *fn, int ncol, const d_complex_t *pole, const int *kind,
 	const double *x, int nl, double w0, FILE *fp_log);
 
 #endif		// _PEEC_H_

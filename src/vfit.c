@@ -1288,22 +1288,28 @@ int output_vectfit(const peec_t *p, const char *fn, FILE *fp_log)
 	if (p->vfnp <= 0) return 0;
 
 	const int npt = p->nport;
-	const int nm = npt * npt;
+	const int isv = (p->vfpar == 'V');         // 平面波の誘起電圧 : npt × 1
+	const int ncol = isv ? 1 : npt;
+	const int nm = npt * ncol;
 	const int nk = p->nfreq;
 	const int np = p->vfnp;
 	const int usee = (p->vfpar != 'S');
 	const double w0 = 2 * PI * freq_at(p, nk - 1);
 	const d_complex_t *src = (p->vfpar == 'S') ? p->smat : p->zmat;
 
-	// データ hs[m][k] (m = i*npt + j) と規格化した s_k = j ω_k / ω0
+	// データ hs[m][k] (m = i*ncol + j) と規格化した s_k = j ω_k / ω0
 	d_complex_t *hs = (d_complex_t *)malloc((size_t)nm * nk * sizeof(d_complex_t));
 	d_complex_t *sk = (d_complex_t *)malloc((size_t)nk * sizeof(d_complex_t));
 	d_complex_t *tmp = (d_complex_t *)malloc((size_t)nm * sizeof(d_complex_t));
 	d_complex_t *wk = (d_complex_t *)malloc((size_t)nm * sizeof(d_complex_t));
+	const double tadv = isv ? pw_advance(p) : 0;     // 波面が導体に届く時刻を t = 0 にする
 	int err = 0;
 	for (int k = 0; k < nk; k++) {
 		sk[k] = d_complex(0, 2 * PI * freq_at(p, k) / w0);
-		for (int q = 0; q < nm; q++) tmp[q] = src[ZIDX(p, k, 0, 0) + q];
+		const double pa = -2 * PI * freq_at(p, k) * tadv;
+		for (int q = 0; q < nm; q++) {
+			tmp[q] = isv ? d_mul(p->voc[((size_t)q * nk) + k], d_complex(cos(pa), sin(pa))) : src[ZIDX(p, k, 0, 0) + q];
+		}
 		if ((p->vfpar == 'Y') && cinv(tmp, npt, wk)) {
 			printf("*** vectfit : Z is singular at %g Hz (Y does not exist)\n", freq_at(p, k));
 			err = 1;
@@ -1383,6 +1389,10 @@ int output_vectfit(const peec_t *p, const char *fn, FILE *fp_log)
 	}
 	// 物理単位に戻す : a = ω0 a'、r = ω0 r'、e = e'/ω0
 	fprintf(fp, "kind,i,j,n,re,im\n");
+	if (isv) {
+		fprintf(fp, "advance,0,0,0,%.15e,0\n", tadv);
+		fprintf(fp_log, "  t = 0 : the wavefront reaches the conductors (%.6e s before the origin)\n", tadv);
+	}
 	fprintf(fp_log, "  pole      Re[1/s]             Im[rad/s]           f = |Im|/2pi [Hz]\n");
 	for (int n = 0; n < np; n++) {
 		const d_complex_t a = d_rmul(w0, pole[n]);
@@ -1390,25 +1400,26 @@ int output_vectfit(const peec_t *p, const char *fn, FILE *fp_log)
 		fprintf(fp_log, "  %4d  %+.10e  %+.10e  %.6e\n", n + 1, a.r, a.i, fabs(a.i) / (2 * PI));
 	}
 	for (int i = 0; i < npt; i++) {
-		for (int j = 0; j < npt; j++) {
-			const double *xm = &x[(size_t)((i * npt) + j) * nl];
+		for (int j = 0; j < ncol; j++) {
+			const int jc = isv ? 0 : (j + 1);
+			const double *xm = &x[(size_t)((i * ncol) + j) * nl];
 			for (int n = 0; n < np; n++) {
 				d_complex_t r;
 				if (kind[n] == 0) r = d_complex(xm[n], 0);
 				else if (kind[n] == 1) r = d_complex(xm[n], xm[n + 1]);
 				else r = d_complex(xm[n - 1], -xm[n]);
 				r = d_rmul(w0, r);
-				fprintf(fp, "residue,%d,%d,%d,%.15e,%.15e\n", i + 1, j + 1, n + 1, r.r, r.i);
+				fprintf(fp, "residue,%d,%d,%d,%.15e,%.15e\n", i + 1, jc, n + 1, r.r, r.i);
 			}
-			fprintf(fp, "d,%d,%d,0,%.15e,0\n", i + 1, j + 1, xm[np]);
-			fprintf(fp, "e,%d,%d,0,%.15e,0\n", i + 1, j + 1, usee ? (xm[np + 1] / w0) : 0.0);
+			fprintf(fp, "d,%d,%d,0,%.15e,0\n", i + 1, jc, xm[np]);
+			fprintf(fp, "e,%d,%d,0,%.15e,0\n", i + 1, jc, usee ? (xm[np + 1] / w0) : 0.0);
 		}
 	}
 	fclose(fp);
 	fprintf(fp_log, "vectfit : %c, %d poles, rms error = %.6e (relative %.6e), max error = %.6e\n",
 		p->vfpar, np, rms, (hrms > 0) ? (rms / hrms) : 0, maxe);
 	if (p->vfspice) err = vf_spice(p, hs, sk, pole, kind, x, w0, fp_log);
-	if (!err && p->vftran) err = output_vftran(p, FN_VFTRAN, pole, kind, x, nl, w0, fp_log);
+	if (!err && p->vftran) err = output_vftran(p, FN_VFTRAN, ncol, pole, kind, x, nl, w0, fp_log);
 
 	free(hs);
 	free(sk);

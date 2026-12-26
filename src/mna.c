@@ -734,6 +734,32 @@ void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 	basis_rhs_planewave(p, kw, w, nw, b);
 }
 
+/*
+波面が最初に導体へ届く時刻と原点に届く時刻の差 [s] (正 = 導体が先)。
+平面波の位相は原点基準なので、原点より波源側にある導体の応答は t < 0 に始まる。
+有理モデル (安定な極) は t < 0 の応答を表せないので、当てはめの前にこの分だけ遅らせる。
+*/
+double pw_advance(const peec_t *p)
+{
+	double dmax = 0;
+	int first = 1;
+	for (int iw = 0; iw < p->npw; iw++) {
+		const double th = p->pwi_th[iw] * PI / 180;
+		const double ph = p->pwi_ph[iw] * PI / 180;
+		const double rh[3] = {sin(th) * cos(ph), sin(th) * sin(ph), cos(th)};
+		for (int k = 0; k < p->nseg; k++) {
+			const seg_t *s = &p->seg[k];
+			const double d1 = (rh[0] * s->x1[0]) + (rh[1] * s->x1[1]) + (rh[2] * s->x1[2]);
+			const double d2 = (rh[0] * s->x2[0]) + (rh[1] * s->x2[1]) + (rh[2] * s->x2[2]);
+			const double dw = 0.5 * s->wid * fabs((rh[0] * s->wv[0]) + (rh[1] * s->wv[1]) + (rh[2] * s->wv[2]));
+			const double d = ((d1 > d2) ? d1 : d2) + dw;
+			if (first || (d > dmax)) dmax = d;
+			first = 0;
+		}
+	}
+	return dmax / C0;
+}
+
 // 独立電源励振 (isource : 電流は電源内部を n1 -> n2 に流れる = SPICE 規約)
 void mna_rhs_sources(const peec_t *p, d_complex_t *b)
 {

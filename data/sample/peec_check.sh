@@ -3261,6 +3261,62 @@ else
 	status=1
 fi
 
+echo "--- rational model of the plane-wave voltage (vectfit = N V)"
+# (bv) vectfit_pi.peec の先頭コメント (22) - (25)
+# (22) 微小ループに台形波の電界 : v(t) = -(E0 A/c) x'(t)。跳びの前後 2 ns は比べない
+sed -e '/^transient/d' -e 's/^end$/vectfit = 1 V\nvftran = 400e-9 400 50e-9 100e-9\nend/' "$SRC/loop_tran.peec" > "$WORK/vv_loop.peec"
+run vv_loop.peec
+awk -F, 'function abs(v) { return (v < 0) ? -v : v }
+$1 == "V" { t = $4 * 1e9; if ((abs(t) < 2) || (abs(t - 50) < 2) || (abs(t - 150) < 2) || (abs(t - 200) < 2)) next;
+	s = (t < 50) ? 2e7 : (((t > 150) && (t < 200)) ? -2e7 : 0); K = 0.04 / 2.99792458e8;
+	n++; j = $3; d = abs($5 + (K * s)); if (!(d <= mx)) mx = d }
+END { e = mx / (K * 2e7); ok = (n == 390) && (j == "0") && (e <= 0.01);
+	printf "%-24s n=%d max|dv|/peak=%.4f -> %s (<= 0.01)\n", "vfit V loop (d/dt)", n, e, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$WORK/vftran.csv" || status=1
+# (23) 同じループを 1 uH - 1 ohm - 1 nF で閉じた直列共振 (約 4 MHz) のコンデンサの電圧
+vvl="$(getL)"; vvr="$(getR)"
+sed -e '/^port/d' -e '/^frequency/d' -e 's/^end$/inductor = L1 5 6 1e-6\nresistor = 6 7 1\ncapacitor = 7 1 1e-9\nport = 1 7 50\nfrequency = 5e5 1e7 95\nend/' "$WORK/vv_loop.peec" | sed -e 's/^vectfit.*/vectfit = 3 V/' -e 's/^vftran.*/vftran = 10e-6 5000 50e-9/' > "$WORK/vv_res.peec"
+run vv_res.peec
+awk -F, -v ll="$vvl" -v rl="$vvr" 'function g(t) { return (t <= 0) ? 0 : (1 - (exp(-al * t) * (cos(w * t) + ((al / w) * sin(w * t))))) }
+BEGIN { L = 1e-6 + ll; R = 1 + rl; al = R / (2 * L); w = sqrt((1 / (L * 1e-9)) - (al * al)); K = 0.04 / 2.99792458e8 }
+$1 == "V" { v = -(K / 50e-9) * (g($4) - g($4 - 50e-9)); n++; a = (v < 0) ? -v : v; if (a > pk) pk = a; d = $5 - v; if (d < 0) d = -d; if (!(d <= mx)) mx = d }
+END { ok = (n == 5001) && (mx <= 0.01 * pk);
+	printf "%-24s n=%d f0=%.3f MHz Q=%.1f max|dv|/peak=%.4f -> %s (<= 0.01)\n", "vfit V resonant loop", n, w / 6283185.307, w / (2 * al), mx / pk, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$WORK/vftran.csv" || status=1
+# (24) ダイポールを波源側へ 1 m / 反対側へ 3 m 動かしても、波面が届いてからの波形は同じ。
+#      1 m 動かしたものは pw.csv から組んだ周期 1/df の台形波列の応答とも比べる
+for x in 0 -3 1; do
+	awk -v x="$x" '/^wire/ { $3 = x; $6 = x } /^node/ { $4 = x } /^farfield/ { next }
+		/^frequency/ { print "vectfit = 24 V"; print "vftran = 100e-9 400 4e-9 6e-9"; print "frequency = 5e6 7.5e8 149"; next } { print }' "$SRC/dipole_pw.peec" > "$WORK/vv_dip.peec"
+	run vv_dip.peec
+	cp "$WORK/vftran.csv" "$WORK/vv_x$x.csv"
+done
+paste -d, "$WORK/vv_x0.csv" "$WORK/vv_x-3.csv" "$WORK/vv_x1.csv" | awk -F, 'function abs(v) { return (v < 0) ? -v : v }
+$1 == "V" { n++; if (abs($5) > pk) pk = abs($5); for (i = 10; i <= 15; i += 5) { d = abs($i - $5); if (!(d <= mx)) mx = d } }
+END { ok = (n == 401) && (mx <= 0.001 * pk);
+	printf "%-24s n=%d max|dv|/peak=%.2e -> %s (<= 1e-3)\n", "vfit V translation", n, mx / pk, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' || status=1
+awk -F, 'function sinc(z) { return (z == 0) ? 1 : (sin(z) / z) }
+	FNR == NR { if (FNR > 1) { n++; f[n] = $2 + 0; re[n] = $3 + 0; im[n] = $4 + 0 } next }
+	FNR == 1 { pi = atan2(0, -1); df = f[1]; tr = 4e-9; w = 6e-9; tc = tr + (w / 2) + (1 / 2.99792458e8);
+		for (k = 1; k <= n; k++) { a = (w + tr) * sinc(pi * f[k] * tr) * sinc(pi * f[k] * (w + tr)); p = -2 * pi * f[k] * tc; xr[k] = a * cos(p); xi[k] = a * sin(p) }
+		next }
+	$1 == "V" { s = ((2 * re[1]) - re[2]) * (w + tr); m++;
+		for (k = 1; k <= n; k++) { p = 2 * pi * f[k] * $4; s += 2 * ((((re[k] * xr[k]) - (im[k] * xi[k])) * cos(p)) - (((re[k] * xi[k]) + (im[k] * xr[k])) * sin(p))) }
+		d = (df * s) - $5; if (d < 0) d = -d; if (!(d <= mx)) mx = d; v = ($5 < 0) ? -$5 : $5; if (v > pk) pk = v }
+	END { ok = (n == 150) && (m == 401) && (mx <= 0.02 * pk);
+		printf "%-24s n=%d rows=%d max|dv|/peak=%.4f -> %s (<= 0.02)\n", "vfit V PEEC dipole", n, m, mx / pk, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$WORK/pw.csv" "$WORK/vftran.csv" || status=1
+# (25) 平面波が無い、位相が 0 / 180 度でない、Y 専用の機能との併用は拒否
+vvbad=0
+for v in '/^planewave/d' 's/^planewave = .*/planewave = 90 0 2 1.0 45/' 's/^vectfit.*/vectfit = 1 V\nvfspice = 1/' 's/^vectfit.*/vectfit = 1 V\nvfpassive = 1/'; do
+	sed "$v" "$WORK/vv_loop.peec" > "$WORK/vv_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 vv_bad.peec > vv_bad.out 2>&1) && vvbad=1
+	grep -Eq 'vectfit = n' "$WORK/vv_bad.out" || vvbad=1
+done
+if [ "$vvbad" = 0 ]; then
+	printf "%-24s -> OK (4 invalid inputs rejected)\n" "vfit V guard"
+else
+	printf "%-24s -> NG\n" "vfit V guard" >&2
+	status=1
+fi
+
 echo "--- HDF5 converter (tools/peec2h5.py)"
 # ソルバー本体は依存ゼロなので、変換スクリプトは numpy + h5py がある環境
 # でだけ検証する (無ければスキップ : CI の 3 OS には入れない)。
