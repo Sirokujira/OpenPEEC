@@ -21,9 +21,10 @@ S の受動性 (最大特異値) と相反性を検査できる (`passivity = 1`
 掃引した S / Y / Z を共通の極の有理関数に当てはめられる (vector fitting、`vectfit` → `vfit.csv`)。
 Y の有理モデルは遅延込みの SPICE サブサーキットに書ける (`vfspice = 1` → `vfit.cir`)。
 その有理モデルの受動性を全周波数で検査し、受動化もできる (`vfpassive = 1` / `2`)。
+有理モデルのステップ / 台形波応答を閉形式で計算できる (`vftran` → `vftran.csv`)。
 逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z パラメータを N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
-`nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` は既定で無効 (キー省略時は従来動作と
+`nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` / `vftran` は既定で無効 (キー省略時は従来動作と
 完全一致)。
 
 CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本体は
@@ -80,7 +81,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/output.c` | `peec.log` の表、`zin.csv`、Touchstone `peec.sNp` / 2.0 `peec.ts`、受動性 `passivity.csv`、混合モード `mixed.csv`、`dist.csv` |
 | `src/farfield.c` | 遠方界後処理 (`farfield` → `far.csv`、D / G / 放射効率。平面波の散乱界・RCS・光学定理 → `farpw.csv`) |
 | `src/nearfield.c` | 近傍界後処理 (`nearfield` → `near.csv` / 平面波の全界 `nearpw.csv`、E / H の遅延ポテンシャル) |
-| `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換) |
+| `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換。有理モデルの時間応答 `vftran` → `vftran.csv`) |
 | `tools/peec2h5.py` | CSV → HDF5 変換 (本体の依存を増やさないための外付け) |
 | `tools/basis_study.py` | 電流基底の次数の検討 (純 Python の独立実装。basis = 1 の検証の参照値) |
 

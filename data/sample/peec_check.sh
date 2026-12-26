@@ -3179,6 +3179,88 @@ else
 	status=1
 fi
 
+echo "--- time response of the rational model (vftran)"
+# (bu) vectfit_pi.peec の先頭コメント (17) - (21)
+# vtchk <label> <行数> <tol> <awk の期待値関数の定義 want(type, i, j, t)> : vftran.csv と閉形式の最大差
+vtchk() {
+	awk -F, "$4"'
+	function abs(v) { return (v < 0) ? -v : v }
+	NR > 1 { v = want($1, $2, $3, $4 + 0); n++; a = abs(v); if (a > pk[$1]) pk[$1] = a; d = abs($5 - v); if (!(d <= mx[$1])) mx[$1] = d }
+	END {
+		for (q in pk) { e = mx[q] / pk[q]; if (!(e <= w)) w = e; c++ }
+		ok = (n == '"$2"') && (c == 2) && (w <= '"$3"');
+		printf "%-24s rows=%d max|dy|/peak=%.2e -> %s (<= %s)\n", "'"$1"'", n, w, ok ? "OK" : "NG", "'"$3"'"; exit ok ? 0 : 1
+	}' "$WORK/vftran.csv" || status=1
+}
+# (17) Q = 100 の直列 RLC の Y、ステップ。1/df = 20 ns の 25 倍の 500 ns まで
+printf 'OpenPEEC 1 0\ntitle = high-Q series RLC\nresistor = 1 2 1\ninductor = L1 2 3 100e-9\ncapacitor = 3 0 10e-12\nport = 1 0 50\nvectfit = 2 Y\nvftran = 500e-9 5000 2e-9\nfrequency = 5e7 1e9 19\nend\n' > "$WORK/vt_rlc.peec"
+run vt_rlc.peec
+vtchk "vftran RLC Q=100 Y" 10002 1e-6 '
+	function g(t,  al, w) { if (t <= 0) return 0; al = 5e6; w = sqrt(1e18 - (al * al)); return (10e-12 / 2e-9) * (1 - (exp(-al * t) * (cos(w * t) + ((al / w) * sin(w * t))))) }
+	function want(y, i, j, t) { return (y == "X") ? ((t < 2e-9) ? (t / 2e-9) : 1) : (g(t) - g(t - 2e-9)) }'
+# (18) R1 + L1 + (R2 // C2) の Z、台形波 (立上り 1 ns、平坦部 5 ns、立下り 2 ns)。
+#      区切りの時刻 1、6、8 ns を標本 (30.1/1003 ns 刻み) に重ねず、e x'(t) の跳びの丸めを避ける
+printf 'OpenPEEC 1 0\ntitle = R-L-RC\nresistor = 1 2 10\ninductor = L1 2 3 5e-9\nresistor = 3 0 100\ncapacitor = 3 0 20e-12\nport = 1 0 50\nvectfit = 1 Z\nvftran = 30.1e-9 1003 1e-9 5e-9 2e-9\nfrequency = 1e7 2e9 100\nend\n' > "$WORK/vt_rc.peec"
+run vt_rc.peec
+vtchk "vftran R-L-RC Z pulse" 2008 1e-6 '
+	function r(t,  tau) { if (t <= 0) return 0; tau = 2e-9; return 100 * (t - (tau * (1 - exp(-t / tau)))) }
+	function u(t) { return (t > 0) ? t : 0 }
+	function h(t) { return (t >= 0) ? 1 : 0 }
+	function want(y, i, j, t,  x, s) {
+		x = ((u(t) - u(t - 1e-9)) / 1e-9) - ((u(t - 6e-9) - u(t - 8e-9)) / 2e-9);
+		if (y == "X") return x;
+		s = ((h(t) - h(t - 1e-9)) / 1e-9) - ((h(t - 6e-9) - h(t - 8e-9)) / 2e-9);
+		return (10 * x) + (5e-9 * s) + ((r(t) - r(t - 1e-9)) / 1e-9) - ((r(t - 6e-9) - r(t - 8e-9)) / 2e-9)
+	}'
+# (19) LC の pi 型回路の S 4 成分 (実の極 + 共役対、非対角とポート番号)
+sed 's/^vectfit = 3$/vectfit = 3 S\nvftran = 10e-9 1000 1e-9/' "$SRC/vectfit_pi.peec" > "$WORK/vt_pi.peec"
+run vt_pi.peec
+vtchk "vftran pi S" 5005 1e-6 '
+	function re(t) { return (t <= 0) ? 0 : (t - (0.5e-9 * (1 - exp(-t / 0.5e-9)))) }
+	function co(t) { return (t <= 0) ? 0 : (1e-9 * (1 - (exp(-1e9 * t) * (cos(1e9 * t) + sin(1e9 * t))))) }
+	function want(y, i, j, t,  x, p, q) {
+		x = (t < 1e-9) ? (t / 1e-9) : 1;
+		if (y == "X") return x;
+		p = (re(t) - re(t - 1e-9)) / 1e-9; q = (co(t) - co(t - 1e-9)) / 1e-9;
+		return (i == j) ? (p + q - x) : (p - q)
+	}'
+# (20) 遅延・容量ありの半波長ダイポールの S11 : 同じ掃引値 (peec.s1p) から awk で組んだ
+#      周期 1/df の台形波列の応答と比べる。モデルを経由しない別経路
+sed -e 's/^frequency = .*/frequency = 1e7 1.5e9 149/' -e 's/^end$/vectfit = 30 S\nvftran = 100e-9 400 2e-9 6e-9\nend/' "$SRC/dipole_halfwave.peec" > "$WORK/vt_dip.peec"
+run vt_dip.peec
+awk 'function sinc(z) { return (z == 0) ? 1 : (sin(z) / z) }
+	FNR == NR { if ($1 + 0 > 0) { n++; f[n] = $1 * mul; re[n] = $2; im[n] = $3 } else if ($1 == "#") mul = ($2 == "GHZ" || $2 == "GHz") ? 1e9 : (($2 == "MHz") ? 1e6 : 1); next }
+	FNR == 1 { split("", c); pi = atan2(0, -1); df = f[1];
+		# 台形波 (立上り・立下り tr、平坦部 w) のスペクトル (w + tr) sinc sinc e^{-j w tc}
+		tr = 2e-9; w = 6e-9; tc = tr + (w / 2);
+		for (k = 1; k <= n; k++) { a = (w + tr) * sinc(pi * f[k] * tr) * sinc(pi * f[k] * (w + tr)); p = -2 * pi * f[k] * tc; xr[k] = a * cos(p); xi[k] = a * sin(p) }
+		next }
+	{ split($0, q, ","); if (q[1] != "S") next;
+		t = q[4]; s = ((2 * re[1]) - re[2]) * (w + tr);
+		for (k = 1; k <= n; k++) { p = 2 * pi * f[k] * t; s += 2 * ((((re[k] * xr[k]) - (im[k] * xi[k])) * cos(p)) - (((re[k] * xi[k]) + (im[k] * xr[k])) * sin(p))) }
+		d = (df * s) - q[5]; if (d < 0) d = -d; if (!(d <= mx)) { mx = d; at = t } m++; v = (q[5] < 0) ? -q[5] : q[5]; if (v > pk) pk = v }
+	END { ok = (m == 401) && (n == 150) && (mx <= 0.016 * pk); printf "%-24s n=%d rows=%d max|dy|/peak=%.4f (t = %.3e) -> %s (<= 0.016)\n", "vftran PEEC dipole", n, m, mx / pk, at, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$WORK/peec.s1p" "$WORK/vftran.csv" || status=1
+# (21) 既定では作らない、帯域を超える立上りの警告、不正な入力は拒否
+rm -f "$WORK/vftran.csv"
+vtbad=0
+sed '/^vftran = /d' "$WORK/vt_rlc.peec" > "$WORK/vt_off.peec"
+run vt_off.peec
+[ -e "$WORK/vftran.csv" ] && vtbad=1
+sed 's/^vftran = .*/vftran = 1e-8 10 1e-10/' "$WORK/vt_rlc.peec" > "$WORK/vt_fast.peec"
+(cd "$WORK" && "$PEEC" -n 1 vt_fast.peec > vt_fast.out)
+grep -q 'warning : vftran' "$WORK/vt_fast.out" || vtbad=1
+for v in 's/^vectfit = .*//' 's/^vftran = .*/vftran = 1e-8 10/' 's/^vftran = .*/vftran = 0 10 1e-9/' 's/^vftran = .*/vftran = 1e-8 0 1e-9/' 's/^vftran = .*/vftran = 1e-8 10 0/' 's/^vftran = .*/vftran = 1e-8 10 1e-9 -1/' 's/^vftran = .*/vftran = 1e-8 10 1e-9 0 0/'; do
+	sed "$v" "$WORK/vt_rlc.peec" > "$WORK/vt_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 vt_bad.peec > vt_bad.out 2>&1) && vtbad=1
+	grep -q 'vftran' "$WORK/vt_bad.out" || vtbad=1
+done
+if [ "$vtbad" = 0 ]; then
+	printf "%-24s -> OK (no file by default, fast-edge warning, 7 invalid inputs rejected)\n" "vftran default/guard"
+else
+	printf "%-24s -> NG\n" "vftran default/guard" >&2
+	status=1
+fi
+
 echo "--- HDF5 converter (tools/peec2h5.py)"
 # ソルバー本体は依存ゼロなので、変換スクリプトは numpy + h5py がある環境
 # でだけ検証する (無ければスキップ : CI の 3 OS には入れない)。

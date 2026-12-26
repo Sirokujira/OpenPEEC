@@ -908,6 +908,23 @@ int input_data(FILE *fp, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "vftran")) {
+			// vftran = tstop samples tr [width [tf]] : 有理モデルの時間応答 (width 省略でステップ)
+			int bad = (ntoken < 5);
+			if (!bad) {
+				p->vftstop = atof(token[2]);
+				p->vftran = atoi(token[3]);
+				p->vftr = atof(token[4]);
+				p->vftw = (ntoken > 5) ? atof(token[5]) : -1;
+				p->vftf = (ntoken > 6) ? atof(token[6]) : p->vftr;
+				bad = !(p->vftstop > 0) || (p->vftran < 1) || (p->vftran > 1000000) || !(p->vftr > 0) ||
+					((ntoken > 5) && !(p->vftw >= 0)) || !(p->vftf > 0);
+			}
+			if (bad) {
+				printf(errfmt2, "vftran");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "vfpassive")) {
 			// vfpassive = 1 : vectfit = N Y のモデルの受動性を検査、2 : 受動化もする
 			p->vfpassive = atoi(token[2]);
@@ -1088,6 +1105,10 @@ int input_data(FILE *fp, peec_t *p)
 	if ((p->vfnp > 0) && (p->nfreq < p->vfnp + 2)) {
 		printf("*** vectfit : %d poles need at least %d frequencies (have %d)\n",
 			p->vfnp, p->vfnp + 2, p->nfreq);
+		return 1;
+	}
+	if (p->vftran && (p->vfnp <= 0)) {
+		printf("%s\n", "*** vftran requires vectfit");
 		return 1;
 	}
 	if (p->vfpassive && ((p->vfnp <= 0) || (p->vfpar != 'Y'))) {

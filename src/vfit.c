@@ -1408,6 +1408,7 @@ int output_vectfit(const peec_t *p, const char *fn, FILE *fp_log)
 	fprintf(fp_log, "vectfit : %c, %d poles, rms error = %.6e (relative %.6e), max error = %.6e\n",
 		p->vfpar, np, rms, (hrms > 0) ? (rms / hrms) : 0, maxe);
 	if (p->vfspice) err = vf_spice(p, hs, sk, pole, kind, x, w0, fp_log);
+	if (!err && p->vftran) err = output_vftran(p, FN_VFTRAN, pole, kind, x, nl, w0, fp_log);
 
 	free(hs);
 	free(sk);

@@ -35,6 +35,7 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 #define FN_PASS "passivity.csv"
 #define FN_VF   "vfit.csv"
 #define FN_VFCIR "vfit.cir"
+#define FN_VFTRAN "vftran.csv"
 #define VF_MAXPOLE 200               // vectfit の極の数の上限
 #define PW_MAX 8                  // planewave の行 (同時入射の波) の上限
 #define PW_WMAX (8 * PW_MAX)      // 地板 (3 面まで) の反射波を含む波の数の上限
@@ -346,6 +347,9 @@ typedef struct {
 	int    vfpar;                 // 近似するパラメータ 'S' (既定) / 'Y' / 'Z'
 	int    vfspice;               // vfspice = 1 : Y の有理モデルを SPICE のサブサーキットに書く (vfit.cir)
 	int    vfpassive;             // vfpassive = 1 : Y の有理モデルの受動性を全周波数で検査、2 : 受動化もする
+	int    vftran;                // vftran = tstop samples tr [width [tf]] : 有理モデルの時間応答の区間数 (0 で無効)
+	double vftstop;               // 計算する時間の長さ [s]
+	double vftr, vftw, vftf;      // 台形波の立上り・平坦部・立下り [s] (vftw < 0 : ステップ)
 	int    vfiter;                // 極の同定の反復回数 (既定 10)
 	double spkmin;                // spice の結合係数の打ち切り (|k| <= spkmin は省く、既定 0)
 	int    compress;              // compression = 1 : 部分インダクタンスを H 行列で圧縮
@@ -582,5 +586,7 @@ int  output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log
 
 // transient.c
 int  output_tran(const peec_t *p, const char *fn, FILE *fp_log);
+int  output_vftran(const peec_t *p, const char *fn, const d_complex_t *pole, const int *kind,
+	const double *x, int nl, double w0, FILE *fp_log);
 
 #endif		// _PEEC_H_
