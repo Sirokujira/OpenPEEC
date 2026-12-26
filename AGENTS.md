@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、318 判定)
+# 検証 (解析解・文献値との比較、324 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 318 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 324 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -367,6 +367,11 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     残りはモデル全体の縮小で消す。
     (`vfpassive S worst 1-port` / `vfpassive S worst 2-port` / `vfpassive S non-recip.` /
     `vfpassive S 4-port` / `vfpassive S lossless`)
+    Z の条件は Y と同じ (Re Z と s の係数 e が半正定値)。e は留数と一緒に二次計画で動かす
+    (一様な L / C で持ち上げるだけだと帯域内の変化が桁違いに大きい)。極の |Re| には下限を
+    付ける (Z の直列コンデンサの極は s = 0 で、w = 0 の評価が 0 除算になり得る)。
+    (`vfpassive Z worst 1-port` / `vfpassive Z worst 2-port` / `vfpassive Z negative L` /
+    `vfpassive Z dipole` / `vfpassive Z 4-port` / `vfpassive Z RLC/guard`)
     `vftran` は区分線形の励振の応答を ∫e^{a(t−τ)}τdτ = t²φ2(at) の重ね合わせで閉形式に
     計算する。共役対の寄与は 2Re(r·R)、つまり c1 に 2Re R、c2 に −2Im R。時間は ω0·t、
     s e の項は x'(t)/ω0 (規格化の戻し忘れは S では見えず Z / Y でだけ狂う)。

@@ -792,6 +792,11 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
   で、虚部を落とすと帯域内の変化が 1e4 倍になる (4 ポートで 3e-6 → 2e-2)。S は非相反でもよいので、**対称化するのは掃引した S が
   相反なときだけ** (無条件に対称化すると非相反なモデルが壊れる)。残りはコンダクタンスではなく
   モデル全体の縮小で消す。
+- **Y / Z の受動化では s の係数 e も二次計画で動かす** : e の負の固有値を一様な容量 (Z なら
+  インダクタンス) で持ち上げるだけだと、留数で補えず帯域内の変化が桁違いに大きい (実際に
+  踏んだ : 6 極の Z で 524% → 17%)。制約 vᵀ e v >= 0 は有限の ω の Re には現れないので、
+  Re だけの検査は負の e を見逃す。極の |Re| には 1e-30 の下限を付ける (Z の直列コンデンサの
+  極は s = 0 で、ω = 0 の評価が 0 除算になり得る)。
 - **時間応答は閉形式 (`vftran`)** : 傾き m の折れ線の応答は m t² φ2(at)、
   φ2(z) = (e^z − 1 − z)/z² (|z| < 0.5 は級数。直接計算は桁落ちする)。共役対は c1 に
   2Re R、c2 に −2Im R。時間は ω0 t、s e の項は x'(t)/ω0 で測る。戻し忘れは e の無い S では
@@ -810,6 +815,9 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default/guard` /
 `vfpassive S worst 1-port` / `vfpassive S worst 2-port` (要素ではなく特異値) /
 `vfpassive S non-recip.` (複素の重みと対称化の条件) / `vfpassive S 4-port` / `vfpassive S lossless` /
+`vfpassive Z worst 1-port` / `vfpassive Z worst 2-port` / `vfpassive Z negative L` (e の検査) /
+`vfpassive Z dipole` (e を留数と一緒に動かす) /
+`vfpassive Z 4-port` / `vfpassive Z RLC/guard` (s = 0 の極) /
 `vftran RLC Q=100 Y` / `vftran R-L-RC Z pulse` (実の極・d・e) / `vftran pi S` /
 `vftran PEEC dipole` (掃引値のフーリエ級数) / `vftran default/guard` / `vfit V loop (d/dt)` /
 `vfit V resonant loop` / `vfit V translation` (到達時刻の補正) / `vfit V PEEC dipole` /

@@ -202,6 +202,13 @@ static int eig_real(const double *h0, int n, d_complex_t *ev)
 	return err;
 }
 
+// 折り返した極の |Re| (規格化)。ちょうど 0 だと s が極に一致したとき 1/(s − a) が発散する
+// (Z の直列コンデンサの極は s = 0) ので、丸め誤差より十分小さい下限を付ける
+static double stable_re(double r)
+{
+	return (fabs(r) > 1e-30) ? fabs(r) : 1e-30;
+}
+
 // 極の並べ直し : 実の極 (kind 0) を先に、共役対 (kind 1 = 虚部正、kind 2 = その共役) を
 // 虚部の昇順に。固有値の共役の対は数値誤差でずれるので順位で組み合わせて平均する。
 // 不安定な極は折り返す。
@@ -252,14 +259,14 @@ static void sort_poles(d_complex_t *ev, int n, d_complex_t *pole, int *kind)
 	}
 	int m = 0;
 	for (int a = 0; a < nre; a++) {
-		pole[m] = d_complex(-fabs(re[a]), 0);
+		pole[m] = d_complex(-stable_re(re[a]), 0);
 		kind[m++] = 0;
 	}
 	for (int a = 0; a < npair; a++) {
 		const d_complex_t q = d_rmul(0.5, d_add(pos[a], neg[a]));
-		pole[m] = d_complex(-fabs(q.r), q.i);
+		pole[m] = d_complex(-stable_re(q.r), q.i);
 		kind[m++] = 1;
-		pole[m] = d_complex(-fabs(q.r), -q.i);
+		pole[m] = d_complex(-stable_re(q.r), -q.i);
 		kind[m++] = 2;
 	}
 	free(re);
@@ -490,8 +497,8 @@ static int cinv(d_complex_t *a, int n, d_complex_t *w)
 	return 0;
 }
 
-// 掃引した Y (S) の最大値を返し、非相反なら 1 (key = NULL ならメッセージ無し)
-static int vf_recip(const d_complex_t *hs, int n, int nk, const char *key, double *ymax)
+// 掃引した行列 (S / Y / Z = par) の最大値を返し、非相反なら 1 (key = NULL ならメッセージ無し)
+static int vf_recip(const d_complex_t *hs, int n, int nk, char par, const char *key, double *ymax)
 {
 	double asym = 0;
 	*ymax = 0;
@@ -508,7 +515,7 @@ static int vf_recip(const d_complex_t *hs, int n, int nk, const char *key, doubl
 	}
 	if (asym > 1e-6 * (*ymax)) {
 		if (key == NULL) return 1;
-		printf("*** %s : Y is not reciprocal (max |Y - Y^T| / max |Y| = %.3e)\n", key, asym / (*ymax));
+		printf("*** %s : %c is not reciprocal (max |%c - %c^T| / max |%c| = %.3e)\n", key, par, par, par, par, asym / (*ymax));
 		return 1;
 	}
 	return 0;
@@ -681,7 +688,7 @@ G(w) = Re Y(jw) が半正定値、かつ E が半正定値。掃引点だけを�
   違反は、横切る点の対が固有値の丸め誤差に埋もれて落ちる (実際に踏んだ) ので、
   全部の極の周辺 (|Re a| の倍数だけ離れた点) を必ず区間の端に加える。
 
-受動化は極を固定し、帯域内の変化 Σ_k |ΔY(jw_k)|² を最小にする留数・定数項の修正
+受動化は極を固定し、帯域内の変化 Σ_k |ΔY(jw_k)|² を最小にする留数・定数項・e の修正
 Δx を、線形の制約 vᵀ G(w) v >= 0 (違反の見つかった w と固有ベクトル v) のもとで求め、
 違反が無くなるまで制約を足す (切除平面法。G は x に線形なので凸で、足した制約は
 常に受動性の必要条件)。制約 a の双対変数を λ_a とすると
@@ -690,6 +697,8 @@ G(w) = Re Y(jw) が半正定値、かつ E が半正定値。掃引点だけを�
 反復では収束しない)。
 帯域外の極の寄与は W で軽いので、帯域内をほとんど変えずに直せる。残った違反は
 全ポートと基準の間の一様なコンダクタンスで消す。
+
+Z のモデルも条件は同じ (Re Z と E が半正定値) で、一様な項は各ポートに直列の抵抗になる。
 
 S のモデル (sp = 1) では受動 ⇔ 全ての w で σ_max(S(jw)) <= 1 (S に s E の項は無い)。
 余裕を 1 − σ_max に置き換えて同じ手順を使う。σ が γ = 1 + lev を横切る w は、
@@ -975,11 +984,23 @@ static int vf_dual(const double *k, int ld, const double *r, int nc, double eps,
 	return err;
 }
 
+// s の係数 e の対称部の最小固有値 (g [n x n] は作業域、v != NULL なら固有ベクトル)
+static double vf_emin(int n, int np, const double *x, double *g, double *v)
+{
+	const int nl = np + 2;
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < n; j++) {
+			g[(i * n) + j] = 0.5 * (x[((size_t)((i * n) + j) * nl) + np + 1] + x[((size_t)((j * n) + i) * nl) + np + 1]);
+		}
+	}
+	return sym_eig(g, n, v);
+}
+
 // 切除平面法による留数・定数項の修正 (x を上書き)。反復回数を返す (失敗で −1)
 static int vf_enforce(int sp, int recip, int n, int np, int nk, const d_complex_t *sk, const d_complex_t *pole, const int *kind,
 	double *x, double tol)
 {
-	const int nl = np + (sp ? 1 : 2), nb = np + 1, nn = n * n;        // 動かすのは c と d
+	const int nl = np + (sp ? 1 : 2), nb = nl, nn = n * n;      // 動かすのは c、d と (Y / Z なら) e
 	const int maxit = 100, maxc = 1500;
 	double *l = (double *)calloc((size_t)nb * nb, sizeof(double));       // 正規化した W の Cholesky 因子
 	double *sc = (double *)calloc((size_t)nb, sizeof(double));
@@ -1000,6 +1021,7 @@ static int vf_enforce(int sp, int recip, int n, int np, int nk, const d_complex_
 	for (int k = 0; k < nk; k++) {
 		vf_basis(sk[k], pole, kind, np, phi);
 		phi[np] = d_complex(1, 0);
+		if (!sp) phi[np + 1] = sk[k];
 		for (int a = 0; a < nb; a++) {
 			for (int b = 0; b <= a; b++) l[(a * nb) + b] += (phi[a].r * phi[b].r) + (phi[a].i * phi[b].i);
 		}
@@ -1020,7 +1042,8 @@ static int vf_enforce(int sp, int recip, int n, int np, int nk, const d_complex_
 		const int nv = vf_violation(sp, n, np, pole, kind, x, tol, wv, &gm, &wm);
 		if (nv < 0) break;
 		ret = it;
-		if ((nv == 0) || (it == maxit)) break;
+		const int ebad = !sp && (vf_emin(n, np, x, g, NULL) < -tol);
+		if (((nv == 0) && !ebad) || (it == maxit)) break;
 		// 効いていない制約を捨てて場所を空ける (目的関数が狭義凸なので最適値は変わらない)
 		if (nc > maxc / 2) {
 			int m = 0;
@@ -1043,11 +1066,14 @@ static int vf_enforce(int sp, int recip, int n, int np, int nk, const d_complex_
 		double val[VF_MAXVIOL];
 		for (int q = 0; q < nv; q++) val[q] = vf_gmin(sp, wv[q], n, np, pole, kind, x, phi, g, NULL);
 		const int nc0 = nc;
-		for (int q = 0; q < nv; q++) {
-			if ((q > 0) && (val[q - 1] < val[q])) continue;
+		// q = nv は s の係数 e の制約 vᵀ e v >= 0
+		for (int q = 0; q < nv + (ebad ? 1 : 0); q++) {
+			const int eq = (q == nv);
+			if (!eq && (q > 0) && (val[q - 1] < val[q])) continue;
 			if ((q < nv - 1) && (val[q + 1] < val[q])) continue;
 			// 違反している固有値 (特異値) ごとに制約を 1 本
-			if (sp) vf_sigma(wv[q], n, np, pole, kind, x, phi, sg, pm);
+			if (eq) vf_emin(n, np, x, g, ve);
+			else if (sp) vf_sigma(wv[q], n, np, pole, kind, x, phi, sg, pm);
 			else vf_gmin(0, wv[q], n, np, pole, kind, x, phi, g, ve);
 			for (int e = 0; (e < n) && (nc < maxc); e++) {
 				if ((sp ? (1 - sg[e]) : g[(e * n) + e]) >= -0.5 * tol) continue;
@@ -1064,7 +1090,11 @@ static int vf_enforce(int sp, int recip, int n, int np, int nk, const d_complex_
 				// 制約 (S なら 1 +) Re Σ P_ij (x0 + Δx)_ij·φ >= 0
 				double t = sp ? 1 : 0;
 				for (int b = 0; b < nb; b++) {
-					const d_complex_t f = (b == np) ? d_complex(1, 0) : ((wv[q] < 0) ? d_complex(0, 0) : phi[b]);
+					// s e は有限の w で純虚数なので、実の重みの G(w) には効かない
+					d_complex_t f = d_complex(0, 0);
+					if (eq) f.r = (b == np + 1) ? 1 : 0;
+					else if (b == np) f.r = 1;
+					else if ((b < np) && (wv[q] >= 0)) f = phi[b];
 					for (int m = 0; m < nn; m++) t += ((vc[m].r * f.r) - (vc[m].i * f.i)) * x0[((size_t)m * nl) + b];
 					zr[b] = f.r * sc[b];
 					zi[b] = f.i * sc[b];
@@ -1163,8 +1193,10 @@ static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t 
 {
 	const int n = p->nport, nk = p->nfreq, np = p->vfnp;
 	const int sp = (p->vfpar == 'S'), nl = np + (sp ? 1 : 2);
+	const int zp = (p->vfpar == 'Z');
+	const char *ud = zp ? "ohm" : "S", *ue = zp ? "H" : "F";      // d、e の単位
 	double ymax = 0;
-	const int recip = !vf_recip(hs, n, nk, sp ? NULL : "vfpassive", &ymax);
+	const int recip = !vf_recip(hs, n, nk, p->vfpar, sp ? NULL : "vfpassive", &ymax);
 	if (!sp && !recip) return 1;
 	if (ymax <= 0) ymax = 1;
 	const double tol = 1e-7 * (sp ? 1 : ymax);
@@ -1174,29 +1206,25 @@ static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t 
 		printf("%s\n", "*** vfpassive : the passivity test did not converge");
 		return 1;
 	}
-	double *g = (double *)calloc((size_t)n * n, sizeof(double));
-	for (int i = 0; !sp && (i < n); i++) {
-		for (int j = 0; j < n; j++) {
-			g[(i * n) + j] = 0.5 * (x[((size_t)((i * n) + j) * nl) + np + 1] + x[((size_t)((j * n) + i) * nl) + np + 1]);
-		}
-	}
-	const double emin = sym_eig(g, n, NULL);
-	free(g);
+	double *g = (double *)malloc((size_t)n * n * sizeof(double));
+	double emin = sp ? 0 : vf_emin(n, np, x, g, NULL);
 
 	const int bad = (gmin < -tol) || (emin < -tol);
 	char at[48];
 	if (wmin < 0) snprintf(at, sizeof(at), "f -> infinity");
 	else snprintf(at, sizeof(at), "%.6e Hz", wmin * w0 / (2 * PI));
 	if (sp) fprintf(fp_log, "vfpassive : max singular value of S = %.9f at %s -> %s\n", 1 - gmin, at, bad ? "NOT passive" : "passive");
-	else fprintf(fp_log, "vfpassive : min eigenvalue of Re Y = %.9e S at %s (%.3e of max |Y|), min eigenvalue of e = %.6e F -> %s\n",
-		gmin, at, gmin / ymax, emin / w0, bad ? "NOT passive" : "passive");
+	else fprintf(fp_log, "vfpassive : min eigenvalue of Re %c = %.9e %s at %s (%.3e of max |%c|), min eigenvalue of e = %.6e %s -> %s\n",
+		p->vfpar, gmin, ud, at, gmin / ymax, p->vfpar, emin / w0, ue, bad ? "NOT passive" : "passive");
 	if (p->vfpassive == 1) {
 		if (bad && sp) {
 			printf("*** warning : the rational model of S is not passive (max singular value = %.6f at %s)\n", 1 - gmin, at);
 		}
 		else if (bad) {
-			printf("*** warning : the rational model of Y is not passive (min eigenvalue of Re Y = %.3e S at %s)\n", gmin, at);
+			printf("*** warning : the rational model of %c is not passive (min eigenvalue of Re %c = %.3e %s at %s)\n",
+				p->vfpar, p->vfpar, gmin, ud, at);
 		}
+		free(g);
 		return 0;
 	}
 
@@ -1212,16 +1240,19 @@ static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t 
 		}
 	}
 	int nit = 0;
-	if (gmin < -tol) {
+	if (bad) {
 		nit = vf_enforce(sp, recip, n, np, nk, sk, pole, kind, x, tol);
 		if ((nit < 0) || vf_worst(sp, n, np, pole, kind, x, tol, &gmin, &wmin)) {
 			printf("%s\n", "*** vfpassive : the passivity enforcement failed");
+			free(g);
 			free(x0);
 			return 1;
 		}
+		if (!sp) emin = vf_emin(n, np, x, g, NULL);
 	}
+	free(g);
 	// 残り (検査の許容 tol を含む) は一様なコンダクタンス・容量で持ち上げる
-	// (S はモデル全体を 1/(1 + dd) に縮める)
+	// (Z なら各ポートに直列の抵抗・インダクタンス、S はモデル全体を 1/(1 + dd) に縮める)
 	const double dd = (gmin < tol) ? (tol - gmin) : 0;
 	const double de = (emin < 0) ? -emin : 0;
 	for (int q = 0; sp && (q < n * n * nl); q++) x[q] /= 1 + dd;
@@ -1244,8 +1275,8 @@ static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t 
 	free(x0);
 	if (sp) fprintf(fp_log, "vfpassive : enforced in %d iterations, uniform scaling 1 - %.3e, max change of S in the band = %.3e of max |S|\n",
 		nit, dd / (1 + dd), dmax / ymax);
-	else fprintf(fp_log, "vfpassive : enforced in %d iterations, uniform shunt %.6e S, %.6e F, max change of Y in the band = %.3e of max |Y|\n",
-		nit, dd, de / w0, dmax / ymax);
+	else fprintf(fp_log, "vfpassive : enforced in %d iterations, uniform %s %.6e %s, %.6e %s, max change of %c in the band = %.3e of max |%c|\n",
+		nit, zp ? "series" : "shunt", dd, ud, de / w0, ue, p->vfpar, dmax / ymax, p->vfpar);
 	if (!(dmax <= 0.01 * ymax)) {
 		printf("*** warning : vfpassive changed %c by %.1f%% of max |%c| (try another number of poles or a wider sweep)\n",
 			p->vfpar, 100 * dmax / ymax, p->vfpar);
@@ -1265,7 +1296,7 @@ static int vf_spice(const peec_t *p, const d_complex_t *hs, const d_complex_t *s
 {
 	const int n = p->nport, nk = p->nfreq, np = p->vfnp, nl = np + 2;
 	double ymax = 0;
-	if (vf_recip(hs, n, nk, "vfspice", &ymax)) return 1;
+	if (vf_recip(hs, n, nk, 'Y', "vfspice", &ymax)) return 1;
 	FILE *fp = fopen(FN_VFCIR, "w");
 	if (fp == NULL) {
 		printf("*** %s open error\n", FN_VFCIR);

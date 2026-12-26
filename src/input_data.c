@@ -926,7 +926,7 @@ int input_data(FILE *fp, peec_t *p)
 			}
 		}
 		else if (!strcmp(strkey, "vfpassive")) {
-			// vfpassive = 1 : vectfit = N S / N Y のモデルの受動性を検査、2 : 受動化もする
+			// vfpassive = 1 : vectfit = N S / N Y / N Z のモデルの受動性を検査、2 : 受動化もする
 			p->vfpassive = atoi(token[2]);
 			if ((p->vfpassive < 0) || (p->vfpassive > 2)) {
 				printf(errfmt2, "vfpassive");
@@ -1124,8 +1124,8 @@ int input_data(FILE *fp, peec_t *p)
 		printf("%s\n", "*** vftran requires vectfit");
 		return 1;
 	}
-	if (p->vfpassive && ((p->vfnp <= 0) || ((p->vfpar != 'Y') && (p->vfpar != 'S')))) {
-		printf("%s\n", "*** vfpassive requires vectfit = npoles S or Y");
+	if (p->vfpassive && ((p->vfnp <= 0) || (p->vfpar == 'V'))) {
+		printf("%s\n", "*** vfpassive requires vectfit = npoles S, Y or Z");
 		return 1;
 	}
 	// vfspice : 端子間の枝に分けられるのは Y だけ。サブサーキットの基準端子は 1 個なので、
