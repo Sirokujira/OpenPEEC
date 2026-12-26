@@ -790,6 +790,9 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
   φ2(z) = (e^z − 1 − z)/z² (|z| < 0.5 は級数。直接計算は桁落ちする)。共役対は c1 に
   2Re R、c2 に −2Im R。時間は ω0 t、s e の項は x'(t)/ω0 で測る。戻し忘れは e の無い S では
   見えないので Z / Y の判定が要る。
+- **平面波の誘起電圧は波面の到達時刻を t = 0 にする (`vectfit = N V`)** : 位相は原点基準
+  なので、原点より波源側の導体の応答は t < 0 に始まり、安定な極では表せない。当てはめの
+  前に e^{−jωτ} (τ = `pw_advance()`、全部の波と区間の max r̂·r / c) を掛ける。
 
 **番人**: `vectfit pi S` (π 型回路の極・留数・d の閉形式と、vfit.csv から組み立てた
 モデルを閉形式の S と比べる : 書式と ω0 の戻しの番人) / `vectfit pi Y` (Y = Z⁻¹ の
@@ -800,7 +803,9 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 `vfpassive worst 2-port` (対角ではなく固有値) / `vfpassive 4-port` (vfit.csv から組んだ
 Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default/guard` /
 `vftran RLC Q=100 Y` / `vftran R-L-RC Z pulse` (実の極・d・e) / `vftran pi S` /
-`vftran PEEC dipole` (掃引値のフーリエ級数) / `vftran default/guard`
+`vftran PEEC dipole` (掃引値のフーリエ級数) / `vftran default/guard` / `vfit V loop (d/dt)` /
+`vfit V resonant loop` / `vfit V translation` (到達時刻の補正) / `vfit V PEEC dipole` /
+`vfit V guard`
 
 ## 並列化
 

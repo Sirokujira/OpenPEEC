@@ -205,11 +205,11 @@ static d_complex_t phi2(d_complex_t z)
 	return d_div(u, d_mul(z, z));
 }
 
-// x : [nport² × nl] 要素ごとの係数 (極の係数、d、(Y / Z だけ) e)。vfit.c の配置
-int output_vftran(const peec_t *p, const char *fn, const d_complex_t *pole, const int *kind,
+// x : [nport*ncol × nl] (ncol = nport、平面波の誘起電圧 V は 1) 要素ごとの係数 (極の係数、d、(Y / Z だけ) e)。vfit.c の配置
+int output_vftran(const peec_t *p, const char *fn, int ncol, const d_complex_t *pole, const int *kind,
 	const double *x, int nl, double w0, FILE *fp_log)
 {
-	const int np = p->vfnp, nt = p->vftran, nm = p->nport * p->nport;
+	const int np = p->vfnp, nt = p->vftran, nm = p->nport * ncol;
 	double tk[4], mk[4];
 	int nb = 0;
 	tk[nb] = 0;
@@ -268,7 +268,7 @@ int output_vftran(const peec_t *p, const char *fn, const d_complex_t *pole, cons
 		for (int k = 0; k <= nt; k++) {
 			const double t = p->vftstop * k / nt, v = y[((size_t)m * (nt + 1)) + k];
 			if (m == 0) fprintf(fp, "X,0,0,%.9e,%.9e\n", t, v);
-			else fprintf(fp, "%c,%d,%d,%.9e,%.9e\n", p->vfpar, ((m - 1) / p->nport) + 1, ((m - 1) % p->nport) + 1, t, v);
+			else fprintf(fp, "%c,%d,%d,%.9e,%.9e\n", p->vfpar, ((m - 1) / ncol) + 1, (p->vfpar == 'V') ? 0 : (((m - 1) % ncol) + 1), t, v);
 		}
 	}
 	fclose(fp);

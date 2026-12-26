@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、308 判定)
+# 検証 (解析解・文献値との比較、313 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 308 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 313 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -367,6 +367,11 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     s e の項は x'(t)/ω0 (規格化の戻し忘れは S では見えず Z / Y でだけ狂う)。
     (`vftran RLC Q=100 Y` / `vftran R-L-RC Z pulse` / `vftran pi S` / `vftran PEEC dipole` /
     `vftran default/guard`)
+    `vectfit = N V` (平面波の誘起電圧) は当てはめの前に e^{−jωτ} を掛ける (τ = `pw_advance()`、
+    波面が導体に最初に届く時刻を t = 0 にする)。原点より波源側の導体は原点基準だと t < 0 に
+    応答が始まり、安定な極では表せない。
+    (`vfit V loop (d/dt)` / `vfit V resonant loop` / `vfit V translation` /
+    `vfit V PEEC dipole` / `vfit V guard`)
 
 ## メモリ
 

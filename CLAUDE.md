@@ -22,6 +22,7 @@ S の受動性 (最大特異値) と相反性を検査できる (`passivity = 1`
 Y の有理モデルは遅延込みの SPICE サブサーキットに書ける (`vfspice = 1` → `vfit.cir`)。
 その有理モデルの受動性を全周波数で検査し、受動化もできる (`vfpassive = 1` / `2`)。
 有理モデルのステップ / 台形波応答を閉形式で計算できる (`vftran` → `vftran.csv`)。
+平面波の誘起端子電圧も当てはめられる (`vectfit = N V`)。
 逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z パラメータを N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
 `nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` / `vftran` は既定で無効 (キー省略時は従来動作と
