@@ -82,15 +82,21 @@ typedef struct {
 //   tline = n1 n2 n3 n4 Z0 遅延 [損失dB]
 //     無損失または無ひずみ線路 (Heaviside、R/L = G/C) : Z0 は実数、att = 10^(-dB/20) は
 //     片道の振幅減衰で周波数に依らない
-//   tline = n1 n2 n3 n4 rlgc 長さ R L G C [Rs [tanδ]]
+//   tline = n1 n2 n3 n4 rlgc 長さ R L G C [Rs [tanδ [内部L]]]
 //     単位長さあたりの RLGC (rlgc = 1)。R(f) = R + Rs sqrt(f) (表皮効果)、
 //     G(f) = G + w C tanδ (誘電損)。Z0 = sqrt((R+jwL)/(G+jwC)) と
-//     γ = sqrt((R+jwL)(G+jwC)) は周波数ごとに複素数で決まる
+//     γ = sqrt((R+jwL)(G+jwC)) は周波数ごとに複素数で決まる。
+//     内部L = 1 (rsx) なら表皮効果を Rs sqrt(f) (1 + j) とし、内部リアクタンスも入れる
+//   tline = n1 n2 n3 n4 coax 長さ a b c σ [εr [tanδ [σs]]]
+//     同軸 (rlgc = 2) : 芯線の半径 a、シールドの内 / 外半径 b / c。導体の内部インピーダンスは
+//     円筒の厳密解 (skin.c の zint_core / zint_tube)、L = mu0/2π ln(b/a)、C = 2π eps/ln(b/a)
 typedef struct {
 	int    n1, n2, n3, n4;
 	double z0, td, att;
 	int    rlgc;
 	double len, r, l, g, c, rs, tand;
+	int    rsx;
+	double ra, rb, rc, sigma, sigs;   // coax の寸法 [m] と芯線 / シールドの導電率 [S/m]
 } tline_t;
 // 導体断面
 //   SHAPE_ROUND = 丸線 (半径 a)
@@ -471,6 +477,8 @@ d_complex_t pot_entry(const peec_t *p, int i, int j, double kw);
 
 // skin.c
 d_complex_t zint_round(double len, double a, double sigma, double freq);
+d_complex_t zint_core(double a, double sigma, double freq);
+d_complex_t zint_tube(double b, double c, double sigma, double freq);
 d_complex_t zint_bar(double len, double area, double perim, double sigma, double freq);
 d_complex_t zint_seg(const seg_t *s, double freq);
 

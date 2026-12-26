@@ -5,7 +5,7 @@ OpenFDTD の姉妹プロジェクトで、ビルド規約・移植性規則を�
 
 集中定数 MNA + 導体形状からの部分要素抽出 (インダクタンス L / 電位係数 P /
 抵抗 R) → 入力インピーダンス Zin(f)。集中定数には伝送線路 (`tline`、TEM 線路を
-進行波の関係で組む) も含む。
+進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) (どちらも断面分割で表皮・近接効果) / 面導体 (`plate` = 矩形、
 `quad` = 凸四辺形、`disk` = 円板。いずれも厚み方向の層分割可)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。ほかに無限 PEC 地板 (`groundplane`、
 鏡像法)、誘電体ブリック (`dielectric`、Ruehli の過剰容量)、
@@ -71,7 +71,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → `peec.cir`) |
 | `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (`sparam`) の読み込みと周波数補間 |
 | `src/vfit.c` | 有理関数近似 (`vectfit` → `vfit.csv`、Y の SPICE サブサーキット `vfspice` → `vfit.cir`、受動性の検査と受動化 `vfpassive`、vector fitting。最小二乗は Householder QR、極は Hessenberg + 複素 QR 法の固有値) |
-| `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式) |
+| `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式)、同軸の芯線・シールドの内部インピーダンス (`tline ... coax`) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
 | `src/lu.c` | 複素 LU 分解 (部分ピボット) |
 | `src/sparse.c` | 疎行列 LU (最小次数順序 + Gilbert-Peierls、前処理の Schur 補元用) |

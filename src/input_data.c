@@ -294,7 +294,8 @@ int input_data(FILE *fp, peec_t *p)
 		}
 		else if (!strcmp(strkey, "tline")) {
 			// tline = n1 n2 n3 n4 Z0 遅延[s] [損失dB]
-			// tline = n1 n2 n3 n4 rlgc 長さ[m] R[Ω/m] L[H/m] G[S/m] C[F/m] [Rs[Ω/(m√Hz)] [tanδ]]
+			// tline = n1 n2 n3 n4 rlgc 長さ[m] R[Ω/m] L[H/m] G[S/m] C[F/m] [Rs[Ω/(m√Hz)] [tanδ [内部L 0|1]]]
+			// tline = n1 n2 n3 n4 coax 長さ[m] a[m] b[m] c[m] σ[S/m] [εr [tanδ [σs[S/m]]]]
 			if (ntoken < 8) err = 1;
 			else {
 				APPEND(p->tl, p->ntl, ctl, tline_t);
@@ -315,10 +316,36 @@ int input_data(FILE *fp, peec_t *p)
 						e->c = atof(token[11]);
 						e->rs = (ntoken >= 13) ? atof(token[12]) : 0;
 						e->tand = (ntoken >= 14) ? atof(token[13]) : 0;
+						e->rsx = (ntoken >= 15) ? atoi(token[14]) : 0;
+						if ((e->rsx < 0) || (e->rsx > 1)) err = 1;
 						if ((e->len <= 0) || (e->l <= 0) || (e->c <= 0) || (e->r < 0) ||
 						    (e->g < 0) || (e->rs < 0) || (e->tand < 0)) err = 1;
 						// 参考値 (ログ用) : 損失を除いた Z0 と遅延
 						if (!err) {
+							e->z0 = sqrt(e->l / e->c);
+							e->td = e->len * sqrt(e->l * e->c);
+						}
+						e->att = 1;
+					}
+				}
+				else if (!strcmp(token[6], "coax")) {
+					if (ntoken < 12) err = 1;
+					else {
+						e->rlgc = 2;
+						e->len = atof(token[7]);
+						e->ra = atof(token[8]);
+						e->rb = atof(token[9]);
+						e->rc = atof(token[10]);
+						e->sigma = atof(token[11]);
+						const double epsr = (ntoken >= 13) ? atof(token[12]) : 1;
+						e->tand = (ntoken >= 14) ? atof(token[13]) : 0;
+						e->sigs = (ntoken >= 15) ? atof(token[14]) : e->sigma;
+						if ((e->len <= 0) || (e->ra <= 0) || (e->rb <= e->ra) || (e->rc <= e->rb) ||
+						    (e->sigma <= 0) || (e->sigs <= 0) || (epsr < 1) || (e->tand < 0)) err = 1;
+						if (!err) {
+							const double lr = log(e->rb / e->ra);
+							e->l = MU0 * lr / (2 * PI);
+							e->c = 2 * PI * EPS0 * epsr / lr;
 							e->z0 = sqrt(e->l / e->c);
 							e->td = e->len * sqrt(e->l * e->c);
 						}
