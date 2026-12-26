@@ -240,6 +240,21 @@ typedef struct {
 	int    nend;                  // 線導体の電荷サブセル : 節点側の端 (0 = x1、1 = x2)
 } seg_t;
 
+// 多導体の伝送線路 (mtl.c) : n 本の信号導体 + 基準導体。
+//   mtl = 長さ 基準1 基準2 a1 b1 [a2 b2 ...]   (ai = 端 1、bi = 端 2 の節点)
+//   mtl_l / mtl_c / mtl_r / mtl_rs / mtl_g = 単位長さあたりの行列の下三角 (直前の mtl に付く)
+//   mtl_tand = tanδ
+#define MTL_MAXN 8
+typedef struct {
+	int    n;                     // 信号導体の数
+	int    *node;                 // [2*n+2] a1 b1 a2 b2 ... 基準1 基準2
+	double len;
+	double *l, *c, *r, *rs, *g;   // [n*n] (l が確保の先頭、残りはその続き)
+	double tand;
+	int    setl, setc;            // mtl_l / mtl_c が与えられた
+	int    off;                   // 端子電流の未知数の先頭 (端 1 が off + i、端 2 が off + n + i)
+} mtl_t;
+
 typedef struct {
 	char   title[BUFSIZ];
 
@@ -258,6 +273,8 @@ typedef struct {
 	exc_t  *exc;                  // [nexc] 励振の重み
 	int    ntl;                   // tline の本数
 	tline_t *tl;                  // [ntl] 伝送線路
+	int    nml;                   // mtl の個数
+	mtl_t  *ml;                   // [nml] 多導体の伝送線路
 	int    nsb;                   // sparam の個数
 	sblock_t *sb;                 // [nsb] Touchstone の S パラメータ素子 (sparam.c)
 	port_t *port;
@@ -305,6 +322,7 @@ typedef struct {
 	int    offL, offV, offS;      // 枝電流の先頭 index (L 素子 / 電圧源 / ワイヤ区間)
 	int    offT;                  // 伝送線路の端子電流の先頭 index (線路 i は offT+2i, offT+2i+1)
 	int    offB;                  // sparam のポート電流の先頭 index (素子 b は sb[b].off から np 個)
+	int    offM;                  // mtl の端子電流の先頭 index (sparam の後、素子 b は ml[b].off から 2n 個)
 	int    offQ;                  // セル電荷の先頭 index (compression = 1 の容量性
 	                              // PEEC のみ。それ以外は nunknown と同値 = 未使用)
 	int    nunknown;
@@ -402,6 +420,11 @@ int  sp_read(sblock_t *b, char *msg, size_t nmsg);
 void sp_interp(const sblock_t *b, double f, d_complex_t *s);
 int  sp_covers(const sblock_t *b, double f);
 void sp_free(sblock_t *b);
+
+// mtl.c
+void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp);
+const char *mtl_check(const mtl_t *e);
+void mtl_free(mtl_t *e);
 
 // utils.c
 int  tokenize(char *str, const char *tokensep, char *token[], int maxtoken);

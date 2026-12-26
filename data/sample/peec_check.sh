@@ -2296,6 +2296,158 @@ else
 	status=1
 fi
 
+# (bz) 多導体の伝送線路 (mtl)。mtl_line.peec の先頭コメント (1) - (5)
+# mtlnum <Touchstone> : コメントを除いた数値を 1 行 1 個で
+mtlnum() { awk '/^[!#]/ {next} {for (i = 1; i <= NF; i++) print $i}' "$1"; }
+cp "$SRC/mtl_line.peec" "$WORK/"
+run mtl_line.peec
+set -- $(mtlnum "$WORK/peec.s6p" | awk '
+	function tri(m, s,   i, j, k, t) {split(s, t, " "); k = 0; for (i = 1; i <= 3; i++) for (j = 1; j <= i; j++) m[i,j] = m[j,i] = t[++k]}
+	# (d1..d6) = d/dz (V1..3, I1..3)。x = 実部、y = 虚部
+	function der(x, y, dx, dy,   i, j) {
+		for (i = 1; i <= 3; i++) {
+			dx[i] = dy[i] = dx[i+3] = dy[i+3] = 0;
+			for (j = 1; j <= 3; j++) {
+				dx[i] -= (zr[i,j] * x[j+3]) - (zi[i,j] * y[j+3]); dy[i] -= (zr[i,j] * y[j+3]) + (zi[i,j] * x[j+3]);
+				dx[i+3] -= (yr[i,j] * x[j]) - (yi[i,j] * y[j]); dy[i+3] -= (yr[i,j] * y[j]) + (yi[i,j] * x[j]);
+			}
+		}
+	}
+	BEGIN {
+		PI = atan2(0, -1); N = 500; h = 0.5 / N; q = sqrt(50);
+		tri(L, "3.5e-7 7e-8 4e-7 2e-8 9e-8 3e-7"); tri(C, "1.2e-10 -1.5e-11 1e-10 -2e-12 -2e-11 1.4e-10");
+		tri(R, "5 0.5 8 0.5 0.5 3"); tri(T, "1e-3 1e-4 2e-3 5e-5 1e-4 8e-4"); tri(G, "1e-4 -1e-5 1e-4 0 -1e-5 2e-4");
+	}
+	{v[(NR - 1) % 73] = $1}
+	(NR % 73) == 0 {
+		w = 2 * PI * v[0]; nf++;
+		for (i = 1; i <= 3; i++) for (j = 1; j <= 3; j++) {
+			s = T[i,j] * sqrt(v[0]); zr[i,j] = R[i,j] + s; zi[i,j] = s + (w * L[i,j]);
+			yr[i,j] = G[i,j] + (0.01 * w * C[i,j]); yi[i,j] = w * C[i,j]
+		}
+		for (k = 1; k <= 6; k++) {
+			for (i = 1; i <= 6; i++) {
+				p = 1 + (2 * (((i - 1) * 6) + k - 1)); br = v[p]; bi = v[p+1]; a = (i == k) ? 1 : 0;
+				if (i <= 3) {x[i] = q * (a + br); y[i] = q * bi; x[i+3] = (a - br) / q; y[i+3] = -bi / q}
+				else {ex[i-3] = q * (a + br); ey[i-3] = q * bi; ex[i] = (br - a) / q; ey[i] = bi / q}
+			}
+			for (n = 0; n < N; n++) {
+				der(x, y, a1, b1);
+				for (i = 1; i <= 6; i++) {X[i] = x[i] + (h * a1[i] / 2); Y[i] = y[i] + (h * b1[i] / 2)} der(X, Y, a2, b2);
+				for (i = 1; i <= 6; i++) {X[i] = x[i] + (h * a2[i] / 2); Y[i] = y[i] + (h * b2[i] / 2)} der(X, Y, a3, b3);
+				for (i = 1; i <= 6; i++) {X[i] = x[i] + (h * a3[i]); Y[i] = y[i] + (h * b3[i])} der(X, Y, a4, b4);
+				for (i = 1; i <= 6; i++) {
+					x[i] += h * (a1[i] + (2 * a2[i]) + (2 * a3[i]) + a4[i]) / 6;
+					y[i] += h * (b1[i] + (2 * b2[i]) + (2 * b3[i]) + b4[i]) / 6
+				}
+			}
+			# √50 の電力波の大きさに揃えて比べる
+			for (i = 1; i <= 6; i++) {
+				e = sqrt(((x[i] - ex[i]) ^ 2) + ((y[i] - ey[i]) ^ 2)) * ((i <= 3) ? (1 / q) : q); if (!(e <= mx)) mx = e
+			}
+		}
+	} END {printf "%d %.3e\n", nf, mx}')
+tlok "mtl S vs telegrapher" "$1" 5 "$2" 1e-7
+# (2) 対称な 2 本 = 偶 / 奇モードの線路 2 本
+mtlhd='OpenPEEC 1 0\ntitle = symmetric pair\n%s\nport = 1 0 50\nport = 2 0 50\n%sfrequency = 1e6 1e9 6 log\nend\n'
+printf "$mtlhd" 'mtl = 0.5 0 0 1 3 2 4
+mtl_l = 3.5e-7 7e-8 3.5e-7
+mtl_c = 1.2e-10 -1.5e-11 1.2e-10
+mtl_r = 5 0.5 5
+mtl_rs = 1e-3 1e-4 1e-3
+mtl_g = 1e-4 -1e-5 1e-4
+mtl_tand = 0.01' 'port = 3 0 50
+port = 4 0 50
+' > "$WORK/mtl_pair.peec"
+printf "$mtlhd" 'tline = 1 0 2 0 rlgc 0.5 5.5 4.2e-7 9e-5 1.05e-10 1.1e-3 0.01 1' '' > "$WORK/mtl_even.peec"
+printf "$mtlhd" 'tline = 1 0 2 0 rlgc 0.5 4.5 2.8e-7 1.1e-4 1.35e-10 9e-4 0.01 1' '' > "$WORK/mtl_odd.peec"
+run mtl_even.peec
+mtlnum "$WORK/peec.s2p" > "$WORK/mtl_even.txt"
+run mtl_odd.peec
+mtlnum "$WORK/peec.s2p" > "$WORK/mtl_odd.txt"
+run mtl_pair.peec
+mtlnum "$WORK/peec.s4p" > "$WORK/mtl_pair.txt"
+set -- $(awk -v fe="$WORK/mtl_even.txt" -v fo="$WORK/mtl_odd.txt" '
+	FILENAME == fe {e[ne++] = $1; next}
+	FILENAME == fo {o[no++] = $1; next}
+	{v[nv++] = $1}
+	END {
+		for (k = 0; (33 * k) < nv; k++) {
+			for (i = 0; i < 4; i++) for (j = 0; j < 4; j++) for (c = 0; c < 2; c++) {
+				# i / 2 = 端、i % 2 = 導体
+				far = ((i < 2) != (j < 2)); p = (9 * k) + 1 + (far ? 2 : 0) + c;
+				w = (e[p] + (((i % 2) == (j % 2)) ? o[p] : -o[p])) / 2;
+				d = v[(33 * k) + 1 + (2 * ((4 * i) + j)) + c] - w; if (d < 0) d = -d; if (!(d <= mx)) mx = d
+			}
+		}
+		printf "%d %.3e\n", k, mx
+	}' "$WORK/mtl_even.txt" "$WORK/mtl_odd.txt" "$WORK/mtl_pair.txt")
+tlok "mtl even / odd modes" "$1" 7 "$2" 1e-8
+# (3) 均質な媒質・無損失 (εr = 2.25、v = c0/1.5)、遠端を G = L⁻¹/v の抵抗網で終端
+awk 'BEGIN {
+	v = 299792458 / 1.5; a = 3.5e-7; b = 7e-8; c = 4e-7; d = 2e-8; e = 9e-8; f = 3e-7;
+	D = (a * ((c * f) - (e * e))) - (b * ((b * f) - (e * d))) + (d * ((b * e) - (c * d)));
+	i11 = ((c * f) - (e * e)) / D; i21 = ((d * e) - (b * f)) / D; i22 = ((a * f) - (d * d)) / D;
+	i31 = ((b * e) - (c * d)) / D; i32 = ((b * d) - (a * e)) / D; i33 = ((a * c) - (b * b)) / D;
+	printf "OpenPEEC 1 0\ntitle = matched homogeneous line\nmtl = 0.5 0 0 1 4 2 5 3 6\n";
+	printf "mtl_l = %.17g %.17g %.17g %.17g %.17g %.17g\n", a, b, c, d, e, f;
+	printf "mtl_c = %.17g %.17g %.17g %.17g %.17g %.17g\n", i11 / (v * v), i21 / (v * v), i22 / (v * v), i31 / (v * v), i32 / (v * v), i33 / (v * v);
+	printf "resistor = 4 5 %.17g\nresistor = 5 6 %.17g\n", -v / i21, -v / i32;
+	printf "resistor = 4 6 %.17g\n", -v / i31;
+	printf "resistor = 4 0 %.17g\nresistor = 5 0 %.17g\nresistor = 6 0 %.17g\n", v / (i11 + i21 + i31), v / (i21 + i22 + i32), v / (i31 + i32 + i33);
+	printf "port = 1 0 50\nport = 2 0 50\nport = 3 0 50\nfrequency = 1e8 1e10 99\nend\n"
+}' > "$WORK/mtl_hom.peec"
+run mtl_hom.peec
+# Z = v L のとき 50 (1 + S) = v L (1 - S) (逆行列を作らない形)
+set -- $(mtlnum "$WORK/peec.s3p" | awk '
+	BEGIN {split("3.5e-7 7e-8 2e-8 7e-8 4e-7 9e-8 2e-8 9e-8 3e-7", L, " ")}
+	{v[NR - 1] = $1}
+	END {
+		for (k = 0; (19 * k) < NR; k++) for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) for (c = 0; c < 2; c++) {
+			d = 50 * (((i == j) && (c == 0)) + v[(19 * k) + 1 + (2 * ((3 * i) + j)) + c]);
+			for (m = 0; m < 3; m++) d -= (299792458 / 1.5) * L[(3 * i) + m + 1] * (((m == j) && (c == 0)) - v[(19 * k) + 1 + (2 * ((3 * m) + j)) + c]);
+			d /= 50; if (d < 0) d = -d; if (!(d <= mx)) mx = d
+		}
+		printf "%d %.3e\n", k, mx
+	}')
+tlok "mtl matched Z = v L" "$1" 100 "$2" 1e-8
+# (4) 1 本の mtl = tline ... rlgc。給電線の遠端はどちらも浮いた節点
+sed 's/^port = 1 2 50$/port = 10 0 50\ntline = 10 0 1 2 rlgc 0.2 5 2.5e-7 1e-4 1e-10 1e-3 0.01 1/' "$SRC/dipole_halfwave.peec" > "$WORK/mtl_dip_ref.peec"
+run mtl_dip_ref.peec
+cp "$csv" "$WORK/zin_mtl_ref.csv"
+sed 's/^port = 1 2 50$/port = 10 0 50\nmtl = 0.2 0 2 10 1\nmtl_l = 2.5e-7\nmtl_c = 1e-10\nmtl_r = 5\nmtl_rs = 1e-3\nmtl_g = 1e-4\nmtl_tand = 0.01/' "$SRC/dipole_halfwave.peec" > "$WORK/mtl_dip.peec"
+run mtl_dip.peec
+cp "$csv" "$WORK/zin_mtl_dip.csv"
+sed 's/^end$/compression = 1\nend/' "$WORK/mtl_dip.peec" > "$WORK/mtl_dip_c.peec"
+run mtl_dip_c.peec
+cp "$csv" "$WORK/zin_mtl_dip_c.csv"
+# mtldiff <a.csv> <b.csv> : 点数と Zin の相対差の最大値
+mtldiff() {
+	paste -d, "$1" "$2" | awk -F, 'NR > 1 {
+		e = sqrt((($3 - $10) ^ 2) + (($4 - $11) ^ 2)) / sqrt(($3 ^ 2) + ($4 ^ 2)); if (!(e <= mx)) mx = e; n++
+	} END {printf "%d %.3e\n", n, mx}'
+}
+set -- $(mtldiff "$WORK/zin_mtl_ref.csv" "$WORK/zin_mtl_dip.csv")
+tlok "mtl n=1 = tline (dipole)" "$1" 13 "$2" 1e-9
+set -- $(mtldiff "$WORK/zin_mtl_dip.csv" "$WORK/zin_mtl_dip_c.csv")
+tlok "mtl compress = dense" "$1" 13 "$2" 1e-12
+# (5) 拒否 : 端子の数、長さ、信号導体 = 基準、行列の要素数、L / C の欠落、C の非対角の符号、
+#     正定値でない L、負の R、mtl の無い mtl_l、負の tanδ、spice = 1 との併用
+mtlbad=0
+for ed in 's/^mtl = .*/mtl = 0.5 0 0 1 4 2 5 3/' 's/^mtl = 0.5/mtl = 0/' 's/^mtl = 0.5 0 0 1/mtl = 0.5 0 0 0/' \
+          's/^mtl_l = 3.5e-7/mtl_l =/' '/^mtl_l/d' '/^mtl_c/d' 's/^\(mtl_c = 1.2e-10\) -/\1 /' 's/^mtl_l = 3.5e-7 7e-8/mtl_l = 3.5e-7 5e-7/' \
+          's/^mtl_r = 5/mtl_r = -5/' '/^mtl = /d' 's/^mtl_tand = /mtl_tand = -/' 's/^title = .*/&\nspice = 1/'; do
+	sed "$ed" "$SRC/mtl_line.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\*.*mtl' "$WORK/mtl_bad.out" || mtlbad=1
+done
+if [ "$mtlbad" = 0 ]; then
+	printf "%-24s -> OK (12/12 malformed inputs rejected)\n" "mtl parser guard"
+else
+	printf "%-24s -> NG\n" "mtl parser guard" >&2
+	status=1
+fi
+
 echo "--- current / charge distribution"
 # (s) 単線 8 分割、容量なし : 電荷が溜まらないので全区間に同じ 1A が流れる
 #     (キルヒホッフの電流則。分割数・周波数・材料に依らず厳密)

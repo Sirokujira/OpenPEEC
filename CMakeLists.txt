@@ -36,6 +36,7 @@ add_executable(peec
     src/basis.c
     src/spice.c
     src/sparam.c
+    src/mtl.c
     src/vfit.c
     src/skin.c
     src/mna.c
