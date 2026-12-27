@@ -361,7 +361,8 @@ same portability rules, no external numerical libraries.
   以内に減衰しないと巻き込み (時間領域エイリアス) が起きます。Q の高い
   共振があるときは分割数を増やして Δf を小さくするか、`vectfit` + `vftran` を使ってください。帯域端の
   打ち切りによる残留リンギングは減衰 [dB] を上げると減ります。
-- 誘電体 (`dielectric`) は直交直方体のみです。損失は一定 tanδ または
+- 誘電体 (`dielectric`) の単位は直交直方体です。ほかの形は、接する面の格子を揃えたブリックを並べて階段状に
+  組んでください (接する面の節点は共有され、1 個のブリックと同じになります。曲面・斜面そのものは表せません)。損失は一定 tanδ または
   多極分散 (Debye 極 Δε_k/(1+jf/f_k) と Lorentz 極
   Δε_k f_k²/(f_k²−f²+jf g_k) の任意の組合せ。どちらも因果的で KK 整合)
   のどちらかで指定します (併用は損失の二重計上になるため拒否されます)。
@@ -385,7 +386,7 @@ same portability rules, no external numerical libraries.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値と比較、388 判定。許容は判定ごとに 1e-12 〜 3%)
+# 検証 (解析解・文献値と比較、390 判定。許容は判定ごとに 1e-12 〜 3%)
 # 実行ファイルは相対パスでもよい (スクリプトが絶対パスに直す)
 sh data/sample/peec_check.sh bin/peec /tmp/peec-check
 
@@ -690,6 +691,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `tools/peec2h5.py` 変換 | HDF5 が元の CSV と整合 (S11 が Zin と一致)。numpy/h5py がある環境のみ | 1e-6 |
 | `quad_square.peec` + `skineffect` | 高周波抵抗が plate 版と一致 (パネルにも合成式が適用されること)。合成式の DC 極限が幾何断面の抵抗に一致 | 0.1% |
 | `strip_dipole_ret.peec` 遅延 × 面セル | 共振長 l = 0.478λ、Rin = 73.1 Ω (教科書値) と、同じ帯の `bar` 版 (等価半径 = 独立経路) との共振周波数・Rin 一致 | 5% / 10% / 3% / 5% |
+| `diel_pp.peec` ブリックの組み合わせ | 2 個並べた L 字形の ΔC = (εr−1)ε0·(L 字の面積)/d = 79.6877 pF (4 / 8 分割の補外で +0.09 %、8 分割で −0.65 %)、厚み方向に 2 分割したブリック = 1 個 | 0.5% / 1e-6 |
 | `diel_pp.peec` + tanδ = 0.02 | 損失性平行平板の G = ωε₀εr·tanδ·A/d = 17.8024 µS (解析値)。tanδ = 0 は省略時と bit 一致 | 0.5% / 完全一致 |
 | `twoport_dist.peec` 多ポート分布 | 独立な 2 線に 1 ポートずつ → ポート j 励振で線 j に厳密に 1 A、他方は開放なので 0 A (KCL のみで決まる) | 1e-12 |
 | `plate_cap.peec` + `grading=1` | 平板 C : 8×8 縁寄せ −0.45% (等間隔 −1.31%)。縁寄せ 8×8 が等間隔 16×16 を上回ること | 1% / 大小判定 |

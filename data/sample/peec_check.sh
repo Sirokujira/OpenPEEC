@@ -1692,6 +1692,24 @@ run diel_air.peec
 cair=$(getCzin)
 cp "$csv" "$WORK/zin_diel_air.csv"
 chk "dielectric dC (pp)" "$(awk -v a="$cdiel" -v b="$cair" 'BEGIN{printf "%.9e", a-b}')" 1.0625025e-10 0.005
+# 直方体以外 : 接する面の格子を揃えたブリックを並べて L 字形にする。節点は共有されて 1 つの誘電体になり、
+# ΔC = (εr−1) ε0 (L 字の面積)/d = 上の 3/4
+# (界面の節点の離散化誤差が格子幅に比例するので、4 分割と 8 分割から補外する)
+for n in 4 8; do
+	h=$((n / 2))
+	sed -e "s/ 5.8e7 8 8\$/ 5.8e7 $n $n/" -e "s/^dielectric .*/dielectric = 0 0 0  0.04 0 0  0 0.02 0  0.0004 4 $n $h 2\\ndielectric = 0 0.02 0  0.02 0 0  0 0.02 0  0.0004 4 $h $h 2/" "$SRC/diel_pp.peec" > "$WORK/diel_ell.peec"
+	run diel_ell.peec
+	cell=$(getCzin)
+	sed '/^dielectric/d' "$WORK/diel_ell.peec" > "$WORK/diel_ell0.peec"
+	run diel_ell0.peec
+	dell=$(awk -v a="$cell" -v b="$(getCzin)" 'BEGIN{printf "%.9e", a-b}')
+	[ $n = 4 ] && dell4=$dell
+done
+chk "dielectric dC (L shape)" "$(awk -v a="$dell4" -v b="$dell" 'BEGIN{printf "%.9e", (2*b)-a}')" 7.96876875e-11 0.005
+# 2 個に分けたブリック = 1 個のブリック
+sed 's/^dielectric .*/dielectric = 0 0 0  0.04 0 0  0 0.04 0  0.0002 4 8 8 1\ndielectric = 0 0 0.0002  0.04 0 0  0 0.04 0  0.0002 4 8 8 1/' "$SRC/diel_pp.peec" > "$WORK/diel_two.peec"
+run diel_two.peec
+chk "dielectric split = one" "$(getCzin)" "$cdiel" 1e-6
 # εr = 1 のブリックはセルを作らない = ブリック無しと bit 単位で一致
 sed 's/ 4 8 8 2$/ 1 8 8 2/' "$SRC/diel_pp.peec" > "$WORK/diel_eps1.peec"
 run diel_eps1.peec
