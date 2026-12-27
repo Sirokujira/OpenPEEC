@@ -5,6 +5,8 @@
 #       1/20 以下。ログの max relative error もその値と一致
 #   (2) 有理関数で厳密に書ける回路 (vectfit_pi.peec) では、重みを付けても閉形式の極に一致
 #   (3) vfweight = 0 は省略時とビット一致、書き間違いの拒否
+#   (4) vfpassive = 2 : 掃引点の変化の 2 乗和は、1/|Y| の重み付きでは vfweight = 1 の解が、重みなしでは
+#       vfweight = 0 の解が小さい (それぞれの尺度で最適)。Y は閉形式の能動回路を sparam で読む
 OpenPEEC 1 0
 title = diffusive RC line fitted with relative weighting
 vectfit = 10 Y 30

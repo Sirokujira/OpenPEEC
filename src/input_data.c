@@ -490,21 +490,31 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "mtl_coat")) {
 			// mtl_coat = b1 εr1 [b2 εr2 ...] (絶縁被覆の外半径と比誘電率。n + 1 組なら最後は基準の丸線)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
-			if ((e == NULL) || ((ntoken != 2 + (2 * e->n)) && (ntoken != 4 + (2 * e->n)))) {
+			// 2 行目からは外側の層 (組の数は 1 行目と同じ)
+			if ((e == NULL) || ((ntoken != 2 + (2 * e->n)) && (ntoken != 4 + (2 * e->n))) ||
+			    (e->nlay >= MTL_MAXLAY) || ((e->nlay > 0) && (e->ncoat != (ntoken - 2) / 2))) {
 				printf(errfmt2, strkey);
 				return 1;
 			}
 			e->ncoat = (ntoken - 2) / 2;
-			for (int i = 0; i < 2 * e->ncoat; i++) e->coat[i] = atof(token[2 + i]);
+			for (int i = 0; i < 2 * e->ncoat; i++) e->coat[e->nlay][i] = atof(token[2 + i]);
+			e->nlay++;
 		}
 		else if (!strcmp(strkey, "mtl_tand")) {
-			// mtl_tand = tanδ [tanδ被覆]
+			// mtl_tand = tanδ [tanδ被覆 (内側の層から) ...]
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
-			if (e != NULL) {
-				e->tand = atof(token[2]);
-				e->tandc = (ntoken > 3) ? atof(token[3]) : e->tand;
+			int bad = (e == NULL) || (ntoken > 3 + MTL_MAXLAY);
+			if (!bad) {
+				e->tand = e->tandc = atof(token[2]);
+				if (e->tand < 0) bad = 1;
+				for (int l = 0; l < MTL_MAXLAY; l++) {
+					e->tandl[l] = (ntoken > 3 + l) ? atof(token[3 + l]) : ((l > 0) ? e->tandl[l - 1] : e->tand);
+					if (e->tandl[l] < 0) bad = 1;
+					if (e->tandl[l] != e->tand) e->tandc = e->tandl[l];
+				}
+				e->ntandl = (ntoken > 3) ? (ntoken - 3) : 0;
 			}
-			if ((e == NULL) || (e->tand < 0) || (e->tandc < 0)) {
+			if (bad) {
 				printf(errfmt2, strkey);
 				return 1;
 			}

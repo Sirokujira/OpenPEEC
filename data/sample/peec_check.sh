@@ -2604,33 +2604,41 @@ done
 set -- $(awk '(NR % 2) == 1 {for (i = 3; i <= NF; i++) a[i] = $i; next} {for (i = 3; i <= NF; i++) {e = ($i / a[i]) - 1; if (e < 0) e = -e; if (!(e <= mx)) mx = e; n++}} END {printf "%d %.3e\n", n, mx}' "$WORK/mtl_lim.txt")
 tlok "mtl coat limits" "$1" 36 "$2" 1e-9
 # (3) 電荷重畳法
-cp "$SRC/mtl_coat.peec" "$WORK/"
-run mtl_coat.peec
-set -- $(awk '
+mtlnn=0; mtlll=0; mtlgg=0
+for nl in 1 2; do
+	if [ $nl = 1 ]; then cp "$SRC/mtl_coat.peec" "$WORK/mtl_ct.peec"
+	else sed -e 's/^mtl_coat = .*/&\nmtl_coat = 1e-3 2 0.9e-3 5/' -e 's/^mtl_tand = .*/mtl_tand = 0 0.02 0.005/' "$SRC/mtl_coat.peec" > "$WORK/mtl_ct.peec"; fi
+	run mtl_ct.peec
+	set -- $(awk -v NL=$nl '
 	# 点 (x, y)、法線 (nx, ny) に置いた線電荷 (sx, sy) の電位 -ln r と法線微分
 	function src(x, y, nx, ny, sx, sy,   d) {d = ((x - sx) ^ 2) + ((y - sy) ^ 2); P = -0.5 * log(d); D = -(((x - sx) * nx) + ((y - sy) * ny)) / d}
-	# 比誘電率を s 倍した C (2 x 2) を CC[id, i, j] へ (2π ε0 を単位とする)
-	function csm(id, s,   i, j, k, m, n, w, v, t, x, y, c0, s0, p, r) {
-		n = 6 * K;
+	# C (2 x 2) を CC[id, i, j] へ (2π ε0 を単位とする)。層 l の比誘電率を q 番の層だけ s 倍する。
+	# 線 w の電荷の組 (K 個ずつ) : 層 l の内側 2l と外側 2l + 1、最後 (2 NL) が外の空間 (地板の鏡像つき)
+	function csm(id, q, s,   i, j, k, m, n, w, v, t, x, y, c0, s0, p, r, l, M, o, g, h) {
+		M = (2 * NL) + 1; n = 2 * M * K;
 		for (i = 1; i <= n; i++) for (j = 1; j <= n + 2; j++) A[i,j] = 0;
 		for (w = 0; w < 2; w++) for (k = 0; k < K; k++) {
-			c0 = cos(2 * PI * k / K); s0 = sin(2 * PI * k / K); i = (3 * K * w) + k + 1;
-			# 導体の表面 : 電位 = V
-			x = X[w] + (a[w] * c0); y = Y[w] + (a[w] * s0); A[i,n + 1 + w] = 1;
-			for (j = 0; j < K; j++) {
-				src(x, y, c0, s0, X[w] + (0.5 * a[w] * C[j]), Y[w] + (0.5 * a[w] * T[j])); A[i,(3 * K * w) + j + 1] = P;
-				src(x, y, c0, s0, X[w] + (2 * b[w] * C[j]), Y[w] + (2 * b[w] * T[j])); A[i,(3 * K * w) + K + j + 1] = P
-			}
-			# 被覆の表面 : 電位と電束の連続
-			x = X[w] + (b[w] * c0); y = Y[w] + (b[w] * s0);
-			for (j = 0; j < K; j++) {
-				src(x, y, c0, s0, X[w] + (0.5 * a[w] * C[j]), Y[w] + (0.5 * a[w] * T[j])); A[i + K,(3 * K * w) + j + 1] = P; A[i + (2 * K),(3 * K * w) + j + 1] = s * E[w] * D;
-				src(x, y, c0, s0, X[w] + (2 * b[w] * C[j]), Y[w] + (2 * b[w] * T[j])); A[i + K,(3 * K * w) + K + j + 1] = P; A[i + (2 * K),(3 * K * w) + K + j + 1] = s * E[w] * D;
-				for (v = 0; v < 2; v++) {
-					src(x, y, c0, s0, X[v] + (0.55 * b[v] * C[j]), Y[v] + (0.55 * b[v] * T[j])); p = P; r = D;
-					src(x, y, c0, s0, X[v] + (0.55 * b[v] * C[j]), -Y[v] - (0.55 * b[v] * T[j]));
-					A[i + K,(3 * K * v) + (2 * K) + j + 1] = P - p; A[i + (2 * K),(3 * K * v) + (2 * K) + j + 1] = D - r
+			c0 = cos(2 * PI * k / K); s0 = sin(2 * PI * k / K); o = M * K * w; i = o + k + 1;
+			for (l = 0; l < NL; l++) {
+				g = E[l,w] * ((l == q) ? s : 1);
+				for (h = 0; h < 2; h++) {
+					# h = 0 : 層の内側の面 (l = 0 は導体の表面、電位 = V)、h = 1 : 外側の面。電位と電束の連続
+					x = X[w] + (B[l + h,w] * c0); y = Y[w] + (B[l + h,w] * s0); m = i + (((2 * (l + h)) - 1) * K);
+					if (l + h == 0) {A[i,n + 1 + w] = 1; m = i}
+					for (j = 0; j < K; j++) {
+						src(x, y, c0, s0, X[w] + (0.55 * B[l,w] * C[j]), Y[w] + (0.55 * B[l,w] * T[j])); p = P; r = D;
+						src(x, y, c0, s0, X[w] + (1.8 * B[l + 1,w] * C[j]), Y[w] + (1.8 * B[l + 1,w] * T[j]));
+						t = h ? 1 : ((l > 0) ? -1 : 1); v = o + (2 * l * K) + j + 1;
+						A[m,v] += t * p; A[m,v + K] += t * P;
+						if (l + h > 0) {A[m + K,v] += t * g * r; A[m + K,v + K] += t * g * D}
+					}
 				}
+			}
+			m = i + (((2 * NL) - 1) * K);
+			for (v = 0; v < 2; v++) for (j = 0; j < K; j++) {
+				src(x, y, c0, s0, X[v] + (0.55 * B[NL,v] * C[j]), Y[v] + (0.55 * B[NL,v] * T[j])); p = P; r = D;
+				src(x, y, c0, s0, X[v] + (0.55 * B[NL,v] * C[j]), -Y[v] - (0.55 * B[NL,v] * T[j]));
+				t = (M * K * v) + (2 * NL * K) + j + 1; A[m,t] = P - p; A[m + K,t] = D - r
 			}
 		}
 		for (k = 1; k <= n; k++) {
@@ -2640,24 +2648,31 @@ set -- $(awk '
 		}
 		for (v = 0; v < 2; v++) {
 			for (i = n; i >= 1; i--) {t = A[i,n + 1 + v]; for (j = i + 1; j <= n; j++) t -= A[i,j] * Z[j]; Z[i] = t / A[i,i]}
-			for (w = 0; w < 2; w++) {t = 0; for (j = 1; j <= K; j++) t += Z[(3 * K * w) + j]; CC[id,w,v] = s * E[w] * t}
+			for (w = 0; w < 2; w++) {t = 0; for (j = 1; j <= K; j++) t += Z[(((2 * NL) + 1) * K * w) + j]; CC[id,w,v] = E[0,w] * ((q == 0) ? s : 1) * t}
 		}
 	}
 	$1 == "mtl_c" {c[0] = $3; c[1] = $4; c[2] = $4; c[3] = $5}
 	$1 == "C*tand" {g[0] = $3; g[1] = $4; g[2] = $4; g[3] = $5}
 	END {
-		PI = 4 * atan2(1, 1); K = 28; for (j = 0; j < K; j++) {C[j] = cos(2 * PI * j / K); T[j] = sin(2 * PI * j / K)}
-		X[0] = 0; Y[0] = 1.5; a[0] = 0.5; b[0] = 0.8; E[0] = 3.5; X[1] = 2.2; Y[1] = 1.8; a[1] = 0.4; b[1] = 0.7; E[1] = 2.3;
-		h = 2e-3; csm(0, 1); csm(1, 1 + h); csm(2, 1 - h); u = 2 * PI / (299792458 ^ 2 * 4e-7 * PI);
+		PI = 4 * atan2(1, 1); K = 32; for (j = 0; j < K; j++) {C[j] = cos(2 * PI * j / K); T[j] = sin(2 * PI * j / K)}
+		X[0] = 0; Y[0] = 1.5; X[1] = 2.2; Y[1] = 1.8; B[0,0] = 0.5; B[1,0] = 0.8; B[2,0] = 1; B[0,1] = 0.4; B[1,1] = 0.7; B[2,1] = 0.9;
+		E[0,0] = 3.5; E[0,1] = 2.3; E[1,0] = 2; E[1,1] = 5; td[0] = 0.02; td[1] = 0.005;
+		h = 2e-3; csm(0, 0, 1); for (l = 0; l < NL; l++) {csm(1 + (2 * l), l, 1 + h); csm(2 + (2 * l), l, 1 - h)}
+		u = 2 * PI / (299792458 ^ 2 * 4e-7 * PI);
 		for (i = 0; i < 4; i++) {
 			w = int(i / 2); v = i % 2;
 			e = (c[i] / (u * CC[0,w,v])) - 1; if (e < 0) e = -e; if (!(e <= mc)) mc = e;
-			e = (g[i] / (0.02 * u * (CC[1,w,v] - CC[2,w,v]) / (2 * h))) - 1; if (e < 0) e = -e; if (!(e <= mg)) mg = e
+			t = 0; for (l = 0; l < NL; l++) t += td[l] * u * (CC[1 + (2 * l),w,v] - CC[2 + (2 * l),w,v]) / (2 * h);
+			e = (g[i] / t) - 1; if (e < 0) e = -e; if (!(e <= mg)) mg = e
 		}
 		printf "%d %.3e %.3e\n", i, mc, mg
 	}' "$log")
-tlok "mtl coat C (CSM)" "$1" 4 "$2" 1e-6
-tlok "mtl coat G (CSM)" "$1" 4 "$3" 1e-4
+	mtlnn=$((mtlnn + $1))
+	mtlll=$(awk -v a="$mtlll" -v b="$2" 'BEGIN {print (b + 0 <= a + 0) ? a : b}')
+	mtlgg=$(awk -v a="$mtlgg" -v b="$3" 'BEGIN {print (b + 0 <= a + 0) ? a : b}')
+done
+tlok "mtl coat C (CSM)" "$mtlnn" 8 "$mtlll" 1e-6
+tlok "mtl coat G (CSM)" "$mtlnn" 8 "$mtlgg" 1e-4
 # (4) 被覆線 1 本 = tline ... rlgc
 printf 'OpenPEEC 1 0\ntitle = one insulated wire\nmtl = 0.5 0 0 1 2\nmtl_wire = 0 1.5e-3 0.5e-3\nmtl_coat = 0.8e-3 3.5\nmtl_ref = plane\nmtl_tand = 0 0.02\nresistor = 2 0 100\nport = 1 0 50\nfrequency = 1e6 1e10 12 log\nend\n' > "$WORK/mtl_coat1.peec"
 run mtl_coat1.peec
@@ -2672,7 +2687,8 @@ tlok "mtl coat = tline tanD" "$1" 13 "$2" 1e-6
 mtlbad=0
 for ed in 's/^mtl_coat = .*/mtl_coat = 0.8e-3 3.5/' 's/^mtl_coat = 0.8e-3/mtl_coat = 0.4e-3/' 's/^\(mtl_coat = 0.8e-3\) 3.5/\1 0.9/' \
           's/^mtl_coat = 0.8e-3/mtl_coat = 1.45e-3/; s/ 2.2e-3 1.8e-3 0.4e-3/ 2e-3 1.8e-3 0.4e-3/' 's/^mtl_coat = 0.8e-3/mtl_coat = 1.51e-3/' \
-          '/^mtl_wire/d; /^mtl_ref/d; /^mtl_sigma/d' 's/^mtl_tand = .*/mtl_tand = 0 -0.02/' '/^mtl_coat/d'; do
+          '/^mtl_wire/d; /^mtl_ref/d; /^mtl_sigma/d' 's/^mtl_tand = .*/mtl_tand = 0 -0.02/' '/^mtl_coat/d' \
+          's/^mtl_coat = .*/&\nmtl_coat = 0.7e-3 2 0.9e-3 5/' 's/^mtl_coat = .*/&\nmtl_coat = 1e-3 2/' 's/^mtl_tand = .*/mtl_tand = 0 0.02 0.01/'; do
 	sed "$ed" "$SRC/mtl_coat.peec" > "$WORK/mtl_bad.peec"
 	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
 	grep -q '\*\*\*.*mtl' "$WORK/mtl_bad.out" || mtlbad=1
@@ -2680,7 +2696,7 @@ done
 mtlone "1.27e-3 0 0.3e-3 2.54e-3 0 0.3e-3 3.81e-3 0 0.3e-3" "wire 0 0 0.3e-3" "0.635e-3 3.5 0.635e-3 3.5 0.635e-3 3.5 0.635e-3 3.5" 1 "0 0.02"
 grep -q '^  C\*tand = ' "$log" || mtlbad=1
 if [ "$mtlbad" = 0 ]; then
-	printf "%-24s -> OK (8/8 malformed inputs rejected, touching coats accepted)\n" "mtl coat guard"
+	printf "%-24s -> OK (11/11 malformed inputs rejected, touching coats accepted)\n" "mtl coat guard"
 else
 	printf "%-24s -> NG\n" "mtl coat guard" >&2
 	status=1
@@ -2703,10 +2719,11 @@ mtlzs() {
 		}'
 }
 mtlnn=0; mtlll=0
-for tl in "shield 2.5e-3 0.2e-3" "wire 0.3e-3 1.7e-3 0.6e-3"; do
-	sed "s/^mtl_ref = .*/mtl_ref = $tl/" "$SRC/mtl_skin.peec" > "$WORK/mtl_sk.peec"
+for tl in "shield 2.5e-3 0.2e-3" "wire 0.3e-3 1.7e-3 0.6e-3" "plane"; do
+	mtly=0; [ "$tl" = plane ] && mtly=0.8e-3      # 地板のときは線を持ち上げる
+	awk -v y="$mtly" '$1 == "mtl_wire" {$4 += y; $7 += y} {print}' "$SRC/mtl_skin.peec" | sed "s/^mtl_ref = .*/mtl_ref = $tl/" > "$WORK/mtl_sk.peec"
 	run mtl_sk.peec
-	set -- $(mtlzs "$WORK/peec.s2p" | awk -v ref="$tl" '
+	set -- $(mtlzs "$WORK/peec.s2p" | awk -v ref="$tl" -v y0="$mtly" '
 		# 高調波 k の表面での ρA'"'"'/A を QR + j QI へ
 		function der(r) {gr = -(ur / r) + (k2 / (r * r) * Ar) - (s2 * Ai); gi = -(ui / r) + (k2 / (r * r) * Ai) + (s2 * Ar)}
 		function surf(k, r, t, sg,   n, i, h, x, a0, b0, c0, d0, p, m, cr, ci, z, a, b, c, d) {
@@ -2729,9 +2746,19 @@ for tl in "shield 2.5e-3 0.2e-3" "wire 0.3e-3 1.7e-3 0.6e-3"; do
 			}
 			p = (Ar * Ar) + (Ai * Ai); QR = r * ((ur * Ar) + (ui * Ai)) / p; QI = r * ((ui * Ar) - (ur * Ai)) / p
 		}
+		# 地板 (半無限の導体) の項 ln d + 2 ∫ e^(-v h) cos(v x)/(v + s) dv (Carson、v = e^u の台形則) : LR + j LI と x、h での微分
+		function earth(x, h,   u, v, q, sr, si, d, tr, ti, e, c, z) {
+			d = (x * x) + (h * h); LR = 0.5 * log(d); XR = x / d; HR = h / d; LI = XI = HI = 0;
+			for (u = -20; u < 5; u += 0.15) {
+				v = exp(u) / h; q = sqrt((v ^ 4) + ((W * MU * GP) ^ 2)); sr = sqrt((q + (v * v)) / 2); si = W * MU * GP / (2 * sr);
+				d = ((v + sr) ^ 2) + (si * si); e = 0.3 * v * exp(-v * h); tr = e * (v + sr) / d; ti = -e * si / d; c = cos(v * x); z = sin(v * x);
+				LR += tr * c; LI += ti * c; XR -= tr * v * z; XI -= ti * v * z; HR -= tr * v * c; HI -= ti * v * c
+			}
+		}
 		BEGIN {
-			PI = 4 * atan2(1, 1); MU = 4e-7 * PI; K = 20; NC = 3; split(ref, w, " "); sh = (w[1] == "shield");
+			PI = 4 * atan2(1, 1); MU = 4e-7 * PI; K = 20; NC = 3; GP = 3e7; split(ref, w, " "); sh = (w[1] == "shield"); pl = (w[1] == "plane");
 			X[0] = 0.9e-3; Y[0] = 0; R[0] = 0.5e-3; G[0] = 5.8e7; X[1] = -0.7e-3; Y[1] = 0.6e-3; R[1] = 0.4e-3; G[1] = 5.8e7; G[2] = 3e7; T[0] = T[1] = 0;      # 未代入の要素を関数に渡すと gawk 5.2 が壊れる
+			Y[0] += y0; Y[1] += y0; X[2] = Y[2] = 0; if (pl) NC = 2; zr[2] = zi[2] = 0;
 			if (sh) {X[2] = Y[2] = 0; R[2] = w[2]; T[2] = w[3]} else {X[2] = w[2]; Y[2] = w[3]; R[2] = w[4]; T[2] = 0}
 			N = NC * K;
 			for (c = 0; c < NC; c++) for (j = 0; j < K; j++) {f = (T[c] > 0) ? 1.8 : 0.5; sx[(c * K) + j] = X[c] + (f * R[c] * cos(2 * PI * j / K)); sy[(c * K) + j] = Y[c] + (f * R[c] * sin(2 * PI * j / K))}
@@ -2749,6 +2776,17 @@ for tl in "shield 2.5e-3 0.2e-3" "wire 0.3e-3 1.7e-3 0.6e-3"; do
 		}
 		{
 			W = 2 * PI * $1;
+			if (pl) {
+				split("", GU); split("", HU); split("", GV); split("", HV);
+				for (c = 0; c < NC; c++) for (i = 0; i < K; i++) for (j = 0; j < N; j++) {
+					t = cos(2 * PI * i / K); s = sin(2 * PI * i / K); earth(X[c] + (R[c] * t) - sx[j], Y[c] + (R[c] * s) + sy[j]);
+					u = R[c] * ((XR * t) + (HR * s)); v = R[c] * ((XI * t) + (HI * s));
+					for (h = 0; h < K; h++) {
+						k = int((h + 1) / 2); p = (((h % 2) || (h == 0)) ? cos(2 * PI * i * k / K) : sin(2 * PI * i * k / K)) / K; m = (c * K) + h;
+						GU[m,j] += LR * p; HU[m,j] += LI * p; GV[m,j] += u * p; HV[m,j] += v * p
+					}
+				}
+			}
 			for (c = 0; c < NC; c++) {
 				surf(0, R[c], T[c], G[c]); m = W * MU / (2 * PI) / ((QR * QR) + (QI * QI)); zr[c] = m * QI; zi[c] = m * QR;
 				if (T[c] > 0) {zr[c] = -zr[c]; zi[c] = -zi[c]}
@@ -2756,8 +2794,9 @@ for tl in "shield 2.5e-3 0.2e-3" "wire 0.3e-3 1.7e-3 0.6e-3"; do
 					i = (c * K) + h; k = int((h + 1) / 2);
 					if (h % 2) surf(k, R[c], T[c], G[c]);
 					for (j = 0; j < N; j++) {
-						a[i,j] = V[i,j]; b[i,j] = 0;
-						if (h > 0) {a[i,j] -= QR * U[i,j]; b[i,j] = -QI * U[i,j]}
+						ur = U[i,j]; ui = 0; a[i,j] = V[i,j]; b[i,j] = 0;
+						if (pl) {ur += GU[i,j]; ui = HU[i,j]; a[i,j] += GV[i,j]; b[i,j] = HV[i,j]}
+						if (h > 0) {a[i,j] -= (QR * ur) - (QI * ui); b[i,j] -= (QI * ur) + (QR * ui)}
 						else if (T[c] > 0) a[i,j] = (j >= c * K) ? 1 : 0          # シールドの電荷の和 = 0 (定数の自由度)
 					}
 					for (e = 0; e < 2; e++) {a[i,N + e] = (h > 0) ? 0 : (c == e) ? -1 : ((c == 2) && !sh) ? 1 : 0; b[i,N + e] = 0}
@@ -2777,7 +2816,11 @@ for tl in "shield 2.5e-3 0.2e-3" "wire 0.3e-3 1.7e-3 0.6e-3"; do
 					p = a[i,N + e]; q = b[i,N + e]; for (j = i + 1; j < N; j++) {p -= (a[i,j] * xr[j]) - (b[i,j] * xi[j]); q -= (a[i,j] * xi[j]) + (b[i,j] * xr[j])}
 					d = (a[i,i] ^ 2) + (b[i,i] ^ 2); xr[i] = ((p * a[i,i]) + (q * b[i,i])) / d; xi[i] = ((q * a[i,i]) - (p * b[i,i])) / d
 				}
-				for (c = 0; c < NC; c++) {pr[c] = pi[c] = 0; for (j = 0; j < N; j++) {pr[c] += U[c * K,j] * xr[j]; pi[c] += U[c * K,j] * xi[j]}}
+				pr[2] = pi[2] = 0;
+				for (c = 0; c < NC; c++) {
+					pr[c] = pi[c] = 0;
+					for (j = 0; j < N; j++) {ur = U[c * K,j]; ui = 0; if (pl) {ur += GU[c * K,j]; ui = HU[c * K,j]} pr[c] += (ur * xr[j]) - (ui * xi[j]); pi[c] += (ur * xi[j]) + (ui * xr[j])}
+				}
 				for (c = e; c < 2; c++) {
 					l = W * MU / (2 * PI); er = zr[2] - (l * (pi[c] - pi[2])); ei = zi[2] + (l * (pr[c] - pr[2])); if (c == e) {er += zr[c]; ei += zi[c]}
 					i = 2 + (2 * (c + e)); d = sqrt((($i - er) ^ 2) + (($(i + 1) - ei) ^ 2)) / sqrt((er * er) + (ei * ei)); if (!(d <= mx)) mx = d; n++
@@ -2788,7 +2831,7 @@ for tl in "shield 2.5e-3 0.2e-3" "wire 0.3e-3 1.7e-3 0.6e-3"; do
 	mtlnn=$((mtlnn + $1))
 	mtlll=$(awk -v a="$mtlll" -v b="$2" 'BEGIN {print (b + 0 <= a + 0) ? a : b}')
 done
-tlok "mtl skin Zs (ODE)" "$mtlnn" 12 "$mtlll" 1e-5
+tlok "mtl skin Zs (ODE)" "$mtlnn" 18 "$mtlll" 1e-5
 # (2) 同心の 1 本 = tline ... coax
 run tline_coax.peec
 cp "$csv" "$WORK/zin_mtl_coax.csv"
@@ -3048,6 +3091,35 @@ else
 	printf "%-24s -> NG\n" "vfweight default/guard" >&2
 	status=1
 fi
+# (4) 受動化の重み : Y = g1 - gp B(f1) + g2 B(f2)、B(f0) = jw 2a / (w0^2 - w^2 + jw 2a)。Re Y(f1) = -0.5 uS で非受動
+awk 'BEGIN {
+	print "# hz y ri r 1"; for (k = -4; k <= 124; k++) {
+		f = 10 ^ (2 + (k / 20)); r = 1e-6; i = 0;
+		for (q = 1; q <= 2; q++) {f0 = (q == 1) ? 3e4 : 1e7; g = (q == 1) ? -1.5e-6 : 1e-2; b = f * f0; a = (f0 * f0) - (f * f); m = (a * a) + (b * b); r += g * b * b / m; i += g * b * a / m}
+		printf "%.15e %.15e %.15e\n", f, r, i
+	}
+}' > "$WORK/vfw_act.y1p"
+for x in "0 1" "0 2" "1 2"; do
+	set -- $x
+	printf 'OpenPEEC 1 0\ntitle = weighted passivity enforcement\nvectfit = 4 Y 20\nvfweight = %s\nvfpassive = %s\nsparam = vfw_act.y1p 1 0\nport = 1 0 50\nfrequency = 1e2 1e8 120 log\nend\n' $1 $2 > "$WORK/vfw_act.peec"
+	run vfw_act.peec
+	cp "$WORK/vfit.csv" "$WORK/vfw_$1$2.csv"
+done
+# 帯域の点での変化の 2 乗和 : 一様 (u) と 1/|Y|^2 (w)
+awk -F, 'FNR == 1 {q++} $1 == "pole" {ar[q,$4] = $5; ai[q,$4] = $6} $1 == "residue" {rr[q,$4] = $5; ri[q,$4] = $6} $1 == "d" {dd[q] = $5} $1 == "e" {ee[q] = $5}
+	END {
+		for (k = 0; k <= 120; k++) {
+			w = 8 * atan2(1, 1) * (10 ^ (2 + (k / 20)));
+			for (q = 1; q <= 3; q++) {
+				x[q] = dd[q]; y[q] = w * ee[q];
+				for (n = 1; n <= 4; n++) {g = (ar[q,n] ^ 2) + ((w - ai[q,n]) ^ 2); x[q] += ((-rr[q,n] * ar[q,n]) + (ri[q,n] * (w - ai[q,n]))) / g; y[q] += ((-ri[q,n] * ar[q,n]) - (rr[q,n] * (w - ai[q,n]))) / g}
+				if ((k == 0) || (x[q] < mn[q])) mn[q] = x[q]
+			}
+			for (q = 2; q <= 3; q++) {t = ((x[q] - x[1]) ^ 2) + ((y[q] - y[1]) ^ 2); u[q] += t; v[q] += t / ((x[1] ^ 2) + (y[1] ^ 2))}
+		}
+		a = sqrt(v[3] / v[2]); b = sqrt(u[2] / u[3]); ok = (mn[1] < -3e-7) && (mn[2] > -1e-9) && (mn[3] > -1e-9) && (a <= 0.95) && (b <= 0.95);
+		printf "%-24s weighted change ratio=%.3f uniform change ratio=%.3f -> %s (each optimal in its own norm, <= 0.95)\n", "vfweight passive", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1
+	}' "$WORK/vfw_01.csv" "$WORK/vfw_02.csv" "$WORK/vfw_12.csv" || status=1
 
 echo "--- current / charge distribution"
 # (s) 単線 8 分割、容量なし : 電荷が溜まらないので全区間に同じ 1A が流れる

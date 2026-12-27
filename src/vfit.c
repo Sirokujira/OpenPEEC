@@ -1006,7 +1006,8 @@ static double vf_emin(int n, int np, const double *x, double *g, double *v)
 }
 
 // 切除平面法による留数・定数項の修正 (x を上書き)。反復回数を返す (失敗で −1)
-static int vf_enforce(int sp, int recip, int n, int np, int nk, const d_complex_t *sk, const d_complex_t *pole, const int *kind,
+// wk [nk] は周波数の重み (NULL = 一様。全要素に共通なので W は要素ごとに同じまま)
+static int vf_enforce(int sp, int recip, int n, int np, int nk, const d_complex_t *sk, const double *wk, const d_complex_t *pole, const int *kind,
 	double *x, double tol)
 {
 	const int nl = np + (sp ? 1 : 2), nb = nl, nn = n * n;      // 動かすのは c、d と (Y / Z なら) e
@@ -1031,6 +1032,7 @@ static int vf_enforce(int sp, int recip, int n, int np, int nk, const d_complex_
 		vf_basis(sk[k], pole, kind, np, phi);
 		phi[np] = d_complex(1, 0);
 		if (!sp) phi[np + 1] = sk[k];
+		for (int a = 0; (wk != NULL) && (a < nb); a++) phi[a] = d_rmul(wk[k], phi[a]);
 		for (int a = 0; a < nb; a++) {
 			for (int b = 0; b <= a; b++) l[(a * nb) + b] += (phi[a].r * phi[b].r) + (phi[a].i * phi[b].i);
 		}
@@ -1250,7 +1252,18 @@ static int vf_passive(const peec_t *p, const d_complex_t *hs, const d_complex_t 
 	}
 	int nit = 0;
 	if (bad) {
-		nit = vf_enforce(sp, recip, n, np, nk, sk, pole, kind, x, tol);
+		// vfweight = 1 なら変化の重みを 1/(その周波数の |H_ij| の二乗平均の平方根) にする
+		double *wk = NULL;
+		if (p->vfweight) {
+			wk = (double *)malloc((size_t)nk * sizeof(double));
+			for (int k = 0; k < nk; k++) {
+				double t = 0;
+				for (int m = 0; m < n * n; m++) t += d_norm(hs[((size_t)m * nk) + k]) / (n * n);
+				wk[k] = 1 / fmax(sqrt(t), 1e-9 * ymax);
+			}
+		}
+		nit = vf_enforce(sp, recip, n, np, nk, sk, wk, pole, kind, x, tol);
+		free(wk);
 		if ((nit < 0) || vf_worst(sp, n, np, pole, kind, x, tol, &gmin, &wmin)) {
 			printf("%s\n", "*** vfpassive : the passivity enforcement failed");
 			free(g);

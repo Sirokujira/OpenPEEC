@@ -236,6 +236,7 @@ const char *mtl_check(mtl_t *e)
 	}
 	else if ((e->er != 1) || (e->sig > 0) || (e->ncoat > 0) || e->skin) return "mtl_er / mtl_sigma / mtl_coat / mtl_skin need mtl_wire";
 	if ((e->ncoat == 0) && (e->tandc != e->tand)) return "mtl_tand : the second value (coating) needs mtl_coat";
+	if ((e->ncoat > 0) && (e->ntandl > e->nlay)) return "mtl_tand : more values than layers of mtl_coat";
 	if (!e->setl) return "mtl_l is missing";
 	if (!e->setc) return "mtl_c is missing";
 	for (int i = 0; i < n; i++) {

@@ -246,6 +246,7 @@ typedef struct {
 //   mtl_l / mtl_c / mtl_r / mtl_rs / mtl_g = 単位長さあたりの行列の下三角 (直前の mtl に付く)
 //   mtl_tand = tanδ
 #define MTL_MAXN 8
+#define MTL_MAXLAY 4                 // mtl_coat の層の数の上限
 typedef struct {
 	int    n;                     // 信号導体の数
 	int    *node;                 // [2*n+2] a1 b1 a2 b2 ... 基準1 基準2
@@ -263,8 +264,11 @@ typedef struct {
 	int    skin;                  // mtl_skin : 1 = 直流から高周波まで厳密な Zs (xs_zs)
 	struct xskin_t *xk;           // その係数 (xsect.c が確保、xs_free で解放)
 	int    ncoat;                 // mtl_coat の組の数 (0 = 被覆なし、n + 1 なら最後は基準の丸線)
-	double coat[2 * (MTL_MAXN + 1)]; // 被覆の外半径と比誘電率
-	double tandc;                 // 被覆の tanδ (mtl_tand の 2 個目、省略時は tand と同じ)
+	int    nlay;                  // 被覆の層の数 (mtl_coat の行数、内側から)
+	double coat[MTL_MAXLAY][2 * (MTL_MAXN + 1)]; // 層ごとの外半径と比誘電率
+	double tandc;                 // 被覆の tanδ の最大値 (tand と違う層があれば tand と違う値)
+	int    ntandl;                // mtl_tand に書いた層の tanδ の数
+	double tandl[MTL_MAXLAY];     // 層ごとの tanδ (mtl_tand の 2 個目から、省略した層は前の値と同じ)
 	double er, sig, sigr;         // 比誘電率、導電率 (信号導体、基準導体。0 = 損失なし)
 	int    off;                   // 端子電流の未知数の先頭 (端 1 が off + i、端 2 が off + n + i)
 } mtl_t;

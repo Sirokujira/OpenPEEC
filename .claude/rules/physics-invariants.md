@@ -615,10 +615,14 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
   被覆の付いた断面の P から L を作ると L が変わってしまう (磁界に誘電体は効かない)。
 - **被覆の反射係数は導体の反射を含む** : Γ_k = (εc g − ε)/(εc g + ε)、g = (1 + s)/(1 − s)、
   s = (a/b)^2k。g を 1 にすると誘電体の丸棒になる。導体の電位には λ (ε/εc) ln(b/a) を足す。
-  誘電損は C tanδ ではなく、材料ごとの Σ tanδ_i ε_i ∂C/∂ε_i。
+  誘電損は C tanδ ではなく、材料ごとの Σ tanδ_i ε_i ∂C/∂ε_i。層が複数なら Y = ε ρ (∂φ/∂ρ)/(k φ) を
+  内側から順に伝える (導体の表面は Y = ∞)。
 - **`mtl_skin = 1` の Zs に R や Rs√f を足さない** : 近接効果の損失は複素数になった P(f) の虚部に入り、
   残りは孤立した円柱の内部インピーダンスだけ。シールドの Γ_k の分母は K_{k+1}/K_{k−1} **−**
   F_k I_{k+1}/I_{k−1}。符号を間違えても直流と高周波の極限は正しく、中間の周波数だけがずれる (実際に踏んだ)。
+- **`mtl_skin = 1` の地板は鏡像の項だけに補正を足す** : 1/D^n + (−j)^n/(n−1)! ∫ u^{n−1}(ρ − 1) e^{juD} du と
+  ln D + 2∫ e^{juD}/(u + s) du、s = √(u² + jωμ0σ)。e^{juD} の j は空間の、s の j は時間の虚数単位で、
+  混ぜて 1 つの複素数で計算すると左右が非対称な配置だけがずれる。
 - **誘電体の分散 (`tline_diel` / `mtl_diel`) は C の実部と損失を一緒に動かす** : C(f) = C + Cd h(f)、
   h(f0) = −j。Cd は一定 tanδ のときと同じ行列 (被覆があれば材料ごとの重み付き) で、C tanδ と取り違えると
   被覆のある断面がずれる。f → ∞ の C が正定値でなければ拒否する。
@@ -872,7 +876,7 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 経路、e = C) / `vectfit RLC S real` (実の極 2 個) / `vectfit RLC Z` (d = R、e = L) /
 `vectfit PEEC poles` / `vectfit PEEC rms` / `vectfit default/guard` /
 `vfspice RLC elements` / `vfspice pi elements` / `vfspice retarded dipole` /
-`vfweight relative` / `vfweight exact poles` / `vfweight default/guard` / `vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard` / `vfpassive worst 1-port` /
+`vfweight relative` / `vfweight exact poles` / `vfweight passive` (受動化の重み。各尺度での最適性) / `vfweight default/guard` / `vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard` / `vfpassive worst 1-port` /
 `vfpassive worst 2-port` (対角ではなく固有値) / `vfpassive 4-port` (vfit.csv から組んだ
 Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default/guard` /
 `vfpassive S worst 1-port` / `vfpassive S worst 2-port` (要素ではなく特異値) /

@@ -26,10 +26,12 @@ xsect.c
 
   A_ck + Γ_k conj(L_ck) = 0,  Γ_k = (εc g - ε)/(εc g + ε),  g = (1 + s)/(1 - s),  s = (a/b)^2k
 
-導体の電位には λ (ε/εc) ln(b/a) を足す。裸の線は Γ = 1。磁界には効かないので L と Rs は裸の断面で
+層が複数あれば g の代わりに Y = ε ρ (∂φ/∂ρ)/(k φ) を内側から外へ伝える : 外半径 b の層で
+Y(b) = ε_l (Y + ε_l t)/(ε_l + Y t)、t = (1 - s)/(1 + s)、Γ = (Y - ε)/(Y + ε) (1 層なら上と同じ)。
+導体の電位には Σ_層 λ (ε/ε_l) ln(b/a) を足す。裸の線は Γ = 1。磁界には効かないので L と Rs は裸の断面で
 解き、C だけを被覆込みで解く (L C はもう単位行列の定数倍ではない)。
 誘電損は C の斉次性 Σ_i ε_i ∂C/∂ε_i = C を使い、材料ごとの tanδ の重み付きの和
-  Cd = tanδ (C - D) + tanδ被覆 D,   D = Σ_被覆 εc ∂C/∂εc        (G = ω Cd)
+  Cd = tanδ C + Σ_層 (tanδ_l - tanδ) D_l,   D_l = Σ_線 ε_l ∂C/∂ε_l        (G = ω Cd)
 
 周波数依存の厳密な Zs (mtl_skin = 1) : L + R + Rs sqrt(f) に分けず、円柱導体の中の渦電流も解く。
 横磁界の高調波 k に対する反射係数を 1 から Γ_k(f) = I_{k+1}(κa)/I_{k-1}(κa) (skin.c) に替えると
@@ -37,7 +39,16 @@ xsect.c
   Zs_ij = jω μ0/(2π) P_ij(f) + Σ_導体 q_i q_j Zint(f)      (Zint = 孤立した円柱の内部インピーダンス)
 
 P(f) は複素数になり、近接効果の損失は虚部に入る。連立方程式の実の係数は周波数に依らないので 1 回だけ
-作り、行に Γ_k(f) を掛けて周波数ごとに解く。地板だけは表皮抵抗の近似 (Rs sqrt(f) (1 + j)) のまま。
+作り、行に Γ_k(f) を掛けて周波数ごとに解く。
+
+地板 (mtl_skin = 1) は半無限の導体とする。線の作る磁界を x 方向のフーリエ成分 e^{-jux + uy} に分けると、
+地表での反射係数は -ρ(u)、ρ = (s - u)/(s + u)、s = sqrt(u^2 + jω μ0 σ) (σ = ∞ で ρ = 1 = 完全な鏡像)。
+鏡像の展開に出る 1/D^n (D = z_c - conj(z_d)、Im D > 0) と ln|D| をそれぞれ
+
+  1/D^n  ->  1/D^n + (-j)^n/(n-1)! ∫ u^{n-1} (ρ - 1) e^{juD} du
+  ln D   ->  ln D + 2 ∫ e^{juD}/(u + s) du                (Carson の積分)
+
+に替える。空間の複素数と時間の複素数は別物なので、ρ の実部と虚部を分けて実の係数行列を 2 枚作る。
 */
 
 #include "peec.h"
@@ -51,7 +62,9 @@ typedef struct {
 	double x[MTL_MAXN + 1], y[MTL_MAXN + 1];
 	double r[MTL_MAXN + 1];       // 多重極の半径 (裸の線は導体、被覆があれば被覆の外半径)
 	double a[MTL_MAXN + 1];       // 導体の半径
-	double ec[MTL_MAXN + 1];      // 被覆の比誘電率 / 周りの比誘電率
+	int    nl;                    // 被覆の層の数
+	double lb[MTL_MAXLAY][MTL_MAXN + 1];  // 層の外半径 (内側から)
+	double le[MTL_MAXLAY][MTL_MAXN + 1];  // 層の比誘電率 / 周りの比誘電率
 } xs_t;
 
 // mtl_skin = 1 で周波数ごとに使うもの
@@ -60,7 +73,9 @@ struct xskin_t {
 	double a[MTL_MAXN + 2];       // 半径 (シールドは内半径)
 	double sg[MTL_MAXN + 2];      // 導電率
 	double ro;                    // シールドの外半径
-	double *q, *pot, *co, *mat, *cst, *w;  // w = 地板の ∫ js_i js_j dx sqrt(π μ0/σ) (無ければ 0)
+	int    plane;                 // 1 = 地板 (導電率 sgp の半無限の導体)
+	double sgp, x[MTL_MAXN + 1], y[MTL_MAXN + 1];
+	double *q, *pot, *co, *mat, *cst;
 };
 
 // 実の連立一次方程式 a x = b (部分ピボット、b は nrhs 列の行優先、解で上書き)
@@ -132,7 +147,12 @@ static void xs_build(const xs_t *g, int mm, int ne, const double *q, double *pot
 				const double sg = img ? -1 : 1;
 				if ((c == d) && !img) {
 					for (int e = 0; e < ne; e++) {
-						pot[(e * nc) + c] -= q[(e * nc) + c] * (log(g->r[c]) - (log(g->r[c] / g->a[c]) / g->ec[c]));
+						double t = 0, b0 = g->a[c];
+						for (int l = 0; l < g->nl; l++) {
+							t += log(g->lb[l][c] / b0) / g->le[l][c];
+							b0 = g->lb[l][c];
+						}
+						pot[(e * nc) + c] -= q[(e * nc) + c] * (log(g->r[c]) - t);
 					}
 					continue;
 				}
@@ -225,7 +245,18 @@ static int xs_solve(const xs_t *g, int mm, int ne, const double *q, double *pot,
 	for (int c = 0; c < nc; c++) {
 		if (g->r[c] == g->a[c]) continue;
 		for (int k = 1; k <= mm; k++) {
-			const double s = pow(g->a[c] / g->r[c], 2 * k), eg = g->ec[c] * (1 + s) / (1 - s);
+			// 層を内側から : Y = ε ρ (∂φ/∂ρ)/(k φ)。導体の表面 (φ = 0) は Y = ∞ (eg < 0 で表す)
+			double eg = -1, b0 = g->a[c];
+			for (int l = 0; l < g->nl; l++) {
+				if (g->lb[l][c] == b0) continue;
+				const double s = pow(b0 / g->lb[l][c], 2 * k), ec = g->le[l][c];
+				if (eg < 0) eg = ec * (1 + s) / (1 - s);
+				else {
+					const double t = (1 - s) / (1 + s);
+					eg = ec * (eg + (ec * t)) / (ec + (eg * t));
+				}
+				b0 = g->lb[l][c];
+			}
 			const double gam = (eg - 1) / (eg + 1);
 			for (int row = 2 * ((c * mm) + k - 1), t = 0; t < 2; t++, row++) {
 				for (int j = 0; j < nu; j++) a[((size_t)row * nu) + j] *= gam;
@@ -312,7 +343,6 @@ static const char *xs_geom(const mtl_t *e, xs_t *g)
 	if ((e->ncoat > 0) && (e->ncoat != e->n) && (e->ncoat != g->nc)) return "mtl_coat : one pair (outer radius, er) per wire is needed";
 	for (int c = 0; c < g->nc; c++) {
 		g->r[c] = g->a[c];
-		g->ec[c] = 1;
 		if (!(g->r[c] > 0)) return "mtl_wire / mtl_ref : radius must be > 0";
 		if (g->plane && !(g->y[c] > g->r[c])) return "mtl_wire : a wire touches the ground plane (y = 0)";
 		if (g->shield && !(hypot(g->x[c], g->y[c]) + g->r[c] < g->rs)) return "mtl_wire : a wire is not inside the shield";
@@ -327,11 +357,16 @@ static const char *xs_geom(const mtl_t *e, xs_t *g)
 static const char *xs_coat(const mtl_t *e, xs_t *g)
 {
 	const double tol = 1 - 1e-9;
-	for (int c = 0; c < e->ncoat; c++) {
-		if (!(e->coat[2 * c] >= g->a[c])) return "mtl_coat : outer radius must be >= the wire radius";
-		if (!(e->coat[(2 * c) + 1] >= 1)) return "mtl_coat : er must be >= 1";
-		g->r[c] = e->coat[2 * c];
-		g->ec[c] = e->coat[(2 * c) + 1] / e->er;
+	g->nl = e->nlay;
+	for (int l = 0; l < g->nl; l++) {
+		for (int c = 0; c < g->nc; c++) {
+			// 基準の丸線の組を省いたら裸
+			g->lb[l][c] = (c < e->ncoat) ? e->coat[l][2 * c] : g->a[c];
+			g->le[l][c] = (c < e->ncoat) ? (e->coat[l][(2 * c) + 1] / e->er) : 1;
+			if (!(g->lb[l][c] >= g->r[c])) return "mtl_coat : outer radius must be >= the wire radius (or the layer inside)";
+			if ((c < e->ncoat) && !(e->coat[l][(2 * c) + 1] >= 1)) return "mtl_coat : er must be >= 1";
+			g->r[c] = g->lb[l][c];
+		}
 	}
 	for (int c = 0; c < g->nc; c++) {
 		if (g->plane && !(g->y[c] >= tol * g->r[c])) return "mtl_coat : a coating crosses the ground plane (y = 0)";
@@ -464,9 +499,13 @@ const char *xs_matrices(mtl_t *e)
 		k->co = (double *)malloc((size_t)nu * n * sizeof(double));
 		k->mat = (double *)calloc((size_t)nu * nu, sizeof(double));
 		k->cst = (double *)calloc((size_t)nc * nu, sizeof(double));
-		k->w = (double *)calloc((size_t)n * n, sizeof(double));
+		k->plane = g.plane;
+		k->sgp = e->sigr;
+		for (int b = 0; b < nc; b++) {
+			k->x[b] = g.x[b];
+			k->y[b] = g.y[b];
+		}
 		xs_build(&g, mm, n, q, k->pot, k->co, k->mat, k->cst);
-		for (int i = 0; g.plane && (i < n * n); i++) k->w[i] = sqrt(PI * MU0 / e->sigr) * w[i];
 		e->xk = k;
 	}
 
@@ -475,19 +514,23 @@ const char *xs_matrices(mtl_t *e)
 		msg = xs_coat(e, &g);
 		if (msg == NULL) msg = xs_converge(&g, n, q, pot, co, pp, w, &mm);
 		if ((msg == NULL) && xs_cap(n, e->er, pp, inv, e->c)) msg = "mtl_wire : singular cross-section problem";
-		if ((msg == NULL) && (e->tand != e->tandc)) {
-			// D = ∂C/∂(ln εc) : 4 次の中心差分 (次数 mm は固定)
+		for (int i = 0; i < n * n; i++) e->cd[i] = e->tand * e->c[i];
+		for (int l = 0; (msg == NULL) && (l < g.nl); l++) {
+			if (e->tandl[l] == e->tand) continue;
+			// D = ∂C/∂(ln ε_層) : 4 次の中心差分 (次数 mm は固定)
 			const double h = 2e-3, wt[4] = {1, -8, 8, -1};
 			double ec0[MTL_MAXN + 1];
-			memcpy(ec0, g.ec, sizeof(ec0));
+			memcpy(ec0, g.le[l], sizeof(ec0));
+			memset(cc, 0, (size_t)n * n * sizeof(double));
 			for (int k = 0; (msg == NULL) && (k < 4); k++) {
 				const double x = h * ((k < 2) ? (k - 2) : (k - 1));
-				for (int c = 0; c < e->ncoat; c++) g.ec[c] = ec0[c] * exp(x);
+				for (int c = 0; c < e->ncoat; c++) g.le[l][c] = ec0[c] * exp(x);
 				if (xs_pmat(&g, n, mm, q, pot, co, pp) || xs_cap(n, e->er, pp, inv, w)) msg = "mtl_wire : singular cross-section problem";
 				for (int i = 0; i < n * n; i++) cc[i] += wt[k] * w[i] / (12 * h);
 			}
+			memcpy(g.le[l], ec0, sizeof(ec0));
+			for (int i = 0; i < n * n; i++) e->cd[i] += (e->tandl[l] - e->tand) * cc[i];
 		}
-		for (int i = 0; i < n * n; i++) e->cd[i] = (e->tand * e->c[i]) + ((e->tandc - e->tand) * cc[i]);
 	}
 
 	// 導体の間が完全に遮られていると 0 になるべき非対角が丸めで正になる
@@ -501,6 +544,93 @@ const char *xs_matrices(mtl_t *e)
 	free(co);
 	free(pp);
 	return msg;
+}
+
+// Gauss-Legendre 8 点 (正の側の 4 点)
+static const double GLX[4] = {0.18343464249564980, 0.52553240991632899, 0.79666647741362674, 0.96028985649753623};
+static const double GLW[4] = {0.36268378337836198, 0.31370664587788729, 0.22238103445337447, 0.10122853629037626};
+
+/*
+地板の導電率が有限なことによる補正の積分。D = (dx, h)、h > 0、正規化した変数 v = u h で
+
+  g[0] = 2 h ∫ e^{juD}/(v + s h) dv/h,   g[n] = (-j)^n/(n-1)! ∫ v^{n-1} (ρ - 1) e^{juD} dv    (n = 1 .. nmax)
+
+gr / gi は時間の複素数の実部 / 虚部 (どちらも空間の複素数)。被積分関数は v ~ |k| h (k^2 = jω μ0 σ) で
+曲がるので 0 の近くは幾何級数の区間、その先は振動 e^{ju dx} を分解する等間隔の区間にする。
+*/
+static void plane_int(double dx, double h, double k2, int nmax, d_complex_t *gr, d_complex_t *gi)
+{
+	const double ph = dx / h, kh = k2 * h * h;
+	const double vmax = nmax + (10 * sqrt((double)nmax)) + 40;
+	const double dv = 1.5 / sqrt(1 + (ph * ph));
+	for (int n = 0; n <= nmax; n++) gr[n] = gi[n] = d_complex(0, 0);
+	double v0 = 0, v1 = 1e-3 * fmin(fmin(1, sqrt(kh)), dv);
+	while (v0 < vmax) {
+		const double hw = 0.5 * (v1 - v0), vc = 0.5 * (v1 + v0);
+		for (int ip = 0; ip < 8; ip++) {
+			const double v = vc + (((ip < 4) ? 1 : -1) * hw * GLX[ip % 4]), wt = hw * GLW[ip % 4];
+			// t = 1/(v + sqrt(v^2 + j kh))、ρ - 1 = -2 v t
+			const double m = hypot(v * v, kh);
+			const double sr = sqrt(0.5 * (m + (v * v))), si = 0.5 * kh / sr;
+			const d_complex_t t = d_inv(d_complex(v + sr, si));
+			const double e = wt * exp(-v);
+			d_complex_t p = d_complex(e * cos(v * ph), e * sin(v * ph));      // e^{juD} の重み付き
+			gr[0] = d_add(gr[0], d_rmul(2 * t.r, p));
+			gi[0] = d_add(gi[0], d_rmul(2 * t.i, p));
+			for (int n = 1; n <= nmax; n++) {
+				if (n > 1) p = d_rmul(v / (n - 1), p);
+				p = d_complex(p.i, -p.r);        // x (-j)
+				gr[n] = d_add(gr[n], d_rmul(-2 * v * t.r, p));
+				gi[n] = d_add(gi[n], d_rmul(-2 * v * t.i, p));
+			}
+		}
+		v0 = v1;
+		v1 = v0 + fmin(v0, dv);
+	}
+}
+
+/*
+地板の補正を係数に足す。xs_build の鏡像の項 (sg = -1) と同じ並びで、w^m v^k = (r_d/D)^m (-r_c/D)^k を
+(r_d/h)^m (-r_c/h)^k g[m + k] に替えたもの。mr / cr / qr / pr は時間の実部、mi / ci / qi / pi は虚部
+*/
+static void plane_add(const struct xskin_t *k, double f, double *const m2[2], double *const c2[2], double *const q2[2], double *const p2[2])
+{
+	const int n = k->n, nc = k->nc, mm = k->mm, nu = k->nu;
+	const double k2 = 2 * PI * f * MU0 * k->sgp;
+	d_complex_t *g0 = (d_complex_t *)malloc((size_t)2 * ((2 * mm) + 1) * sizeof(d_complex_t));
+	for (int c = 0; c < nc; c++) {
+		for (int d = 0; d < nc; d++) {
+			const double h = k->y[c] + k->y[d];
+			plane_int(k->x[c] - k->x[d], h, k2, 2 * mm, g0, &g0[(2 * mm) + 1]);
+			for (int s = 0; s < 2; s++) {
+				const d_complex_t *g = &g0[s * ((2 * mm) + 1)];
+				for (int e = 0; e < n; e++) p2[s][(e * nc) + c] += k->q[(e * nc) + d] * g[0].r;
+				double v = 1;
+				for (int kk = 1; kk <= mm; kk++) {
+					v *= -k->a[c] / h;
+					const int row = 2 * ((c * mm) + kk - 1);
+					for (int e = 0; e < n; e++) {
+						const double lk = -k->q[(e * nc) + d] * v / kk;
+						q2[s][((size_t)row * n) + e] -= lk * g[kk].r;
+						q2[s][((size_t)(row + 1) * n) + e] += lk * g[kk].i;
+					}
+				}
+				double w = -1;
+				for (int m = 1; m <= mm; m++) {
+					w *= k->a[d] / h;
+					const int col = (d * mm) + m - 1;
+					c2[s][((size_t)c * nu) + (2 * col)] += w * g[m].r;
+					c2[s][((size_t)c * nu) + (2 * col) + 1] += w * g[m].i;
+					double t = w;
+					for (int kk = 1; kk <= mm; kk++) {
+						t *= -(double)(m + kk - 1) / kk * k->a[c] / h;
+						addt(m2[s], nu, (c * mm) + kk - 1, col, d_rmul(t, g[m + kk]), 1);
+					}
+				}
+			}
+		}
+	}
+	free(g0);
 }
 
 // 周波数 f の直列インピーダンス行列 Zs [n x n] (単位長さあたり)
@@ -524,17 +654,32 @@ void xs_zs(const struct xskin_t *k, double f, d_complex_t *zs)
 			zi[b] = zint_tube(k->a[b], k->ro, k->sg[b], f);
 		}
 	}
+	// 地板の補正 [0] = 時間の実部、[1] = 虚部 (地板が無ければ 0 のまま)
+	const size_t sm = (size_t)nu * nu, sc = (size_t)nc * nu, sq = (size_t)nu * n, sp = (size_t)n * nc;
+	double *ex = (double *)calloc(2 * (sm + sc + sq + sp), sizeof(double));
+	double *const m2[2] = {ex, &ex[sm]};
+	double *const c2[2] = {&ex[2 * sm], &ex[(2 * sm) + sc]};
+	double *const q2[2] = {&ex[2 * (sm + sc)], &ex[(2 * (sm + sc)) + sq]};
+	double *const p2[2] = {&ex[2 * (sm + sc + sq)], &ex[(2 * (sm + sc + sq)) + sp]};
+	if (k->plane) plane_add(k, f, m2, c2, q2, p2);
+
 	for (int i = 0; i < nu; i++) {
-		for (int j = 0; j < nu; j++) a[((size_t)i * nu) + j] = d_rmul(k->mat[((size_t)i * nu) + j], gam[i / 2]);
+		for (int j = 0; j < nu; j++) {
+			const size_t ij = ((size_t)i * nu) + j;
+			a[ij] = d_mul(d_complex(k->mat[ij] + m2[0][ij], m2[1][ij]), gam[i / 2]);
+		}
 		a[((size_t)i * nu) + i] = d_add(a[((size_t)i * nu) + i], d_complex(1, 0));
 	}
 	lu_decomp(nu, a, piv);
 	for (int i = 0; i < n; i++) {
-		for (int u = 0; u < nu; u++) x[u] = d_rmul(k->co[((size_t)u * n) + i], gam[u / 2]);
+		for (int u = 0; u < nu; u++) x[u] = d_mul(d_complex(k->co[((size_t)u * n) + i] + q2[0][((size_t)u * n) + i], q2[1][((size_t)u * n) + i]), gam[u / 2]);
 		lu_solve(nu, a, piv, x);
 		for (int c = 0; c < nc; c++) {
-			pt[c] = d_complex(k->pot[(i * nc) + c], 0);
-			for (int u = 0; u < nu; u++) pt[c] = d_add(pt[c], d_rmul(k->cst[((size_t)c * nu) + u], x[u]));
+			pt[c] = d_complex(k->pot[(i * nc) + c] + p2[0][(i * nc) + c], p2[1][(i * nc) + c]);
+			for (int u = 0; u < nu; u++) {
+				const size_t cu = ((size_t)c * nu) + u;
+				pt[c] = d_add(pt[c], d_mul(d_complex(k->cst[cu] + c2[0][cu], c2[1][cu]), x[u]));
+			}
 		}
 		for (int j = 0; j < n; j++) {
 			d_complex_t p = pt[j], z = d_complex(0, 0);
@@ -542,8 +687,7 @@ void xs_zs(const struct xskin_t *k, double f, d_complex_t *zs)
 			for (int b = 0; b < k->nb; b++) {
 				z = d_add(z, d_rmul((b < nc) ? (k->q[(i * nc) + b] * k->q[(j * nc) + b]) : 1, zi[b]));
 			}
-			const double rp = sqrt(f) * k->w[(i * n) + j];
-			zs[(i * n) + j] = d_add(z, d_complex(rp - (wl * p.i), rp + (wl * p.r)));
+			zs[(i * n) + j] = d_add(z, d_complex(-wl * p.i, wl * p.r));
 		}
 	}
 	for (int i = 0; i < n; i++) {
@@ -551,6 +695,7 @@ void xs_zs(const struct xskin_t *k, double f, d_complex_t *zs)
 			zs[(i * n) + j] = zs[(j * n) + i] = d_rmul(0.5, d_add(zs[(i * n) + j], zs[(j * n) + i]));
 		}
 	}
+	free(ex);
 	free(a);
 	free(x);
 	free(gam);
@@ -565,6 +710,5 @@ void xs_free(struct xskin_t *k)
 	free(k->co);
 	free(k->mat);
 	free(k->cst);
-	free(k->w);
 	free(k);
 }
