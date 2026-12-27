@@ -437,6 +437,7 @@ void sp_free(sblock_t *b);
 void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp);
 const char *mtl_check(mtl_t *e);
 void mtl_free(mtl_t *e);
+void mtl_modes(const mtl_t *e, double *tv, double *zm, double *td);
 
 // xsect.c
 const char *xs_matrices(mtl_t *e);

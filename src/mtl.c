@@ -214,6 +214,84 @@ const char *mtl_check(mtl_t *e)
 	return NULL;
 }
 
+/*
+無損失の線路のモード分解 (SPICE への書き出し用)
+
+C = K K^T (Cholesky)、K^T L K = Q diag(λ) Q^T (実対称なので Jacobi 法で必ず対角化でき、均質な媒質で
+λ が全部重なっても Q は直交行列) として
+
+  V = Tv Vm,  Im = Tv^T I,   Tv = K^-T Q D        (D は各列の最大の要素を 1 にする倍率 d_k)
+  モード k は遅延 len sqrt(λ_k)、特性インピーダンス sqrt(λ_k)/d_k^2 の独立した線路
+
+tv [n x n] (行 = 導体、列 = モード)、zm [n]、td [n]。
+*/
+void mtl_modes(const mtl_t *e, double *tv, double *zm, double *td)
+{
+	const int n = e->n;
+	double k[MTL_MAXN][MTL_MAXN] = {{0}}, a[MTL_MAXN][MTL_MAXN], q[MTL_MAXN][MTL_MAXN];
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j <= i; j++) {
+			double t = e->c[(i * n) + j];
+			for (int m = 0; m < j; m++) t -= k[i][m] * k[j][m];
+			k[i][j] = (i == j) ? sqrt(t) : (t / k[j][j]);
+		}
+	}
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < n; j++) {
+			double t = 0;
+			for (int r = 0; r < n; r++) {
+				for (int s = 0; s < n; s++) t += k[r][i] * e->l[(r * n) + s] * k[s][j];
+			}
+			a[i][j] = t;
+			q[i][j] = (i == j) ? 1 : 0;
+		}
+	}
+	for (int sweep = 0; sweep < 60; sweep++) {
+		double off = 0, dia = 0;
+		for (int i = 0; i < n; i++) {
+			dia += a[i][i] * a[i][i];
+			for (int j = 0; j < i; j++) off += a[i][j] * a[i][j];
+		}
+		if (off <= 1e-32 * dia) break;
+		for (int i = 0; i < n - 1; i++) {
+			for (int j = i + 1; j < n; j++) {
+				if (a[i][j] == 0) continue;
+				const double th = (a[j][j] - a[i][i]) / (2 * a[i][j]);
+				const double t = ((th >= 0) ? 1 : -1) / (fabs(th) + sqrt((th * th) + 1));
+				const double c = 1 / sqrt((t * t) + 1), s = t * c;
+				for (int m = 0; m < n; m++) {
+					const double x = a[m][i], y = a[m][j];
+					a[m][i] = (c * x) - (s * y);
+					a[m][j] = (s * x) + (c * y);
+				}
+				for (int m = 0; m < n; m++) {
+					const double x = a[i][m], y = a[j][m];
+					a[i][m] = (c * x) - (s * y);
+					a[j][m] = (s * x) + (c * y);
+				}
+				for (int m = 0; m < n; m++) {
+					const double x = q[m][i], y = q[m][j];
+					q[m][i] = (c * x) - (s * y);
+					q[m][j] = (s * x) + (c * y);
+				}
+			}
+		}
+	}
+	for (int m = 0; m < n; m++) {
+		// K^T x = q_m (後退代入)
+		double mx = 0;
+		for (int i = n - 1; i >= 0; i--) {
+			double t = q[i][m];
+			for (int r = i + 1; r < n; r++) t -= k[r][i] * tv[(r * n) + m];
+			tv[(i * n) + m] = t / k[i][i];
+			if (fabs(tv[(i * n) + m]) > fabs(mx)) mx = tv[(i * n) + m];
+		}
+		for (int i = 0; i < n; i++) tv[(i * n) + m] /= mx;
+		zm[m] = sqrt(a[m][m]) * mx * mx;
+		td[m] = e->len * sqrt(a[m][m]);
+	}
+}
+
 void mtl_free(mtl_t *e)
 {
 	xs_free(e->xk);

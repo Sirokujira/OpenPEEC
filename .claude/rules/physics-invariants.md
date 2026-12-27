@@ -730,7 +730,12 @@ basis_bent・basis_mono_pw の `recip` (遠方界と平面波の右辺の整合)
 表せない (注記して DC / 準静的の値を書く)。誘電損・分散、損失のある線路、
 basis = 1、圧縮とは併用不可 (パーサが拒否)。
 
-**番人**: `spice reimport (mixed)` / `spice reimport S` / `spice reimport (gp 4-port)` /
+- **`mtl` はモードごとの理想線路 T + 従属電源** : V = Tv Vm、Im = Tvᵀ I (同じ Tv の転置。逆行列を使うと
+  電力が合わない)。対角化は Kᵀ L K (C = K Kᵀ) の対称固有値問題で行う。L C をそのまま対角化すると、
+  均質な媒質で固有値が全部重なって固有ベクトルが決まらない。損失のある `mtl` は拒否する。
+
+**番人**: `mtl spice S (netlist)` / `mtl spice S (homog.)` (ネットリストだけを読む AC 解析と一致) /
+`mtl spice modal delay` / `mtl spice guard` / `spice reimport (mixed)` / `spice reimport S` / `spice reimport (gp 4-port)` /
 `spice reimport (diel)` (読み戻しが元の PEEC と 1e-7 で一致) /
 `spice netlist integrity` / `spice dielectric C_e` / `spice kmin threshold` /
 `spice parser guard`

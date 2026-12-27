@@ -1320,7 +1320,12 @@ int input_data(FILE *fp, peec_t *p)
 		for (int i = 0; (why == NULL) && (i < p->ntl); i++) {
 			if (p->tl[i].rlgc || (p->tl[i].att != 1)) why = "lossless tline (Z0 / delay)";
 		}
-		if ((why == NULL) && (p->nml > 0)) why = "no mtl (use tline for uncoupled lossless lines)";
+		for (int i = 0; (why == NULL) && (i < p->nml); i++) {
+			const mtl_t *e = &p->ml[i];
+			int loss = (e->tand > 0) || (e->tandc > 0);
+			for (int q = 0; q < e->n * e->n; q++) loss |= (e->r[q] != 0) || (e->rs[q] != 0) || (e->g[q] != 0);
+			if (loss) why = "lossless mtl (no mtl_r / mtl_rs / mtl_g / mtl_tand / mtl_sigma)";
+		}
 		if ((why == NULL) && (p->nsb > 0)) why = "no sparam (S-parameter blocks have no SPICE equivalent here)";
 		if (why != NULL) {
 			printf("*** spice = 1 requires %s\n", why);

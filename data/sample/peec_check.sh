@@ -2836,6 +2836,104 @@ else
 	status=1
 fi
 
+# (cd) 無損失の mtl の SPICE 出力 (mtl_spice.peec の先頭コメント)
+# cirsim <netlist> <Touchstone> : 素子を SPICE の定義どおりに組んだ複素 MNA で全ポートの S を求め、
+# Touchstone (RI、周波数はそこから取る) と比べて「要素の数 差の最大値」を出す。z0 は全ポート共通
+cirsim() {
+	mtlnum "$2" > "$WORK/cirsim.txt"
+	awk '
+		function nd(s) {if (s == "0") return 0; if (!(s in id)) id[s] = ++N; return id[s]}
+		function st(i, j, x, y) {if ((i > 0) && (j > 0)) {a[i,j] += x; b[i,j] += y}}
+		# 端子 p q の電圧を行 r に x + jy 倍で入れる / 枝電流 r を KCL に
+		function rv(r, p, q, x, y) {st(r, p, x, y); st(r, q, -x, -y)}
+		function kcl(r, p, q) {st(p, r, 1, 0); st(q, r, -1, 0)}
+		function adm(p, q, x, y) {st(p, p, x, y); st(q, q, x, y); st(p, q, -x, -y); st(q, p, -x, -y)}
+		FNR == NR {
+			if (/^\* port /) {np++; pa[np] = $5; pb[np] = $6; z0 = $9; next}
+			if (/^[*.]/ || (NF == 0)) next;
+			n++; nm[n] = $1; t = ty[n] = substr($1, 1, 1);
+			if ((t == "R") || (t == "C") || (t == "L") || (t == "V")) {p1[n] = nd($2); p2[n] = nd($3); v[n] = $4}
+			else if (t == "E") {p1[n] = nd($2); p2[n] = nd($3); p3[n] = nd($4); p4[n] = nd($5); v[n] = $6}
+			else if (t == "F") {p1[n] = nd($2); p2[n] = nd($3); vc[n] = $4; v[n] = $5}
+			else if (t == "T") {p1[n] = nd($2); p2[n] = nd($3); p3[n] = nd($4); p4[n] = nd($5); sub("Z0=", "", $6); sub("TD=", "", $7); v[n] = $6; td[n] = $7}
+			else bad = 1;
+			next
+		}
+		{d[++nv] = $1}
+		END {
+			PI = atan2(0, -1);
+			for (i = 1; i <= np; i++) {pa[i] = nd(pa[i]); pb[i] = nd(pb[i])}
+			M = N;
+			for (e = 1; e <= n; e++) if (ty[e] ~ /[LVET]/) {br[nm[e]] = M + 1; M += (ty[e] == "T") ? 2 : 1}
+			per = 1 + (2 * np * np);
+			for (k = 0; (k * per) < nv; k++) {
+				w = 2 * PI * d[(k * per) + 1];
+				for (i = 1; i <= M; i++) for (j = 1; j <= M + np; j++) a[i,j] = b[i,j] = 0;
+				for (e = 1; e <= n; e++) {
+					t = ty[e]; r = br[nm[e]];
+					if (t == "R") adm(p1[e], p2[e], 1 / v[e], 0);
+					else if (t == "C") adm(p1[e], p2[e], 0, w * v[e]);
+					else if (t == "L") {kcl(r, p1[e], p2[e]); rv(r, p1[e], p2[e], 1, 0); st(r, r, 0, -w * v[e])}
+					else if (t == "V") {kcl(r, p1[e], p2[e]); rv(r, p1[e], p2[e], 1, 0)}
+					else if (t == "E") {kcl(r, p1[e], p2[e]); rv(r, p1[e], p2[e], 1, 0); rv(r, p3[e], p4[e], -v[e], 0)}
+					else if (t == "F") {if (!(vc[e] in br)) bad = 1; st(p1[e], br[vc[e]], v[e], 0); st(p2[e], br[vc[e]], -v[e], 0)}
+					else {
+						# ABCD : V1 = c V2 - j Z0 s I2、I1 = j s/Z0 V2 - c I2 (I はどちらも流れ込む向き)
+						c = cos(w * td[e]); s = sin(w * td[e]); q = r + 1;
+						kcl(r, p1[e], p2[e]); kcl(q, p3[e], p4[e]);
+						rv(r, p1[e], p2[e], 1, 0); rv(r, p3[e], p4[e], -c, 0); st(r, q, 0, v[e] * s);
+						st(q, r, v[e], 0); rv(q, p3[e], p4[e], 0, -s); st(q, q, v[e] * c, 0)
+					}
+				}
+				for (i = 1; i <= np; i++) {adm(pa[i], pb[i], 1 / z0, 0); st(pa[i], M + i, 1, 0); st(pb[i], M + i, -1, 0)}
+				for (i = 1; i <= M; i++) {
+					m = i; for (r = i + 1; r <= M; r++) if (((a[r,i] ^ 2) + (b[r,i] ^ 2)) > ((a[m,i] ^ 2) + (b[m,i] ^ 2))) m = r;
+					for (j = i; j <= M + np; j++) {t = a[i,j]; a[i,j] = a[m,j]; a[m,j] = t; t = b[i,j]; b[i,j] = b[m,j]; b[m,j] = t}
+					g = (a[i,i] ^ 2) + (b[i,i] ^ 2);
+					for (r = 1; r <= M; r++) {
+						if ((r == i) || ((a[r,i] == 0) && (b[r,i] == 0))) continue;
+						x = ((a[r,i] * a[i,i]) + (b[r,i] * b[i,i])) / g; y = ((b[r,i] * a[i,i]) - (a[r,i] * b[i,i])) / g;
+						for (j = i; j <= M + np; j++) {a[r,j] -= (x * a[i,j]) - (y * b[i,j]); b[r,j] -= (x * b[i,j]) + (y * a[i,j])}
+					}
+				}
+				for (i = 1; i <= np; i++) for (j = 1; j <= np; j++) {
+					x = y = 0;
+					for (s = 1; s >= -1; s -= 2) {
+						r = (s > 0) ? pa[i] : pb[i]; if (r == 0) continue;
+						g = (a[r,r] ^ 2) + (b[r,r] ^ 2);
+						x += s * ((a[r,M + j] * a[r,r]) + (b[r,M + j] * b[r,r])) / g; y += s * ((b[r,M + j] * a[r,r]) - (a[r,M + j] * b[r,r])) / g
+					}
+					# 単位電流 + 並列 z0 で励振 : S_ij = 2 V_i/z0 - δ_ij
+					o = (k * per) + 2 + (2 * (((i - 1) * np) + (j - 1)));
+					g = sqrt((((2 * x / z0) - ((i == j) ? 1 : 0) - d[o]) ^ 2) + (((2 * y / z0) - d[o + 1]) ^ 2)); if (!(g <= mx)) mx = g; cnt++
+				}
+			}
+			printf "%d %.3e\n", bad ? -1 : cnt, mx
+		}' "$1" "$WORK/cirsim.txt"
+}
+cp "$SRC/mtl_spice.peec" "$WORK/"
+run mtl_spice.peec
+set -- $(cirsim "$WORK/peec.cir" "$WORK/peec.s3p")
+tlok "mtl spice S (netlist)" "$1" 45 "$2" 1e-8
+printf 'OpenPEEC 1 0\ntitle = homogeneous bundle\nspice = 1\nmtl = 0.3 0 0 1 5 2 6 3 7 4 8\nmtl_wire = 0 1e-3 0.3e-3 1e-3 1e-3 0.3e-3 2.2e-3 1.4e-3 0.4e-3 0.4e-3 2e-3 0.3e-3\nmtl_ref = plane\nmtl_er = 2.3\nresistor = 7 0 75\nresistor = 8 6 200\nport = 1 0 50\nport = 2 0 50\nport = 3 0 50\nport = 4 0 50\nport = 5 0 50\nport = 6 0 50\nfrequency = 1e7 1e9 3 log\nend\n' > "$WORK/mtl_sph.peec"
+run mtl_sph.peec
+set -- $(cirsim "$WORK/peec.cir" "$WORK/peec.s6p")
+tlok "mtl spice S (homog.)" "$1" 144 "$2" 1e-8
+set -- $(awk '/^TM/ {sub("TD=", "", $7); e = ($7 / (0.3 * sqrt(2.3) / 299792458)) - 1; if (e < 0) e = -e; if (!(e <= mx)) mx = e; n++} END {printf "%d %.3e\n", n, mx}' "$WORK/peec.cir")
+tlok "mtl spice modal delay" "$1" 4 "$2" 1e-9
+mtlbad=0
+for ed in 's/^mtl_c = .*/&\nmtl_r = 1 0 1 0 0 1/' 's/^mtl_c = .*/&\nmtl_tand = 0.01/' 's/^mtl_c = .*/&\nmtl_rs = 1e-3 0 1e-3 0 0 1e-3/' 's/^mtl_c = .*/&\nmtl_g = 1e-4 0 1e-4 0 0 1e-4/'; do
+	sed "$ed" "$SRC/mtl_spice.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\* spice = 1 requires lossless mtl' "$WORK/mtl_bad.out" || mtlbad=1
+done
+if [ "$mtlbad" = 0 ]; then
+	printf "%-24s -> OK (4/4 lossy lines rejected)\n" "mtl spice guard"
+else
+	printf "%-24s -> NG\n" "mtl spice guard" >&2
+	status=1
+fi
+
 echo "--- current / charge distribution"
 # (s) 単線 8 分割、容量なし : 電荷が溜まらないので全区間に同じ 1A が流れる
 #     (キルヒホッフの電流則。分割数・周波数・材料に依らず厳密)

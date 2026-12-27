@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、354 判定)
+# 検証 (解析解・文献値との比較、358 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 354 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 358 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -342,6 +342,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     数値は %.16e。読み戻しは元の PEEC と丸めの差だけで一致する。
     (`spice reimport (mixed)` / `spice reimport (gp 4-port)` / `spice reimport (diel)` /
     `spice netlist integrity` / `spice kmin threshold`)
+    無損失の `mtl` はモードごとの T と E / F (V = Tv Vm、Im = Tvᵀ I、対角化は Kᵀ L K の対称固有値問題)。
+    (`mtl spice S (netlist)` / `mtl spice S (homog.)` / `mtl spice modal delay` / `mtl spice guard`)
 24. **S パラメータ素子 (sparam) は電力波の b = S a を 1 ポート 1 行で組む** —
     ポート電流 I_i (n_i+ から素子へ流れ込む向き = tline の端子電流と同じ) を
     未知数 (offB、offS より前の回路側) に足し、

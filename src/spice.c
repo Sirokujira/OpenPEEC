@@ -10,6 +10,9 @@ spice.c — 準静的な PEEC 等価回路の SPICE ネットリスト出力 (sp
   容量性 PEEC (C = P^-1)     : Maxwell の容量行列を枝に分ける
                                節点 - 基準 : Σ_j C_ij、節点 i - j : -C_ij
   集中定数・電源・線路       : そのまま (R / C / L / K / V / I / T)
+  多導体の線路 (mtl、無損失) : モードごとの理想線路 T と、端子との間の従属電源 (mtl.c の mtl_modes)
+                               端子 i : 0 V の電流計 VM と、V_i = Σ_k Tv_ik Vm_k を作る E の直列
+                               モード k : Im_k = Σ_i Tv_ik I_i を注入する F と、対地の線路 T
 
 基準節点 0 は容量性 PEEC なら無限遠 (地板があれば地板)。L の向きは区間の向き
 (n1 側に dot) で、Lp の符号 (逆向きの区間で負) は K の符号に入る。部分要素は
@@ -124,7 +127,7 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 	}
 
 	// 入力の集中定数・電源・線路
-	if ((p->nres + p->ncap + p->nind + p->nmut + p->nsrc + p->ntl) > 0) {
+	if ((p->nres + p->ncap + p->nind + p->nmut + p->nsrc + p->ntl + p->nml) > 0) {
 		fprintf(fp, "*\n* lumped elements of the input\n");
 	}
 	for (int i = 0; i < p->nres; i++) {
@@ -159,6 +162,32 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 		nodename(t->n3, c, sizeof(c));
 		nodename(t->n4, d, sizeof(d));
 		fprintf(fp, "TU%d %s %s %s %s Z0=%.16e TD=%.16e\n", i + 1, a, b, c, d, t->z0, t->td);
+	}
+	// 多導体の線路 : 端 s (0 / 1) の導体 i は 端子 -> VM -> E ... E -> 基準、モード k の節点は M<b>_<k>_<s>
+	for (int b1 = 0; b1 < p->nml; b1++) {
+		const mtl_t *e = &p->ml[b1];
+		const int n = e->n, bn = b1 + 1;
+		double tv[MTL_MAXN * MTL_MAXN], zm[MTL_MAXN], td[MTL_MAXN];
+		mtl_modes(e, tv, zm, td);
+		fprintf(fp, "* mtl %d : %d modes\n", bn, n);
+		for (int k = 0; k < n; k++) {
+			fprintf(fp, "TM%d_%d M%d_%d_1 0 M%d_%d_2 0 Z0=%.16e TD=%.16e\n", bn, k + 1, bn, k + 1, bn, k + 1, zm[k], td[k]);
+		}
+		for (int s = 0; s < 2; s++) {
+			nodename(e->node[(2 * n) + s], b, sizeof(b));
+			for (int i = 0; i < n; i++) {
+				nodename(e->node[(2 * i) + s], a, sizeof(a));
+				fprintf(fp, "VM%d_%d_%d %s Y%d_%d_%d_1 0\n", bn, i + 1, s + 1, a, bn, i + 1, s + 1);
+				for (int k = 0; k < n; k++) {
+					fprintf(fp, "EM%d_%d_%d_%d Y%d_%d_%d_%d ", bn, i + 1, k + 1, s + 1, bn, i + 1, s + 1, k + 1);
+					if (k < n - 1) fprintf(fp, "Y%d_%d_%d_%d", bn, i + 1, s + 1, k + 2);
+					else fprintf(fp, "%s", b);
+					fprintf(fp, " M%d_%d_%d 0 %.16e\n", bn, k + 1, s + 1, tv[(i * n) + k]);
+					fprintf(fp, "FM%d_%d_%d_%d 0 M%d_%d_%d VM%d_%d_%d %.16e\n", bn, i + 1, k + 1, s + 1,
+						bn, k + 1, s + 1, bn, i + 1, s + 1, tv[(i * n) + k]);
+				}
+			}
+		}
 	}
 	fprintf(fp, ".end\n");
 	fclose(fp);

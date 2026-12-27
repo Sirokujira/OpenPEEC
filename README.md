@@ -148,6 +148,7 @@ same portability rules, no external numerical libraries.
   K = Lp_kl/√(Lp_kk Lp_ll) (逆向きの区間は負)、容量性 PEEC の Maxwell 容量行列
   C = P⁻¹ は節点 - 基準 (行和) と節点間 (−C_ij、負の枝もある) のキャパシタ、
   誘電体セルは過剰容量 C_e、入力の集中定数・電源・無損失線路はそのまま書きます。
+  無損失の多導体の線路 (`mtl`) は、モードごとの理想線路 T と従属電源 E / F に分けて書きます。
   |k| ≤ kmin の結合は省けます (既定 0 = すべて書く。省いた数はログに出ます)。
   近似を含まない書き出しなので、ネットリストを OpenPEEC の集中定数に読み戻すと
   元の PEEC と同じ Zin になります (検証で 1e-7 以下)。値は f = 0 の準静的な部分
@@ -251,7 +252,7 @@ same portability rules, no external numerical libraries.
   半径の 1 % まで確認済みで、近すぎて級数が収束しない配置は拒否します。
 - `mtl` は一様な線路です。C と tanδ は
   周波数に依らず一定で、表皮効果は √f 則 (内部リアクタンス込み) です。`tline` と同じく幾何を持たず、
-  場とは結合しません。SPICE への書き出し (`spice = 1`) とは併用できません。
+  場とは結合しません。SPICE へ書き出せる (`spice = 1`) のは無損失のものだけです。
 - `sparam` は S (実の基準抵抗) / Y / Z パラメータを読みます。掃引周波数での値は
   ファイルの隣接 2 点の実部・虚部の線形補間で、ファイルの周波数範囲の外は
   拒否します (外挿しない)。点の粗いファイルを細かく掃引すると、共振の鋭い
@@ -375,7 +376,7 @@ same portability rules, no external numerical libraries.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値と比較、354 判定。許容は判定ごとに 1e-12 〜 3%)
+# 検証 (解析解・文献値と比較、358 判定。許容は判定ごとに 1e-12 〜 3%)
 # 実行ファイルは相対パスでもよい (スクリプトが絶対パスに直す)
 sh data/sample/peec_check.sh bin/peec /tmp/peec-check
 
@@ -566,7 +567,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `capacitance` | `capacitance = 1` | 1 で容量性 PEEC (電位係数) を有効化 (省略時 0) |
 | `retardation` | `retardation = 1` | 1 で遅延 (フルウェーブ PEEC) を有効化 (省略時 0) |
 | `acceleration` | `acceleration = 1` | 1 で掃引 LU 再利用の GMRES (省略時 0 = 毎周波数 LU)。結果は密 LU と実質同一 |
-| `spice` | `spice = 1 [kmin]` | 1 で準静的な PEEC 等価回路を `peec.cir` (SPICE) に書き出す。|k| ≤ kmin の相互結合は省く (省略時 0 = すべて)。`compression`・`basis = 1`・誘電損/分散・損失のある線路とは併用不可 |
+| `spice` | `spice = 1 [kmin]` | 1 で準静的な PEEC 等価回路を `peec.cir` (SPICE) に書き出す。|k| ≤ kmin の相互結合は省く (省略時 0 = すべて)。`compression`・`basis = 1`・誘電損/分散・損失のある線路 (`tline` / `mtl`) とは併用不可 |
 | `touchstone` | `touchstone = 1 \| 2` | 2 で `peec.sNp` (1.1) に加えて Touchstone 2.0 の `peec.ts` も書く (ポートごとの基準抵抗を記録)。省略時 1 |
 | `passivity` | `passivity = 0 \| 1` | 1 で S の受動性 (最大特異値 σ_max ≤ 1) と相反性 (max\|S − Sᵀ\|/max\|S\|) を周波数ごとに `passivity.csv` と `peec.log` に出し、σ_max > 1 + 1e-9 の周波数があれば警告する (遅延ありの PEEC の高周波での受動性の喪失や、`sparam` で読んだデータの確認用)。省略時 0 |
 | `vectfit` | `vectfit = npoles [S\|Y\|Z\|V] [iterations]` | 掃引した S (既定) / Y / Z の全要素を共通の npoles 個の極の有理関数 Σ r/(s − a) + d (+ s e : Y / Z / V) に当てはめ (vector fitting、緩和版 + fast VF、不安定な極は折り返す)、`vfit.csv` と `peec.log` (反復ごとの rms 誤差と極の表) に出す。V は平面波 (`planewave`) の誘起端子電圧で、`vftran` と組み合わせるとイミュニティ波形が得られる。iterations は極の同定の反復回数 (省略時 10)。周波数点は npoles + 2 以上必要。省略時は無効 |
@@ -725,6 +726,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `mtl_wire.peec` 断面の寸法から求める `mtl` | 導体 1 本 (丸線 2 本・地板・偏心同軸の 6 通り) の L を acosh の厳密解と (実測 4.1e-11)、Rs をその微分 (Wheeler の増分インダクタンス則) と比較 (2.8e-11)。丸線 3 本 × 基準 3 種の L・Rs 行列は電荷重畳法と一致 (4.1e-8 / 7.6e-6)。L C = εr/c0² (5.3e-11)。ログの行列を貼り付けた入力と同じ S (2.3e-10)。書き間違い 13 種の拒否 | 1e-9 / 1e-6 / 1e-6 / 1e-4 / 1e-8 / 1e-7 / 13/13 |
 | `mtl_coat.peec` 絶縁被覆のある線 (`mtl_coat`) | 同心の被覆 + シールドの C と G/ω を直列容量の式と (実測 2.4e-12)。被覆の εr が周りと同じなら裸の線、∞ なら半径 b の導体と同じ C (丸線 3 本 × 基準 3 種、ログの桁まで一致)。地板の上の被覆線 2 本の C と G/ω を電荷重畳法と (4.6e-8 / 2.5e-6)。被覆線 1 本は同じ L・C・tanδ の `tline` と一致 (1.1e-11)。書き間違い 8 種の拒否と、接した被覆の受け付け | 1e-9 / 1e-9 / 1e-6 / 1e-4 / 1e-6 / 8/8 |
 | `mtl_skin.peec` 周波数依存の厳密な直列インピーダンス (`mtl_skin = 1`) | 丸線 2 本 + シールド / 丸線の基準の Zs 行列を、動径方向の微分方程式の Runge-Kutta 解と線電荷の重ね合わせで作った値と 30 kHz・1 MHz で比較 (実測 2.0e-6)。同心の 1 本は `tline ... coax` と一致 (差 0)、10 Hz では一様電流の R・L (1.6e-7)、高周波では `mtl_skin = 0` との差が 1/√f で減る (R 比で 1 MHz 0.11 → 100 MHz 0.013)。0 は省略時とビット一致、書き間違い 5 種の拒否 | 1e-5 / 1e-8 / 1e-5 / 0.03 かつ ≥ 5 倍 / 5/5 |
+| `mtl_spice.peec` 多導体の線路の SPICE 出力 (`mtl` + `spice = 1`) | `peec.cir` だけを読む awk の AC 解析 (R / C / L / V / E / F / T の複素 MNA) で解いた S が OpenPEEC の S と一致 : 不均質な 3 本 (実測 5.5e-11)、均質な媒質でモードが重なる 4 本 (7.9e-11)、全モードの遅延 = len √εr/c0 (4.4e-16)。損失のある `mtl` の拒否 | 1e-8 / 1e-8 / 1e-9 / 4/4 |
 | `tline_term.peec` 入力検証 | 語の不足、Z0 ≤ 0、遅延 ≤ 0、損失 < 0、端子対の 2 ノード同一の 5 通りがエラー終了すること | 5/5 拒否 |
 
 ## License
