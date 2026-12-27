@@ -2686,6 +2686,156 @@ else
 	status=1
 fi
 
+# (cc) 周波数依存の厳密な直列インピーダンス (mtl_skin = 1)。mtl_skin.peec の先頭コメント (1) - (5)
+# mtlzs <Touchstone> : 2 導体の Zs [ohm/m] を「周波数 r11 x11 r12 x12 r22 x22」で (z0 = 10 mΩ、長さ 1 cm、遠端 1 uΩ)
+mtlzs() {
+	mtlnum "$1" | awk '
+		function mul(a, b, c, d) {MR = (a * c) - (b * d); MI = (a * d) + (b * c)}
+		{v[(NR - 1) % 9] = $1}
+		(NR % 9) == 0 {
+			# Z = z0 (1 - S)^-1 (1 + S) = z0 (2 (1 - S)^-1 - 1)
+			ar = 1 - v[1]; ai = -v[2]; br = -v[3]; bi = -v[4]; cr = -v[5]; ci = -v[6]; dr = 1 - v[7]; di = -v[8];
+			mul(ar, ai, dr, di); er = MR; ei = MI; mul(br, bi, cr, ci); er -= MR; ei -= MI; m = (er * er) + (ei * ei); er /= m; ei = -ei / m;
+			mul(dr, di, er, ei); z11r = (0.01 * ((2 * MR) - 1)) - 1e-6; z11i = 0.02 * MI;
+			mul(-br, -bi, er, ei); z12r = 0.02 * MR; z12i = 0.02 * MI;
+			mul(ar, ai, er, ei); z22r = (0.01 * ((2 * MR) - 1)) - 1e-6; z22i = 0.02 * MI;
+			printf "%.10g %.12e %.12e %.12e %.12e %.12e %.12e\n", v[0], 100 * z11r, 100 * z11i, 100 * z12r, 100 * z12i, 100 * z22r, 100 * z22i
+		}'
+}
+mtlnn=0; mtlll=0
+for tl in "shield 2.5e-3 0.2e-3" "wire 0.3e-3 1.7e-3 0.6e-3"; do
+	sed "s/^mtl_ref = .*/mtl_ref = $tl/" "$SRC/mtl_skin.peec" > "$WORK/mtl_sk.peec"
+	run mtl_sk.peec
+	set -- $(mtlzs "$WORK/peec.s2p" | awk -v ref="$tl" '
+		# 高調波 k の表面での ρA'"'"'/A を QR + j QI へ
+		function der(r) {gr = -(ur / r) + (k2 / (r * r) * Ar) - (s2 * Ai); gi = -(ui / r) + (k2 / (r * r) * Ai) + (s2 * Ar)}
+		function surf(k, r, t, sg,   n, i, h, x, a0, b0, c0, d0, p, m, cr, ci, z, a, b, c, d) {
+			s2 = W * MU * sg; k2 = k * k; n = 400;
+			if (t == 0) {
+				# 中心から 0.1 r までは級数 A = ρ^k Σ (jz)^m k!/(m! (m+k)!)
+				x = 0.1 * r; z = s2 * x * x / 4; cr = 1; ci = 0; Ar = 1; Ai = 0; ur = k; ui = 0;
+				for (m = 1; m <= 12; m++) {p = -ci * z / (m * (m + k)); ci = cr * z / (m * (m + k)); cr = p; Ar += cr; Ai += ci; ur += (k + (2 * m)) * cr; ui += (k + (2 * m)) * ci}
+				ur /= x; ui /= x; h = (r - x) / n
+			} else {x = r + t; Ar = 1; Ai = 0; ur = -k / x; ui = 0; h = -t / n}
+			for (i = 0; i < n; i++) {
+				a0 = Ar; b0 = Ai; c0 = ur; d0 = ui; der(x);
+				a = ur; b = ui; c = gr; d = gi;
+				Ar = a0 + (h * ur / 2); Ai = b0 + (h * ui / 2); ur = c0 + (h * gr / 2); ui = d0 + (h * gi / 2); der(x + (h / 2));
+				a += 2 * ur; b += 2 * ui; c += 2 * gr; d += 2 * gi;
+				Ar = a0 + (h * ur / 2); Ai = b0 + (h * ui / 2); ur = c0 + (h * gr / 2); ui = d0 + (h * gi / 2); der(x + (h / 2));
+				a += 2 * ur; b += 2 * ui; c += 2 * gr; d += 2 * gi;
+				Ar = a0 + (h * ur); Ai = b0 + (h * ui); ur = c0 + (h * gr); ui = d0 + (h * gi); der(x + h);
+				Ar = a0 + (h * (a + ur) / 6); Ai = b0 + (h * (b + ui) / 6); ur = c0 + (h * (c + gr) / 6); ui = d0 + (h * (d + gi) / 6); x += h
+			}
+			p = (Ar * Ar) + (Ai * Ai); QR = r * ((ur * Ar) + (ui * Ai)) / p; QI = r * ((ui * Ar) - (ur * Ai)) / p
+		}
+		BEGIN {
+			PI = 4 * atan2(1, 1); MU = 4e-7 * PI; K = 20; NC = 3; split(ref, w, " "); sh = (w[1] == "shield");
+			X[0] = 0.9e-3; Y[0] = 0; R[0] = 0.5e-3; G[0] = 5.8e7; X[1] = -0.7e-3; Y[1] = 0.6e-3; R[1] = 0.4e-3; G[1] = 5.8e7; G[2] = 3e7;
+			if (sh) {X[2] = Y[2] = 0; R[2] = w[2]; T[2] = w[3]} else {X[2] = w[2]; Y[2] = w[3]; R[2] = w[4]; T[2] = 0}
+			N = NC * K;
+			for (c = 0; c < NC; c++) for (j = 0; j < K; j++) {f = (T[c] > 0) ? 1.8 : 0.5; sx[(c * K) + j] = X[c] + (f * R[c] * cos(2 * PI * j / K)); sy[(c * K) + j] = Y[c] + (f * R[c] * sin(2 * PI * j / K))}
+			# 円 c、高調波 h (0, 1c, 1s, 2c, ...) への電荷 j の寄与 : A と ρ dA/dρ
+			for (c = 0; c < NC; c++) for (i = 0; i < K; i++) {
+				x = X[c] + (R[c] * cos(2 * PI * i / K)); y = Y[c] + (R[c] * sin(2 * PI * i / K));
+				for (j = 0; j < N; j++) {
+					dx = x - sx[j]; dy = y - sy[j]; d = (dx * dx) + (dy * dy); u = -0.5 * log(d); v = -((dx * (x - X[c])) + (dy * (y - Y[c]))) / d;
+					for (h = 0; h < K; h++) {
+						k = int((h + 1) / 2); p = ((h % 2) || (h == 0)) ? cos(2 * PI * i * k / K) : sin(2 * PI * i * k / K);
+						U[(c * K) + h,j] += u * p / K; V[(c * K) + h,j] += v * p / K
+					}
+				}
+			}
+		}
+		{
+			W = 2 * PI * $1;
+			for (c = 0; c < NC; c++) {
+				surf(0, R[c], T[c], G[c]); m = W * MU / (2 * PI) / ((QR * QR) + (QI * QI)); zr[c] = m * QI; zi[c] = m * QR;
+				if (T[c] > 0) {zr[c] = -zr[c]; zi[c] = -zi[c]}
+				for (h = 0; h < K; h++) {
+					i = (c * K) + h; k = int((h + 1) / 2);
+					if (h % 2) surf(k, R[c], T[c], G[c]);
+					for (j = 0; j < N; j++) {
+						a[i,j] = V[i,j]; b[i,j] = 0;
+						if (h > 0) {a[i,j] -= QR * U[i,j]; b[i,j] = -QI * U[i,j]}
+						else if (T[c] > 0) a[i,j] = (j >= c * K) ? 1 : 0          # シールドの電荷の和 = 0 (定数の自由度)
+					}
+					for (e = 0; e < 2; e++) {a[i,N + e] = (h > 0) ? 0 : (c == e) ? -1 : ((c == 2) && !sh) ? 1 : 0; b[i,N + e] = 0}
+				}
+			}
+			for (k = 0; k < N; k++) {
+				m = k; for (i = k + 1; i < N; i++) if (((a[i,k] ^ 2) + (b[i,k] ^ 2)) > ((a[m,k] ^ 2) + (b[m,k] ^ 2))) m = i;
+				if (m != k) for (j = k; j < N + 2; j++) {t = a[k,j]; a[k,j] = a[m,j]; a[m,j] = t; t = b[k,j]; b[k,j] = b[m,j]; b[m,j] = t}
+				d = (a[k,k] ^ 2) + (b[k,k] ^ 2);
+				for (i = k + 1; i < N; i++) {
+					p = ((a[i,k] * a[k,k]) + (b[i,k] * b[k,k])) / d; q = ((b[i,k] * a[k,k]) - (a[i,k] * b[k,k])) / d;
+					for (j = k + 1; j < N + 2; j++) {a[i,j] -= (p * a[k,j]) - (q * b[k,j]); b[i,j] -= (p * b[k,j]) + (q * a[k,j])}
+				}
+			}
+			for (e = 0; e < 2; e++) {
+				for (i = N - 1; i >= 0; i--) {
+					p = a[i,N + e]; q = b[i,N + e]; for (j = i + 1; j < N; j++) {p -= (a[i,j] * xr[j]) - (b[i,j] * xi[j]); q -= (a[i,j] * xi[j]) + (b[i,j] * xr[j])}
+					d = (a[i,i] ^ 2) + (b[i,i] ^ 2); xr[i] = ((p * a[i,i]) + (q * b[i,i])) / d; xi[i] = ((q * a[i,i]) - (p * b[i,i])) / d
+				}
+				for (c = 0; c < NC; c++) {pr[c] = pi[c] = 0; for (j = 0; j < N; j++) {pr[c] += U[c * K,j] * xr[j]; pi[c] += U[c * K,j] * xi[j]}}
+				for (c = e; c < 2; c++) {
+					l = W * MU / (2 * PI); er = zr[2] - (l * (pi[c] - pi[2])); ei = zi[2] + (l * (pr[c] - pr[2])); if (c == e) {er += zr[c]; ei += zi[c]}
+					i = 2 + (2 * (c + e)); d = sqrt((($i - er) ^ 2) + (($(i + 1) - ei) ^ 2)) / sqrt((er * er) + (ei * ei)); if (!(d <= mx)) mx = d; n++
+				}
+			}
+		}
+		END {printf "%d %.3e\n", n, mx}')
+	mtlnn=$((mtlnn + $1))
+	mtlll=$(awk -v a="$mtlll" -v b="$2" 'BEGIN {print (b + 0 <= a + 0) ? a : b}')
+done
+tlok "mtl skin Zs (ODE)" "$mtlnn" 12 "$mtlll" 1e-5
+# (2) 同心の 1 本 = tline ... coax
+run tline_coax.peec
+cp "$csv" "$WORK/zin_mtl_coax.csv"
+sed 's/^tline = .*/mtl = 10 0 0 1 2\nmtl_wire = 0 0 0.45e-3\nmtl_ref = shield 1.47e-3 0.13e-3\nmtl_er = 2.25\nmtl_tand = 4e-4\nmtl_sigma = 5.8e7 3e7\nmtl_skin = 1/' "$SRC/tline_coax.peec" > "$WORK/mtl_coax.peec"
+run mtl_coax.peec
+set -- $(mtldiff "$WORK/zin_mtl_coax.csv" "$csv")
+tlok "mtl skin = tline coax" "$1" 6 "$2" 1e-8
+# (3) 直流の極限 (10 Hz) とシールドの直流抵抗
+printf 'OpenPEEC 1 0\ntitle = dc limit\nmtl = 1 0 0 1 2\nmtl_wire = 0 0 0.5e-3\nmtl_ref = wire 1.3e-3 0.4e-3 0.4e-3\nmtl_sigma = 5.8e7 3e7\nmtl_skin = 1\nresistor = 2 0 1e-6\nport = 1 0 50\nfrequency = 10 10 0\nend\n' > "$WORK/mtl_dc.peec"
+run mtl_dc.peec
+cp "$csv" "$WORK/zin_mtl_dc.csv"
+sed '/^mtl_skin/d' "$SRC/mtl_skin.peec" > "$WORK/mtl_sk0.peec"
+run mtl_sk0.peec
+set -- $(awk -v fz="$WORK/zin_mtl_dc.csv" '$1 == "mtl_r" {r = $4} END {
+	PI = 4 * atan2(1, 1); getline t < fz; getline t < fz; split(t, z, ",");
+	e = ((z[3] - 1e-6) * PI / ((1 / (5.8e7 * 0.25e-6)) + (1 / (3e7 * 0.16e-6)))) - 1; if (e < 0) e = -e; mx = e;
+	e = (z[4] / (20 * PI) / (2e-7 * (log(1.85 / 0.2) + 0.5))) - 1; if (e < 0) e = -e; if (!(e <= mx)) mx = e;
+	e = (r * 3e7 * PI * ((2.7e-3 ^ 2) - (2.5e-3 ^ 2))) - 1; if (e < 0) e = -e; if (!(e <= mx)) mx = e; printf "3 %.3e\n", mx
+}' "$log")
+tlok "mtl skin dc limit" "$1" 3 "$2" 1e-5
+# (4) 高周波の極限 : 差が 1/√f で減る
+for x in 0 1; do
+	sed -e 's/^mtl_ref = .*/mtl_ref = plane/' -e 's/^mtl_wire = .*/mtl_wire = 0 0.8e-3 0.5e-3 1.2e-3 0.7e-3 0.4e-3/' -e "s/^mtl_skin = .*/mtl_skin = $x/" -e 's/^frequency = .*/frequency = 1e6 1e8 1/' "$SRC/mtl_skin.peec" > "$WORK/mtl_hf.peec"
+	run mtl_hf.peec
+	mtlzs "$WORK/peec.s2p" > "$WORK/mtl_hf$x.txt"
+done
+paste -d' ' "$WORK/mtl_hf0.txt" "$WORK/mtl_hf1.txt" | awk '{for (i = 2; i <= 6; i += 2) {e = sqrt((($i - $(i + 7)) ^ 2) + (($(i + 1) - $(i + 8)) ^ 2)) / $i; if (e > m[NR]) m[NR] = e}}
+	END {ok = (NR == 2) && (m[2] <= 0.03) && (m[1] >= 5 * m[2]); printf "%-24s |dZ|/R 1 MHz=%.3e 100 MHz=%.3e -> %s (<= 0.03, ratio >= 5)\n", "mtl skin HF limit", m[1], m[2], ok ? "OK" : "NG"; exit ok ? 0 : 1}' || status=1
+# (5) mtl_skin = 0 は省略時と同じ、拒否 : σ なし、シールドの厚さなし、厚さ 0、0 / 1 以外、断面なし
+mtlbad=0
+run mtl_sk0.peec
+cp "$WORK/peec.s2p" "$WORK/mtl_x.s2p"
+sed 's/^mtl_skin = 1/mtl_skin = 0/' "$SRC/mtl_skin.peec" > "$WORK/mtl_sk00.peec"
+run mtl_sk00.peec
+cmp -s "$WORK/peec.s2p" "$WORK/mtl_x.s2p" || mtlbad=1
+for ed in '/^mtl_sigma/d' 's/^\(mtl_ref = shield 2.5e-3\) .*/\1/' 's/^\(mtl_ref = shield 2.5e-3\) .*/\1 0/' 's/^mtl_skin = 1/mtl_skin = 2/' '/^mtl_wire/d; /^mtl_ref/d; /^mtl_sigma/d'; do
+	sed "$ed" "$SRC/mtl_skin.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\*.*mtl' "$WORK/mtl_bad.out" || mtlbad=1
+done
+if [ "$mtlbad" = 0 ]; then
+	printf "%-24s -> OK (0 is the default, 5/5 malformed inputs rejected)\n" "mtl skin guard"
+else
+	printf "%-24s -> NG\n" "mtl skin guard" >&2
+	status=1
+fi
+
 echo "--- current / charge distribution"
 # (s) 単線 8 分割、容量なし : 電荷が溜まらないので全区間に同じ 1A が流れる
 #     (キルヒホッフの電流則。分割数・周波数・材料に依らず厳密)

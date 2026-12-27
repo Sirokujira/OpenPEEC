@@ -257,7 +257,9 @@ typedef struct {
 	int    nwx;                   // mtl_wire で与えた導体の数 (0 = 行列で書く形)
 	double wx[3 * MTL_MAXN];      // 中心 x, y と半径
 	int    ref;                   // 基準導体 : 1 = 地板 y = 0 / 2 = 丸線 / 3 = 円筒シールド
-	double refp[3];               // 2 : x, y, r / 3 : 内半径
+	double refp[3];               // 2 : x, y, r / 3 : 内半径、厚さ (0 = 省略)
+	int    skin;                  // mtl_skin : 1 = 直流から高周波まで厳密な Zs (xs_zs)
+	struct xskin_t *xk;           // その係数 (xsect.c が確保、xs_free で解放)
 	int    ncoat;                 // mtl_coat の組の数 (0 = 被覆なし、n + 1 なら最後は基準の丸線)
 	double coat[2 * (MTL_MAXN + 1)]; // 被覆の外半径と比誘電率
 	double tandc;                 // 被覆の tanδ (mtl_tand の 2 個目、省略時は tand と同じ)
@@ -438,6 +440,8 @@ void mtl_free(mtl_t *e);
 
 // xsect.c
 const char *xs_matrices(mtl_t *e);
+void xs_zs(const struct xskin_t *k, double f, d_complex_t *zs);
+void xs_free(struct xskin_t *k);
 
 // utils.c
 int  tokenize(char *str, const char *tokensep, char *token[], int maxtoken);
@@ -515,6 +519,8 @@ d_complex_t pot_entry(const peec_t *p, int i, int j, double kw);
 d_complex_t zint_round(double len, double a, double sigma, double freq);
 d_complex_t zint_core(double a, double sigma, double freq);
 d_complex_t zint_tube(double b, double c, double sigma, double freq);
+void refl_core(double a, double sigma, double freq, int mm, d_complex_t *g);
+void refl_tube(double b, double c, double sigma, double freq, int mm, d_complex_t *g);
 d_complex_t zint_bar(double len, double area, double perim, double sigma, double freq);
 d_complex_t zint_seg(const seg_t *s, double freq);
 

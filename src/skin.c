@@ -171,6 +171,69 @@ d_complex_t zint_tube(double b, double c, double sigma, double freq)
 }
 
 /*
+円柱導体の横磁界に対する反射係数 (高調波 k = 1 .. mm、g[k - 1])
+
+外から来た局所展開 (ρ/r)^k に対して導体が返す多重極は -Γ_k (r/ρ)^k (ベクトルポテンシャル A_z)。
+導体の中の解 I_k(κρ) と表面で A と dA/dρ を接続すると (κ = (1 + j)/δ、x = κ a)
+
+  Γ_k = I_{k+1}(x) / I_{k-1}(x)          (直流で 0、高周波で 1 = 磁界が入らない)
+
+比 I_{k+1}/I_k は後退漸化式で求める (そのままの I_k は溢れる)。
+*/
+static void iratio(d_complex_t x, int mm, d_complex_t *r)
+{
+	const d_complex_t xi = d_inv(x);
+	d_complex_t t = d_complex(0, 0);
+	for (int k = mm + 40 + (int)(2 * d_abs(x)); k >= 0; k--) {
+		t = d_inv(d_add(d_rmul(2.0 * (k + 1), xi), t));
+		if (k <= mm) r[k] = t;
+	}
+}
+
+void refl_core(double a, double sigma, double freq, int mm, d_complex_t *g)
+{
+	const double q = sqrt(PI * freq * MU0 * sigma) * a;
+	d_complex_t *r = (d_complex_t *)malloc((size_t)(mm + 1) * sizeof(d_complex_t));
+	iratio(d_complex(q, q), mm, r);
+	for (int k = 1; k <= mm; k++) g[k - 1] = d_mul(r[k], r[k - 1]);
+	free(r);
+}
+
+/*
+内半径 b、外半径 c の円筒の内側から見た反射係数。円筒の外は自由空間 (A ~ ρ^-k) なので、外面で
+ρ dA/dρ = -k A。内面で接続すると、F_k = I_{k-1}(κb) K_{k-1}(κc) / (I_{k-1}(κc) K_{k-1}(κb)) として
+
+  Γ_k = (1 - F_k) / (K_{k+1}/K_{k-1} - F_k I_{k+1}/I_{k-1})      (比は κb での値)
+
+F_k は比の漸化式で k を上げる。
+*/
+void refl_tube(double b, double c, double sigma, double freq, int mm, d_complex_t *g)
+{
+	const double q = sqrt(PI * freq * MU0 * sigma);
+	const d_complex_t xb = d_complex(q * b, q * b), xc = d_complex(q * c, q * c);
+	d_complex_t *rb = (d_complex_t *)malloc((size_t)2 * (mm + 1) * sizeof(d_complex_t)), *rc = &rb[mm + 1];
+	d_complex_t i0b, i1b, i0c, i1c, k0b, k1b, k0c, k1c;
+	iratio(xb, mm, rb);
+	iratio(xc, mm, rc);
+	bessel_i(xb, &i0b, &i1b);
+	bessel_i(xc, &i0c, &i1c);
+	bessel_k(xb, &k0b, &k1b);
+	bessel_k(xc, &k0c, &k1c);
+	d_complex_t f = d_mul(cexp_neg(d_rmul(2, d_sub(xc, xb))), d_div(d_mul(i0b, k0c), d_mul(i0c, k0b)));
+	d_complex_t sb = d_div(k1b, k0b), sc = d_div(k1c, k0c);          // K_k / K_{k-1}
+	for (int k = 1; k <= mm; k++) {
+		const d_complex_t nb = d_add(d_rmul(2.0 * k, d_inv(xb)), d_inv(sb));
+		const d_complex_t nc = d_add(d_rmul(2.0 * k, d_inv(xc)), d_inv(sc));
+		const d_complex_t den = d_sub(d_mul(nb, sb), d_mul(f, d_mul(rb[k], rb[k - 1])));
+		g[k - 1] = d_div(d_sub(d_complex(1, 0), f), den);
+		f = d_mul(f, d_mul(d_div(rb[k - 1], rc[k - 1]), d_div(sc, sb)));
+		sb = nb;
+		sc = nc;
+	}
+	free(rb);
+}
+
+/*
 角線 (矩形断面) の内部インピーダンス
 
 丸線のような閉形式が無いため、両極限が厳密になる工学的な合成式を使う :
