@@ -137,6 +137,7 @@ int input_data(FILE *fp, peec_t *p)
 	// initialize (既定値 : キー省略時は従来動作)
 	memset(p, 0, sizeof(peec_t));
 	p->nodetol = 1e-8;
+	p->gppair = -1;
 	p->gmin = 0;
 	p->refnode = -1;
 	p->tranatt = 40;              // 過渡応答 : 帯域端でのガウス励振の減衰 [dB]
@@ -1249,9 +1250,19 @@ int input_data(FILE *fp, peec_t *p)
 			else {
 				c = atof(token[2]);
 			}
-			// 平行な 2 面 (同じ軸) は鏡像が無限級数になるので扱わない
+			// 同じ軸の 2 枚目は平行な 2 面 (1 組だけ)。小さい方を gpc、間隔を gpd に入れる
+			int pair = -1;
 			for (int k = 0; k < p->ngp; k++) {
-				if (p->gpax[k] == ax) err = 1;
+				if (p->gpax[k] == ax) pair = k;
+			}
+			if (pair >= 0) {
+				if ((p->gppair >= 0) || (c == p->gpc[pair])) err = 1;
+				else {
+					p->gppair = pair;
+					p->gpd = fabs(c - p->gpc[pair]);
+					if (c < p->gpc[pair]) p->gpc[pair] = c;
+					continue;
+				}
 			}
 			if (p->ngp >= 3) err = 1;
 			if (err) {
@@ -1406,6 +1417,18 @@ int input_data(FILE *fp, peec_t *p)
 	if (p->compress && ((p->nwire + p->nplate + p->npanel) <= 0)) {
 		printf("%s\n", "*** compression = 1 requires conductor geometry (wire/bar/plate/quad/disk)");
 		return 1;
+	}
+	// 平行な 2 面 : 鏡像の級数が収束するのは準静的な、面に平行な電流だけ (垂直なセルは wire.c が拒否)
+	if (p->gppair >= 0) {
+		const char *why = NULL;
+		if (p->retardation) why = "retardation = 0";
+		else if (p->ffnth > 0) why = "no farfield";
+		else if (p->nnf > 0) why = "no nearfield";
+		else if (p->npw > 0) why = "no planewave";
+		if (why != NULL) {
+			printf("*** groundplane : two parallel planes require %s\n", why);
+			return 1;
+		}
 	}
 	// spice = 1 は準静的な R / L / C で書ける構成だけ : 密な Lp / C が要る (圧縮不可)、
 	// basis = 1 の傾斜関数・誘電体セルの損失と分散は書けない。線路は spice_lines()

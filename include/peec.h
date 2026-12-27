@@ -363,6 +363,8 @@ typedef struct {
 	int    ngp;
 	int    gpax[3];
 	double gpc[3];
+	int    gppair;                // 平行な 2 枚目の面がある面の番号 (-1 = 無い)
+	double gpd;                   // その間隔 (2 枚目は gpc + gpd)
 	int    ffnth, ffnph;          // farfield = 分割数theta 分割数phi (0 = 無効)
 	int    nnf;                   // nearfield = ... の行数 (0 = 無効)
 	nf_t   *nf;                   // [nnf] 観測格子
@@ -506,8 +508,8 @@ double hmat_memory_mb(const struct hmat_t *h);
 double hmat_dense_mb(int n);
 
 // partial.c
-int    gp_nimg(const peec_t *p);                       // 鏡像の個数 2^ngp - 1
-double gp_sign(int m);                                  // 鏡像 m の電流・電荷の符号
+int    gp_nimg(const peec_t *p);                       // 鏡像の個数 2^ngp (2 GP_NSHIFT + 1) - 1 (平行な面が無ければ 2^ngp - 1)
+double gp_sign(const peec_t *p, int m);                                  // 鏡像 m の電流・電荷の符号
 void   gp_pt(const peec_t *p, int m, double *x);        // 点 x を鏡像 m へ (その場で)
 void   gp_vec(const peec_t *p, int m, double *v);       // 方向 v を鏡像 m へ (その場で)
 int    gp_hasax(const peec_t *p, int ax);               // 軸 ax の面があるか

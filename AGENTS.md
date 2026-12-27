@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、382 判定)
+# 検証 (解析解・文献値との比較、388 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 382 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 388 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -184,7 +184,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
    反射波も同じ規約 (鏡像位置 + t′ + 電流 −I)。M は等長変換かつ対合なので
    行列の対称性は保たれる。直交する複数の面 (3 枚まで) では面の部分集合
    m ごとに鏡像が 1 つで、符号は (−1)^|m| (`gp_sign()`。2 回反射した鏡像は
-   **加算**)。平行な 2 面は無限級数になるのでパーサが拒否する。
+   **加算**)。平行な 2 面 (1 組) は、近い鏡像を 1 つずつ、遠い鏡像を倍々の区間の
+   Gauss 求積で足す (重みは `gp_sign` に入る)。級数が収束しない垂直なセルと遅延は拒否する。
+   (`2 planes L (series)` / `2 planes Z0 (exact)` / `2 planes guard`)
    (`wire-gp L (images)` / `wire-gp C (to plane)` / `monopole = dipole/2` —
    モノポール = ダイポール/2 が全符号を同時に判定する。複数面は
    `corner3 L (7 images)` / `corner3 C (2 cells)` / `x-plane dipole far` /
@@ -539,7 +541,7 @@ Touchstone 2.0 の `peec.ts` も書き、全ポートの基準抵抗を `[Refere
   圧縮とは併用不可 (近傍界は傾斜関数の電流も電荷サブセルの求積点で積分する)。独立実装の `tools/basis_study.py` で検討を再現できる。
   Xin はデルタギャップのギャップ容量で対数的に増えるので収束判定に使わない。
 - 地板 (`groundplane`) は軸に垂直な無限 PEC 面で、互いに直交する 3 枚まで
-  (平行な 2 面・斜めの面は不可)。積分回数は 2^面数 倍になるが未知数は
+  (斜めの面は不可。平行な 2 面は 1 組、準静的・水平な導体のみ)。積分回数は 2^面数 倍になるが未知数は
   増えない。導体は各面の + 側に置く (はみ出しはエラー)。x / y 面の遠方界は
   面の手前の半空間を φ の台形則 (面上は重み 1/2) で積分するので、φ 分割数は
   4 の倍数にして面上を格子点に載せる。

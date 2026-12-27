@@ -769,7 +769,7 @@ int pw_waves(const peec_t *p, double kw, pw_wave_t *w)
 			*b = a0;
 			gp_vec(p, m, b->rh);
 			gp_vec(p, m, b->ev);
-			const double sg = gp_sign(m);
+			const double sg = gp_sign(p, m);
 			for (int c = 0; c < 3; c++) {
 				b->ev[c] = sg * b->ev[c];
 			}

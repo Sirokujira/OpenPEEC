@@ -346,26 +346,54 @@ double lp_self(double l, double a)
 成分保存」: z 面なら (-Jx, -Jy, +Jz))。呼び出し側は t1・(M t2) (M t2 は鏡像の
 幾何方向) に符号 (-1)^|m| を掛けた相互項を足す。鏡像電荷は (-1)^|m| q なので、
 電位係数も鏡像との相互項に同じ符号を掛けて足す。面が直交していれば反射は
-可換なので鏡像は有限個 (2^ngp - 1) で厳密 (平行な 2 面は無限級数になるので
-パーサが拒否する)。
+可換なので鏡像は有限個 (2^ngp - 1) で厳密。
+
+平行な 2 面 (間隔 D、gppair) の鏡像は、反射の組 m を 2 D の整数倍 k だけずらした無限級数
+±x + 2 k D になる (ずらしは反射 2 回なので向きも符号も変えない)。番号は m + 2^ngp × (0, 1, 2, ...) で、
+後ろの数が k = 0, k1, -k1, k2, -k2, ... に対応する。k と -k の組の寄与は、導体の長さより近い鏡像では
+1/k^2、遠い鏡像では 1/k^3 で滑らかに減るので、k <= GP_NNEAR は 1 つずつ足し、その先は倍々の区間
+[K + 1/2, 2 (K + 1/2)], ... の積分とみなして 3 点の Gauss 求積にする (k は整数でなくてよい。重みは
+gp_sign が符号に掛ける)。GP_NBLOCK 区間で k は約 3000 まで届く。
+減るのは面に平行な電流と電荷だけ (垂直な電流の鏡像は全部同じ符号で発散する) なので、垂直なセルと
+遅延は受け付けない。
 
 M は等長変換かつ対合なので I(s1, M s2) = I(M s1, s2) が成り立ち、
 t1・(M t2) = (M t1)・t2 とあわせて行列の対称性は保たれる。
 z 面 1 枚のときは演算が以前の z 専用の実装と同一 (出力はビット一致)。
 */
-int gp_nimg(const peec_t *p)
+#define GP_NNEAR  6             // 平行な 2 面の鏡像 : 1 つずつ足すずらしの数 (片側)
+#define GP_NBLOCK 9             // その先の倍々の区間の数
+#define GP_NSHIFT (GP_NNEAR + (3 * GP_NBLOCK))
+
+// 片側 i 番目 (1 .. GP_NSHIFT) のずらし k と重み
+static double gp_shift(int i, double *w)
 {
-	return p->gp ? ((1 << p->ngp) - 1) : 0;
+	if (i <= GP_NNEAR) {
+		*w = 1;
+		return i;
+	}
+	const int b = (i - GP_NNEAR - 1) / 3, q = (i - GP_NNEAR - 1) % 3;
+	const double h = 0.5 * ldexp(GP_NNEAR + 0.5, b);        // 区間 [2 h, 4 h]
+	*w = h * ((q == 1) ? (8.0 / 9) : (5.0 / 9));
+	return h * (3 + ((q - 1) * sqrt(0.6)));
 }
 
-double gp_sign(int m)
+int gp_nimg(const peec_t *p)
+{
+	return p->gp ? (((1 << p->ngp) * ((p->gppair >= 0) ? ((2 * GP_NSHIFT) + 1) : 1)) - 1) : 0;
+}
+
+double gp_sign(const peec_t *p, int m)
 {
 	int c = 0;
+	double w = 1;
+	if ((m >> p->ngp) > 0) gp_shift(((m >> p->ngp) + 1) / 2, &w);
+	m &= (1 << p->ngp) - 1;
 	while (m) {
 		c += m & 1;
 		m >>= 1;
 	}
-	return (c & 1) ? -1.0 : 1.0;
+	return (c & 1) ? -w : w;
 }
 
 void gp_pt(const peec_t *p, int m, double *x)
@@ -375,6 +403,11 @@ void gp_pt(const peec_t *p, int m, double *x)
 			const int a = p->gpax[k];
 			x[a] = (2 * p->gpc[k]) - x[a];
 		}
+	}
+	const int q = m >> p->ngp;
+	if (q > 0) {
+		double w;
+		x[p->gpax[p->gppair]] += 2 * p->gpd * gp_shift((q + 1) / 2, &w) * ((q & 1) ? 1 : -1);
 	}
 }
 
@@ -444,7 +477,7 @@ d_complex_t lp_entry(const peec_t *p, int i, int j, double kw)
 			seg_image(p, si, m, &mi);
 			double tm[3] = {t1[0], t1[1], t1[2]};
 			gp_vec(p, m, tm);
-			const double tdm = gp_sign(m) * dot3(t1, tm);
+			const double tdm = gp_sign(p, m) * dot3(t1, tm);
 			v = d_add(v, d_rmul(tdm, neumann_pair_k(si, &mi, si->aL, si->aL, kw)));
 		}
 		return d_rmul(coef, v);
@@ -470,7 +503,7 @@ d_complex_t lp_entry(const peec_t *p, int i, int j, double kw)
 		if (tdm == 0) continue;
 		seg_t mj;
 		seg_image(p, sj, m, &mj);
-		v = d_add(v, d_rmul(gp_sign(m) * tdm, neumann_pair_k(si, &mj, si->aL, sj->aL, kw)));
+		v = d_add(v, d_rmul(gp_sign(p, m) * tdm, neumann_pair_k(si, &mj, si->aL, sj->aL, kw)));
 	}
 
 	return d_rmul(coef, v);

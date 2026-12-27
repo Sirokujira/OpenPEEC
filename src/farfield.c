@@ -64,7 +64,7 @@ static void ff_nvec(const peec_t *p, const d_complex_t *cur, double kw,
 				// 鏡像 : 幾何鏡像 + 電流 (-1)^|m| 倍 (z 面 1 枚なら水平反転・垂直保存)
 				gp_vec(p, pass, tv);
 				gp_pt(p, pass, rc);
-				sgn = gp_sign(pass);
+				sgn = gp_sign(p, pass);
 			}
 			const double rt = (rh[0] * tv[0]) + (rh[1] * tv[1]) + (rh[2] * tv[2]);
 			const double rr = (rh[0] * rc[0]) + (rh[1] * rc[1]) + (rh[2] * rc[2]);

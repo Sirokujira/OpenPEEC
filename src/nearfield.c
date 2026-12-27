@@ -175,7 +175,7 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 
 	for (int pass = 0; pass <= nimg; pass++) {
 		const int mir = pass;
-		const double sgn = (pass > 0) ? gp_sign(pass) : 1.0;
+		const double sgn = (pass > 0) ? gp_sign(p, pass) : 1.0;
 
 		// 電流セル : E の -j omega A 項と H
 		for (int k = 0; k < p->nseg; k++) {

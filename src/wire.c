@@ -1014,20 +1014,24 @@ int wire_build(peec_t *p, FILE *fp_log)
 	// 鏡像法は導体側の空間 (面 1 枚で半空間、2 枚で 1/4、3 枚で 1/8) でのみ
 	// 有効なので、はみ出す導体はエラーにする。
 	if (p->gp) {
-		for (int k = 0; k < p->ngp; k++) {
+		// side = 1 は平行な 2 枚目の面 (符号を反転して同じ判定に掛ける)
+		for (int ks = 0; ks < 2 * p->ngp; ks++) {
+			const int k = ks / 2, side = ks % 2;
+			if (side && (k != p->gppair)) continue;
 			const int a = p->gpax[k];
-			const double gc = p->gpc[k];
+			const double sd = side ? -1 : 1;
+			const double gc = side ? -(p->gpc[k] + p->gpd) : p->gpc[k];
 			for (int i = 0; i < p->nseg + p->nchg; i++) {
 				const seg_t *s = (i < p->nseg) ? &p->seg[i] : &p->chg[i - p->nseg];
 				double mz;
 				if (s->npv > 0) {
-					mz = s->pv[a];
+					mz = sd * s->pv[a];
 					for (int q = 1; q < s->npv; q++) {
-						if (s->pv[(3 * q) + a] < mz) mz = s->pv[(3 * q) + a];
+						if (sd * s->pv[(3 * q) + a] < mz) mz = sd * s->pv[(3 * q) + a];
 					}
 				}
 				else {
-					mz = (s->x1[a] < s->x2[a]) ? s->x1[a] : s->x2[a];
+					mz = (sd * s->x1[a] < sd * s->x2[a]) ? (sd * s->x1[a]) : (sd * s->x2[a]);
 					if (s->wid > 0) {
 						// リボンの横方向 (体積セルは厚み方向 nv = t x wv も) の広がり
 						double lo = fabs(0.5 * s->wid * s->wv[a]);
@@ -1044,15 +1048,24 @@ int wire_build(peec_t *p, FILE *fp_log)
 						mz -= lo;
 					}
 				}
+				if (side && (i < p->nseg) && (fabs(s->x2[a] - s->x1[a]) > 1e-9 * s->len)) {
+					printf("*** groundplane : conductors between two parallel planes must run parallel to them (%c)\n", 'x' + a);
+					return 1;
+				}
+				if (side && (mz < gc - p->nodetol)) {
+					printf("*** conductor above the second ground plane (%c = %.3e > %.3e)\n", 'x' + a, -mz, -gc);
+					return 1;
+				}
 				if (mz < gc - p->nodetol) {
 					printf("*** conductor below ground plane (%c = %.3e < %.3e)\n", 'x' + a, mz, gc);
 					fprintf(fp_log, "*** conductor below ground plane (%c = %.3e < %.3e)\n", 'x' + a, mz, gc);
 					return 1;
 				}
 			}
-			fprintf(fp_log, "ground plane : %c = %g (image method)\n", 'x' + a, gc);
+			fprintf(fp_log, "ground plane : %c = %g (image method)\n", 'x' + a, sd * gc);
 		}
-		if (p->ngp > 1) {
+		if (p->gppair >= 0) fprintf(fp_log, "ground planes : parallel pair, spacing %g m, %d images\n", p->gpd, gp_nimg(p));
+		else if (p->ngp > 1) {
 			fprintf(fp_log, "ground planes : %d orthogonal planes, %d images\n", p->ngp, (1 << p->ngp) - 1);
 		}
 	}

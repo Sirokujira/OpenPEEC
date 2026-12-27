@@ -737,10 +737,50 @@ sed '/^groundplane = y/d' "$WORK/corner_wire_cap.peec" > "$WORK/corner2_wire_cap
 run corner2_wire_cap.peec
 chk "corner2 C (3 images)" "$(getC)" 4.2958581e-13 0.001
 
-# 書き間違いは拒否されること : 平行な 2 面 (鏡像が無限級数)、座標の欠落、
+# 平行な 2 枚の地板 (stripline_gp.peec の先頭コメント (1) - (4))
+# gpser <長さ> <高さ> : 鏡像の級数 g(a) + Σ' ± g(d) (D = 25 mm、a = 10 um)
+gpser() {
+	awk -v l="$1" -v h="$2" '
+		function g(d,   t) {t = l / d; return log(t + sqrt((t * t) + 1)) - sqrt(1 + (1 / (t * t))) + (1 / t)}
+		BEGIN {D = 0.025; s = g(1e-5) - g(2 * h); for (k = 1; k <= 20000; k++) s += (2 * g(2 * k * D)) - g((2 * k * D) + (2 * h)) - g((2 * k * D) - (2 * h)); printf "%.12g", s}'
+}
+cp "$SRC/stripline_gp.peec" "$WORK/"
+run stripline_gp.peec
+g1=$(gpser 1 0.01)
+chk "2 planes L (series)" "$(getL)" "$(awk -v g="$g1" 'BEGIN {printf "%.12g", 2e-7 * g}')" 2e-5
+sed -e 's/^title = .*/&\ncapacitance = 1/' -e 's/ 5.8e7 8$/ 5.8e7 1/' -e '/^node = 2/d' -e 's/^port = .*/port = 1 0 50/' "$SRC/stripline_gp.peec" > "$WORK/gp2_cap.peec"
+run gp2_cap.peec
+chk "2 planes C (series)" "$(getC)" "$(awk -v g="$g1" 'BEGIN {printf "%.12g", 1 / (299792458 ^ 2 * 2e-7 * g)}')" 2e-5
+# 単位長さあたり : 長さ 1 m と 2 m の差 (端の効果は等しい)
+run stripline_gp.peec; l1=$(getL)
+sed -e 's/^node = 2 1 /node = 2 2 /' -e 's/^wire = 0 0 0.01 1 /wire = 0 0 0.01 2 /' "$SRC/stripline_gp.peec" > "$WORK/gp2_long.peec"
+run gp2_long.peec
+chk "2 planes Z0 (exact)" "$(awk -v a="$l1" -v b="$(getL)" 'BEGIN {printf "%.12g", (b - a) * 299792458}')" "$(awk 'BEGIN {P = 4 * atan2(1, 1); printf "%.12g", 59.9584916 * log(0.05 / (P * 1e-5) * sin(P * 0.4))}')" 5e-4
+# (4) 上下の入れ替え、遠い 2 枚目
+sed 's/ 0.01$/ 0.015/; s/ 0 0.01 / 0 0.015 /g' "$SRC/stripline_gp.peec" > "$WORK/gp2_flip.peec"
+run gp2_flip.peec
+chk "2 planes mirror" "$(getL)" "$l1" 2e-5
+sed 's/^groundplane = 0.025/groundplane = 1e4/' "$SRC/stripline_gp.peec" > "$WORK/gp2_far.peec"
+run gp2_far.peec
+chk "2 planes far = 1 plane" "$(getL)" "$(awk 'function g(d,   t) {t = 1 / d; return log(t + sqrt((t * t) + 1)) - sqrt(1 + (1 / (t * t))) + (1 / t)} BEGIN {printf "%.12g", 2e-7 * (g(1e-5) - g(0.02))}')" 2e-5
+gpbad=0
+for ed in 's/^groundplane = 0.025/groundplane = 0/' 's/^groundplane = 0.025/&\ngroundplane = 0.05/' 's/^groundplane = 0.025/groundplane = 0.009/' \
+          's/^node = 2 .*/node = 2 1 0 0.02/; s/1 0 0.01 1e-5/1 0 0.02 1e-5/' 's/^title = .*/&\ncapacitance = 1\nretardation = 1/'; do
+	sed "$ed" "$SRC/stripline_gp.peec" > "$WORK/gp_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 gp_bad.peec > gp_bad.out 2>&1) && gpbad=1
+	grep -q '\*\*\*.*ground' "$WORK/gp_bad.out" || gpbad=1
+done
+if [ "$gpbad" = 0 ]; then
+	printf "%-24s -> OK (5/5 malformed inputs rejected)\n" "2 planes guard"
+else
+	printf "%-24s -> NG\n" "2 planes guard" >&2
+	status=1
+fi
+
+# 書き間違いは拒否されること : 同じ位置の 2 面、座標の欠落、
 # 面の裏にはみ出す導体
 nbad=0
-for gpl in "groundplane = z 0.5" "groundplane = x" "groundplane = x 0.5"; do
+for gpl in "groundplane = z 0" "groundplane = x" "groundplane = x 0.5"; do
 	awk -v l="$gpl" '{print} /^groundplane = 0$/{print l}' "$SRC/wire_gp.peec" > "$WORK/gp_bad.peec"
 	if (cd "$WORK" && "$PEEC" -n 1 gp_bad.peec > gp_bad.out 2>&1); then :; else nbad=$((nbad + 1)); fi
 done
