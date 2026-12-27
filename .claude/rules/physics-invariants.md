@@ -185,6 +185,12 @@ z 面があれば θ ≤ 90°、x / y 面は裏 (r̂_a < 0) を 0、面上を台
 (`ff_region()`)。z 面 1 枚のときは演算が以前の z 専用の実装と同一 (出力は
 ビット一致を確認済み)。
 
+**斜めの面 (`groundplane = normal ...`)** : 面の反射を掛け合わせた群を `gp_group()` が表 (gpm) にし、`gp_pt` /
+`gp_vec` / `gp_sign` / `gp_nimg` が m をその番号として読む (ビットの部分集合ではない。ngp は 0 になる)。
+導体側の角度が π/n でなければ拒否する : 120 度のように群が有限でも、鏡像が導体側に入る角度がある。反射波の
+位相は −k (M r̂)·t。くさびの回転は対合ではないが、群が逆元を含み、逆元の符号は同じなので行列の対称性は保たれる
+(`oblique gp = rotated` / `oblique gp E tang H norm` / `wedge 60 L (5 images)` / `wedge 45 efficiency`)。
+
 M は等長変換かつ対合なので I(s₁, M s₂) = I(M s₁, s₂) が成り立ち、
 行列の対称性は保たれる (片側だけ鏡像を取ってよい根拠)。
 
@@ -642,7 +648,8 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
   7 乗を超えると角の座標が桁落ちして連立方程式が壊れる (`mtl bar Rs (exact)` が番人)。
 - **基板 (`mtl_sub`) の鏡像の係数は和が −1** : 打ち切った残りを最後の項に足す。捨てると地板で電荷が閉じず、
   εr が大きいときに C がずれる。L と Rs は基板の無い断面で解き、誘電損は C tanδ ではなく
-  tanδu (C − D) + tanδs D、D = εs ∂C/∂εs (`microstrip C (spectral)` / `microstrip loss weight` が番人)。
+  tanδu (C − D) + tanδs D、D = εs ∂C/∂εs (`microstrip C (spectral)` / `microstrip loss weight` が番人)。層が複数か埋め込みのときは
+  導体の**全**電荷を解くので、C には接する媒質の εr を掛けた自由電荷を使う (`microstrip layers` が番人)。
 - **誘電体の分散 (`tline_diel` / `mtl_diel`) は C の実部と損失を一緒に動かす** : C(f) = C + Cd h(f)、
   h(f0) = −j。Cd は一定 tanδ のときと同じ行列 (被覆があれば材料ごとの重み付き) で、C tanδ と取り違えると
   被覆のある断面がずれる。f → ∞ の C が正定値でなければ拒否する。

@@ -379,8 +379,70 @@ static double gp_shift(int i, double *w)
 	return h * (3 + ((q - 1) * sqrt(0.6)));
 }
 
+/*
+斜めの面 (groundplane = normal ...) : 面 n・x = d の反射 x -> x - 2 (n・x - d) n を全部掛け合わせた群を作る。
+
+鏡像法が有限個で閉じるのは、2 面の間の角度 (導体側) が π/n のとき (2 面で 2n - 1 個)。角度が π/n でなければ、
+群が有限でも (120 度など) 鏡像が導体側に入ってしまうので使えない。軸に垂直な面も同じ表に入れる。
+*/
+const char *gp_group(peec_t *p)
+{
+	double pl[6][4];
+	int np = 0;
+	if (p->gppair >= 0) return "an oblique plane cannot be combined with two parallel planes";
+	for (int k = 0; k < p->ngp; k++, np++) {
+		for (int c = 0; c < 3; c++) pl[np][c] = (c == p->gpax[k]) ? 1 : 0;
+		pl[np][3] = p->gpc[k];
+	}
+	for (int k = 0; k < p->ngo; k++, np++) memcpy(pl[np], p->gon[k], sizeof(pl[0]));
+	if (np > 3) return "at most 3 planes";
+	for (int i = 0; i < np; i++) {
+		for (int j = 0; j < i; j++) {
+			const double cs = -((pl[i][0] * pl[j][0]) + (pl[i][1] * pl[j][1]) + (pl[i][2] * pl[j][2]));
+			if (fabs(cs) > 1 - 1e-9) return "two planes are parallel";
+			const double q = PI / acos(cs);
+			if (fabs(q - floor(q + 0.5)) > 1e-6) return "the angle between two planes must be 180 / n degrees";
+		}
+	}
+	memset(p->gpm, 0, sizeof(p->gpm));
+	p->gpm[0][0] = p->gpm[0][4] = p->gpm[0][8] = p->gpm[0][12] = 1;
+	int ng = 1;
+	for (int g = 0; g < ng; g++) {
+		for (int k = 0; k < np; k++) {
+			// 面 k の反射 x 変換 g
+			double t[13];
+			const double *a = p->gpm[g], *n = pl[k];
+			for (int c = 0; c < 4; c++) {
+				double v[3];
+				for (int r = 0; r < 3; r++) v[r] = (c < 3) ? a[(3 * r) + c] : a[9 + r];
+				const double h = (n[0] * v[0]) + (n[1] * v[1]) + (n[2] * v[2]) - ((c == 3) ? n[3] : 0);
+				for (int r = 0; r < 3; r++) *((c < 3) ? &t[(3 * r) + c] : &t[9 + r]) = v[r] - (2 * h * n[r]);
+			}
+			t[12] = -a[12];
+			int same = 0;
+			for (int q = 0; (q < ng) && !same; q++) {
+				double d = 0, e = 0;
+				for (int c = 0; c < 9; c++) d = fmax(d, fabs(t[c] - p->gpm[q][c]));
+				for (int c = 9; c < 12; c++) e = fmax(e, fabs(t[c] - p->gpm[q][c]) - (1e-6 * (fabs(t[c]) + fabs(p->nodetol))));
+				if (d > 1e-5) continue;
+				if (e > 0) return "the planes do not meet in one point or line (infinitely many images)";
+				same = 1;
+			}
+			if (same) continue;
+			if (ng >= GP_MAXGRP) return "too many images (the angle between the planes is too small)";
+			memcpy(p->gpm[ng++], t, sizeof(t));
+		}
+	}
+	p->ngimg = ng - 1;
+	memcpy(p->gon, pl, (size_t)np * sizeof(pl[0]));       // 以後は全部の面を gon で持つ
+	p->ngo = np;
+	p->ngp = 0;
+	return NULL;
+}
+
 int gp_nimg(const peec_t *p)
 {
+	if (p->ngimg > 0) return p->ngimg;
 	return p->gp ? (((1 << p->ngp) * ((p->gppair >= 0) ? ((2 * GP_NSHIFT) + 1) : 1)) - 1) : 0;
 }
 
@@ -398,6 +460,7 @@ double gp_zcut(const peec_t *p)
 
 double gp_sign(const peec_t *p, int m)
 {
+	if (p->ngimg > 0) return p->gpm[m][12];
 	int c = 0;
 	double w = 1;
 	if ((m >> p->ngp) > 0) gp_shift(((m >> p->ngp) + 1) / 2, &w);
@@ -411,6 +474,11 @@ double gp_sign(const peec_t *p, int m)
 
 void gp_pt(const peec_t *p, int m, double *x)
 {
+	if (p->ngimg > 0) {
+		gp_vec(p, m, x);
+		for (int c = 0; c < 3; c++) x[c] += p->gpm[m][9 + c];
+		return;
+	}
 	for (int k = 0; k < p->ngp; k++) {
 		if ((m >> k) & 1) {
 			const int a = p->gpax[k];
@@ -426,6 +494,11 @@ void gp_pt(const peec_t *p, int m, double *x)
 
 void gp_vec(const peec_t *p, int m, double *v)
 {
+	if (p->ngimg > 0) {
+		const double *a = p->gpm[m], u[3] = {v[0], v[1], v[2]};
+		for (int c = 0; c < 3; c++) v[c] = (a[3 * c] * u[0]) + (a[(3 * c) + 1] * u[1]) + (a[(3 * c) + 2] * u[2]);
+		return;
+	}
 	for (int k = 0; k < p->ngp; k++) {
 		if ((m >> k) & 1) {
 			v[p->gpax[k]] = -v[p->gpax[k]];

@@ -38,7 +38,7 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 #define FN_VFTRAN "vftran.csv"
 #define VF_MAXPOLE 200               // vectfit の極の数の上限
 #define PW_MAX 8                  // planewave の行 (同時入射の波) の上限
-#define PW_WMAX (8 * PW_MAX)      // 地板 (3 面まで) の反射波を含む波の数の上限
+#define PW_WMAX (GP_MAXGRP * PW_MAX)    // 地板 (3 面まで) の反射波を含む波の数の上限
 
 // 数学・物理定数 (自前マクロ : <math.h> の M_PI には依存しない)
 #define PI   (4.0 * atan(1.0))
@@ -247,6 +247,8 @@ typedef struct {
 //   mtl_tand = tanδ
 #define MTL_MAXN 8
 #define MTL_MAXLAY 4                 // mtl_coat の層の数の上限
+#define GP_MAXGRP    48          // 斜めの地板の反射の群の大きさの上限
+#define MTL_MAXSUB   8           // mtl_sub の層の数の上限
 typedef struct {
 	int    n;                     // 信号導体の数
 	int    *node;                 // [2*n+2] a1 b1 a2 b2 ... 基準1 基準2
@@ -271,7 +273,8 @@ typedef struct {
 	double tandc;                 // 被覆の tanδ の最大値 (tand と違う層があれば tand と違う値)
 	int    ntandl;                // mtl_tand に書いた層の tanδ の数
 	double tandl[MTL_MAXLAY];     // 層ごとの tanδ (mtl_tand の 2 個目から、省略した層は前の値と同じ)
-	double sub[3];                // mtl_sub : 地板の上の誘電体の層の厚さ (0 = 無い)、比誘電率、tanδ (mtl_bar だけ)
+	int    nsub;                  // mtl_sub の行数 (0 = 基板なし)
+	double sub[MTL_MAXSUB][3];    // mtl_sub : 地板から順に誘電体の層の厚さ、比誘電率、tanδ (mtl_bar だけ)
 	int    usecd;                 // 1 = 誘電損は材料ごとの重み付き (cd)、0 = C tanδ
 	double er, sig, sigr;         // 比誘電率、導電率 (信号導体、基準導体。0 = 損失なし)
 	int    off;                   // 端子電流の未知数の先頭 (端 1 が off + i、端 2 が off + n + i)
@@ -368,6 +371,10 @@ typedef struct {
 	int    gpax[3];
 	double gpc[3];
 	int    gppair;                // 平行な 2 枚目の面がある面の番号 (-1 = 無い)
+	int    ngo;                   // groundplane = normal ... の行数 (0 = 全部軸に垂直)
+	double gon[3][4];             // その単位法線 (導体側を向く) と原点からの距離
+	int    ngimg;                 // 斜めの面があるときの鏡像の数 (gp_group が作る。0 = 使わない)
+	double gpm[GP_MAXGRP][13];    // 鏡像の変換 x -> M x + t (M 9 個、t 3 個) と符号
 	double gpd;                   // その間隔 (2 枚目は gpc + gpd)
 	int    ffnth, ffnph;          // farfield = 分割数theta 分割数phi (0 = 無効)
 	int    nnf;                   // nearfield = ... の行数 (0 = 無効)
@@ -513,6 +520,7 @@ double hmat_memory_mb(const struct hmat_t *h);
 double hmat_dense_mb(int n);
 
 // partial.c
+const char *gp_group(peec_t *p);                        // 斜めの地板 : 反射の群を作る (作れなければ理由)
 int    gp_nimg(const peec_t *p);                       // 鏡像の個数 2^ngp (2 GP_NSHIFT + 1) - 1 (平行な面が無ければ 2^ngp - 1)
 double gp_zcut(const peec_t *p);                       // 平行な 2 面 : 静的な鏡像の級数を切った高さ Z
 void   gp_mode(double D, double zc, double kw, double rho, double z, double zs, d_complex_t gd[3], d_complex_t gn[3]);

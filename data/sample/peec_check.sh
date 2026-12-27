@@ -3272,6 +3272,14 @@ mtlsub() {
 } > "$WORK/mtl_sub1.txt"
 mtlsub "0 1.1e-3 1e-3 0.2e-3 2e-3 1.4e-3 1e-3 0.2e-3" "mtl_sub = 1e-3 3" 3 0 > "$WORK/mtl_sub2.txt"
 mtlsub "0 1.1e-3 1e-3 0.2e-3 2e-3 1.4e-3 1e-3 0.2e-3" "" 3 0 >> "$WORK/mtl_sub2.txt"
+# 層が複数、層の中の配線 : 帯の高さ、層の数、(厚さ、εr) ...
+for l in "1e-3 2 1e-3 4.4 5e-4 3" "1e-3 2 4e-4 10 6e-4 2.2" "6e-4 1 1e-3 4.4" "6e-4 3 3e-4 2 5e-4 6 3e-4 3"; do
+	set -- $l
+	ys=$1; shift 2; sub=
+	while [ $# -gt 0 ]; do sub="${sub}mtl_sub = $1 $2
+"; shift 2; done
+	echo "$l $(mtlsub "0 $(awk -v y=$ys 'BEGIN {printf "%.10e", y + 5e-8}') 1e-3 1e-7" "$sub" 1 0 1)"
+done > "$WORK/mtl_sub3.txt"
 set -- $(awk '
 	function chk(k, a, b,   e) {e = (a / b) - 1; if (e < 0) e = -e; if (!(e <= mx[k])) mx[k] = e; nn[k]++}
 	# ∫ J_2i J_2j / (x (1 + er coth(2 x h/w))) dx を [0, 60] で求め、その先は漸近形 (±1/(π x²)) で足す
@@ -3285,26 +3293,38 @@ set -- $(awk '
 		}
 		for (i = 1; i <= np; i++) for (m = 0; m < NB; m++) {t = 0; for (k = 0; k < 100; k++) t += cos((2 * m * (k + 0.5) * PI / 100) - (X[i] * sin((k + 0.5) * PI / 100))); J[m,i] = t / 100}
 	}
+	# 帯の下と上のアドミタンスの和 (βε0 で規格化)。NL 層 (HL, EL)、帯は YS、er > 0 なら 1 層だけの厚さ 1 mm
+	function th(x) {return (x > 300) ? 1 : ((1 - exp(-2 * x)) / (1 + exp(-2 * x)))}
+	function adm(b, er,   l, y, t, yl, yu, a, c) {
+		if (er > 0) return 1 + (er / th(b * 1e-3));
+		y = 0; yl = 0;
+		for (l = 1; l <= NL; l++) {a = y; c = y + HL[l]; y = c; if (a > YS - 1e-9) continue; if (c > YS) c = YS; t = th(b * (c - a)); yl = (l == 1) ? (EL[l] / t) : (EL[l] * (yl + (EL[l] * t)) / (EL[l] + (yl * t)))}
+		yu = 1;
+		for (l = NL; l >= 1; l--) {a = y - HL[l]; c = y; y = a; if (c < YS + 1e-9) continue; if (a < YS) a = YS; t = th(b * (c - a)); yu = EL[l] * (yu + (EL[l] * t)) / (EL[l] + (yu * t))}
+		return yl + yu
+	}
 	function cap(w, er,   i, j, k, g, a, c, f) {
-		for (i = 0; i < NB; i++) {for (j = 0; j < NB; j++) a[i,j] = ((((i + j) % 2) ? -1 : 1) / (PI * LIM * (1 + er))); a[i,NB] = (i == 0) ? 1 : 0}
+		for (i = 0; i < NB; i++) {for (j = 0; j < NB; j++) a[i,j] = ((((i + j) % 2) ? -1 : 1) / (PI * LIM * adm(1e9, er))); a[i,NB] = (i == 0) ? 1 : 0}
 		for (k = 1; k <= np; k++) {
-			g = 4 * X[k] * 1e-3 / w; g = (g > 600) ? 1 : ((1 + exp(-g)) / (1 - exp(-g))); g = W[k] / (X[k] * (1 + (er * g)));
+			g = W[k] / (X[k] * adm(2 * X[k] / w, er));
 			for (i = 0; i < NB; i++) for (j = 0; j < NB; j++) a[i,j] += g * J[i,k] * J[j,k]
 		}
 		for (i = NB - 1; i > 0; i--) for (k = 0; k < i; k++) {f = a[k,i] / a[i,i]; for (j = 0; j <= NB; j++) a[k,j] -= f * a[i,j]}
 		return PI * 8.8541878128e-12 * a[0,NB] / a[0,0]
 	}
-	BEGIN {PI = 4 * atan2(1, 1); NB = 4; LIM = 60; setup(); mx[1] = mx[2] = mx[3] = 0}
+	BEGIN {PI = 4 * atan2(1, 1); NB = 4; LIM = 60; setup(); mx[1] = mx[2] = mx[3] = mx[4] = 0}
 	NR == FNR {c = cap($1, $2); d = (cap($1, $2 * 1.001) - cap($1, $2 * 0.999)) / 0.002; chk(1, $5, c); chk(2, $6, ($3 * (c - d)) + ($4 * d)); next}
-	{for (i = 1; i <= 3; i++) if (FNR == 1) v[i] = $i; else chk(3, v[i], $i)}
-	END {printf "%d %.3e %d %.3e %d %.3e\n", nn[1], mx[1], nn[2], mx[2], nn[3], mx[3]}' "$WORK/mtl_sub1.txt" "$WORK/mtl_sub2.txt")
+	FILENAME ~ /sub2/ {for (i = 1; i <= 3; i++) if (FNR == 1) v[i] = $i; else chk(3, v[i], $i); next}
+	{YS = $1; NL = $2; for (i = 1; i <= NL; i++) {HL[i] = $(1 + (2 * i)); EL[i] = $(2 + (2 * i))} chk(4, $(NF - 1), cap(1e-3, 0))}
+	END {printf "%d %.3e %d %.3e %d %.3e %d %.3e\n", nn[1], mx[1], nn[2], mx[2], nn[3], mx[3], nn[4], mx[4]}' "$WORK/mtl_sub1.txt" "$WORK/mtl_sub2.txt" "$WORK/mtl_sub3.txt")
 tlok "microstrip C (spectral)" "$1" 6 "$2" 1e-4
 tlok "microstrip loss weight" "$3" 6 "$4" 2e-4
 tlok "microstrip er = air er" "$5" 3 "$6" 1e-8
+tlok "microstrip layers" "$7" 4 "$8" 5e-4
 mtlbad=0
 cp "$SRC/mtl_sub.peec" "$WORK/"
 run mtl_sub.peec
-for ed in 's/^mtl_sub = .*/mtl_sub = 1.1e-3 4.4/' 's/^mtl_sub = .*/mtl_sub = 0 4.4/' 's/^mtl_sub = .*/mtl_sub = 1e-3 0.5/' 's/^mtl_sub = .*/mtl_sub = 1e-3/' 's/^mtl_ref = .*/mtl_ref = bar 0 3e-3 1e-3 1e-3/' \
+for ed in 's/^mtl_sub = .*/mtl_sub = 1.02e-3 4.4/' 's/^mtl_sub = .*/mtl_sub = 0 4.4/' 's/^mtl_sub = .*/mtl_sub = 1e-3 0.5/' 's/^mtl_sub = .*/mtl_sub = 1e-3/' 's/^mtl_ref = .*/mtl_ref = bar 0 3e-3 1e-3 1e-3/' \
           's/^mtl_bar = .*/mtl_wire = 0 2e-3 1e-4 1e-3 2e-3 1e-4/'; do
 	sed "$ed" "$SRC/mtl_sub.peec" > "$WORK/mtl_bad.peec"
 	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
@@ -3417,6 +3437,66 @@ set -- $(awk -F, 'function ab(x) {return (x < 0) ? -x : x}
 		t = sqrt((v[1,3,5] ^ 2) + (v[1,3,6] ^ 2) + (v[1,3,7] ^ 2) + (v[1,3,8] ^ 2)) / v[1,3,17]; u = sqrt((v[2,3,5] ^ 2) + (v[2,3,6] ^ 2) + (v[2,3,7] ^ 2) + (v[2,3,8] ^ 2)) / v[2,3,17]; printf "%.3e %.3e\n", mx, (t > u) ? t : u}' "$WORK/plates_s0.csv" "$WORK/plates_s1.csv")
 tlok "plates low f = static" 4 4 "$1" 1e-4
 tlok "plates E tangential = 0" 2 2 "$2" 1e-4
+
+# 斜めの地板 (oblique_gp.peec の先頭コメント (1) - (5))
+cp "$SRC/oblique_gp.peec" "$WORK/"
+run oblique_gp.peec
+set -- $(awk -F, 'NR > 1 {
+		if ($3 == 0) {nx = 0; ny = 1} else if ((($2 - $3) ^ 2) < 1e-18) {nx = sqrt(0.5); ny = -nx} else next;
+		er = (nx * $5) + (ny * $7); ei = (nx * $6) + (ny * $8);
+		t = (($5 - (nx * er)) ^ 2) + (($6 - (nx * ei)) ^ 2) + (($7 - (ny * er)) ^ 2) + (($8 - (ny * ei)) ^ 2) + ($9 ^ 2) + ($10 ^ 2);
+		h = (((nx * $11) + (ny * $13)) ^ 2) + (((nx * $12) + (ny * $14)) ^ 2);
+		if (!(sqrt(t) <= m * $17)) m = sqrt(t) / $17; if (!(sqrt(h) <= m * $18)) m = sqrt(h) / $18; n++
+	} END {printf "%d %.3e\n", n, m}' "$WORK/nearpw.csv")
+tlok "oblique gp E tang H norm" "$1" 5 "$2" 1e-6
+# (1) 回転。obrot <回転するか> : ダイポール + 直交する 2 枚
+obrot() {
+	awk -v on="$1" '
+		function rot(x, y, z,   a, b, u, v, w) {a = on * 25 * PI / 180; b = on * 40 * PI / 180; u = (x * cos(a)) - (y * sin(a)); v = (x * sin(a)) + (y * cos(a)); X = u; Y = (v * cos(b)) - (z * sin(b)); Z = (v * sin(b)) + (z * cos(b)); return sprintf("%.15g %.15g %.15g", X, Y, Z)}
+		BEGIN {
+			PI = 4 * atan2(1, 1);
+			print "OpenPEEC 1 0\ntitle = rotated corner\ncapacitance = 1\nretardation = 1";
+			if (on) printf "groundplane = normal %s 0\ngroundplane = normal %s 0.1\n", rot(1, 0, 0), rot(0, 0, 1); else print "groundplane = x 0\ngroundplane = z 0.1";
+			printf "node = 1 %s\nnode = 2 %s\n", rot(0.2, 0, 0.3), rot(0.2, 0.02, 0.3);
+			printf "wire = %s ", rot(0.2, -0.23, 0.35); printf "%s 1e-3 5.8e7 6\n", rot(0.2, 0, 0.3); printf "wire = %s ", rot(0.2, 0.02, 0.3); printf "%s 1e-3 5.8e7 6\n", rot(0.2, 0.25, 0.3);
+			t = 1.2; q = 0.5; rot(sin(t) * cos(q), sin(t) * sin(q), cos(t)); th = atan2(sqrt((X * X) + (Y * Y)), Z); ph = atan2(Y, X);
+			rot(cos(t) * cos(q), cos(t) * sin(q), -sin(t));
+			printf "planewave = %.15g %.15g 1 %.15g\n", th * 180 / PI, ph * 180 / PI, (cos(th) * ((X * cos(ph)) + (Y * sin(ph)))) - (Z * sin(th));
+			printf "planewave = %.15g %.15g 2 %.15g\n", th * 180 / PI, ph * 180 / PI, (Y * cos(ph)) - (X * sin(ph));
+			printf "nearfield = %s ", rot(0.3, 0.1, 0.5); printf "%s 0 0 0\nport = 2 1 50\nfrequency = 3e8 3e8 0\nend\n", rot(0.3, 0.1, 0.5)
+		}' > "$WORK/obl_rot.peec"
+	run obl_rot.peec
+	echo $(awk -F, 'NR == 2 {print $3, $4}' "$csv") $(awk -F, 'NR == 2 {print $3, $4}' "$WORK/pw.csv") $(awk -F, 'NR == 2 {print $17, $18}' "$WORK/near.csv") $(awk -F, 'NR == 2 {print $17, $18}' "$WORK/nearpw.csv")
+}
+set -- $(obrot 0) $(obrot 1)
+set -- $(echo "$@" | awk '{n = NF / 2; for (i = 1; i <= n; i++) {e = ($i / $(i + n)) - 1; if (e < 0) e = -e; if (!(e <= m)) m = e} printf "%d %.3e\n", n, m}')
+tlok "oblique gp = rotated" "$1" 8 "$2" 1e-7
+# (2) 60 度のくさび (縁 = x 軸)。線は高さ方向 25 度、縁から 10 mm
+awk 'BEGIN {PI = 4 * atan2(1, 1); y = 0.01 * cos(25 * PI / 180); z = 0.01 * sin(25 * PI / 180); printf "OpenPEEC 1 0\ntitle = wire in a 60 degree wedge\ncapacitance = 1\ngroundplane = 0\ngroundplane = normal 0 %.15g -0.5 0\nnode = 1 0 %.15g %.15g\nwire = 0 %.15g %.15g 1 %.15g %.15g 1e-5 5.8e7 1\nport = 1 0 50\nfrequency = 1e6 1e6 0\nend\n", sqrt(0.75), y, z, y, z, y, z}' > "$WORK/obl_w.peec"
+run obl_w.peec
+obc=$(getC)
+sed -e 's/^capacitance = 1/capacitance = 0/' -e 's/^wire = .*/&\nresistor = 2 0 1e-9/' "$WORK/obl_w.peec" | awk '/^node = 1/ {print; printf "node = 2 1 %s %s\n", $5, $6; next} {print}' > "$WORK/obl_l.peec"
+run obl_l.peec
+set -- $(awk 'function g(d,   t) {t = 1 / d; return log(t + sqrt((t * t) + 1)) - sqrt(1 + (1 / (t * t))) + (1 / t)}
+	BEGIN {PI = 4 * atan2(1, 1); a0 = 25 * PI / 180; s = g(1e-5); for (k = 0; k < 3; k++) {if (k) s += g(0.02 * sin(k * PI / 3)); s -= g(0.02 * sin((((2 * k * PI / 3) - (2 * a0)) / 2 < 0) ? ((2 * a0) - (2 * k * PI / 3)) / 2 : ((2 * k * PI / 3) - (2 * a0)) / 2))} printf "%.12g %.12g\n", 2e-7 * s, 1 / (299792458 ^ 2 * 2e-7 * s)}')
+chk "wedge 60 L (5 images)" "$(getL)" "$1" 2e-5
+chk "wedge 60 C (5 images)" "$obc" "$2" 2e-5
+# (4) 全放射電力 = 入力電力 (損失の無い導体)
+sed -e 's/ 5.8e7 8$/ 1e12 8/' -e '/^planewave/d' -e '/^nearfield/d' -e 's/^frequency/farfield = 36 48\n&/' "$SRC/oblique_gp.peec" > "$WORK/obl_f.peec"
+run obl_f.peec
+chk "wedge 45 efficiency" "$(sed -n 's/^farfield :.*eff = \([0-9.eE+-]*\).*/\1/p' "$log" | tail -1)" 1 0.005
+gpbad=0
+for ed in 's/normal 1 -1 0 0/normal 1 -2 0 0/' 's/normal 1 -1 0 0/normal 0 -1 0 -1/' 's/normal 1 -1 0 0/normal 0 0 0 0/' 's/normal 1 -1 0 0/normal 1 -1 0/' 's/normal 1 -1 0 0/normal 1 -1 0 0.5/' 's/^groundplane = normal 1 .*/&\ngroundplane = normal -1 0 0 -1/' 's/normal 0 1 0 0/normal 1 1.7320508075688772 0 0/'; do
+	sed "$ed" "$SRC/oblique_gp.peec" > "$WORK/gp_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 gp_bad.peec > gp_bad.out 2>&1) && gpbad=1
+	grep -q '\*\*\*.*ground' "$WORK/gp_bad.out" || gpbad=1
+done
+if [ "$gpbad" = 0 ]; then
+	printf "%-24s -> OK (7/7 unusable planes rejected)\n" "oblique gp guard"
+else
+	printf "%-24s -> NG\n" "oblique gp guard" >&2
+	status=1
+fi
 
 # (cg) 円筒・円錐台の面導体 (tube)。tube_dc.peec の先頭コメント (1) - (4)
 echo "--- curved surfaces (tube)"

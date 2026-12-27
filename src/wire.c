@@ -19,6 +19,11 @@ wire.c
 
 #include "peec.h"
 
+static double dotn(const double *a, const double *b)
+{
+	return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+}
+
 static double dist3(const double *a, const double *b)
 {
 	const double dx = a[0] - b[0];
@@ -1063,6 +1068,33 @@ int wire_build(peec_t *p, FILE *fp_log)
 				}
 			}
 			fprintf(fp_log, "ground plane : %c = %g (image method)\n", 'x' + a, sd * gc);
+		}
+		for (int k = 0; (p->ngimg > 0) && (k < p->ngo); k++) {
+			const double *n = p->gon[k];
+			for (int i = 0; i < p->nseg + p->nchg; i++) {
+				const seg_t *s = (i < p->nseg) ? &p->seg[i] : &p->chg[i - p->nseg];
+				double mz = fmin(dotn(n, s->x1), dotn(n, s->x2));
+				if (s->npv > 0) {
+					mz = dotn(n, s->pv);
+					for (int q = 1; q < s->npv; q++) mz = fmin(mz, dotn(n, &s->pv[3 * q]));
+				}
+				else if (s->wid > 0) {
+					mz -= fabs(0.5 * s->wid * dotn(n, s->wv));
+					if (s->vol) {
+						double t[3], nv[3];
+						for (int c = 0; c < 3; c++) t[c] = (s->x2[c] - s->x1[c]) / s->len;
+						nv[0] = (t[1] * s->wv[2]) - (t[2] * s->wv[1]);
+						nv[1] = (t[2] * s->wv[0]) - (t[0] * s->wv[2]);
+						nv[2] = (t[0] * s->wv[1]) - (t[1] * s->wv[0]);
+						mz -= fabs(0.5 * s->thick * dotn(n, nv));
+					}
+				}
+				if (mz < n[3] - p->nodetol) {
+					printf("*** conductor below ground plane (normal %g %g %g : %.3e < %.3e)\n", n[0], n[1], n[2], mz, n[3]);
+					return 1;
+				}
+			}
+			fprintf(fp_log, "ground plane : normal %g %g %g, distance %g (image method, %d images in total)\n", n[0], n[1], n[2], n[3], p->ngimg);
 		}
 		if (p->gppair >= 0) fprintf(fp_log, "ground planes : parallel pair, spacing %g m, %d images\n", p->gpd, gp_nimg(p));
 		else if (p->ngp > 1) {

@@ -443,14 +443,15 @@ int input_data(FILE *fp, peec_t *p)
 			e->bar = 1;
 		}
 		else if (!strcmp(strkey, "mtl_sub")) {
-			// mtl_sub = 厚さ εr [tanδ] (地板の上の基板。mtl_bar の導体は基板の上面以上に置く)
+			// mtl_sub = 厚さ εr [tanδ] (地板の上の誘電体の層。繰り返すと上へ重なる)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
-			if ((e == NULL) || (ntoken < 4) || (ntoken > 5) || !(atof(token[2]) > 0) || !(atof(token[3]) >= 1) ||
+			if ((e == NULL) || (e->nsub >= MTL_MAXSUB) || (ntoken < 4) || (ntoken > 5) || !(atof(token[2]) > 0) || !(atof(token[3]) >= 1) ||
 			    ((ntoken == 5) && !(atof(token[4]) >= 0))) {
 				printf(errfmt2, strkey);
 				return 1;
 			}
-			for (int i = 2; i < ntoken; i++) e->sub[i - 2] = atof(token[i]);
+			for (int i = 2; i < ntoken; i++) e->sub[e->nsub][i - 2] = atof(token[i]);
+			e->nsub++;
 		}
 		else if (!strcmp(strkey, "mtl_ref")) {
 			// mtl_ref = plane / wire x y r / shield R [厚さ] / bar x y w t (基準導体)
@@ -1264,6 +1265,22 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "groundplane")) {
 			// groundplane = z0            (z = z0 の面 : 従来の書き方)
 			// groundplane = x|y|z c       (軸に垂直な面。互いに直交する 3 枚まで)
+			// groundplane = normal nx ny nz d   (斜めの面 n・r = d、導体は n・r >= d の側)
+			if (!strcmp(token[2], "normal")) {
+				const double nx = (ntoken == 7) ? atof(token[3]) : 0, ny = (ntoken == 7) ? atof(token[4]) : 0, nz = (ntoken == 7) ? atof(token[5]) : 0;
+				const double r = sqrt((nx * nx) + (ny * ny) + (nz * nz));
+				if (!(r > 0) || (p->ngo >= 3)) {
+					printf(errfmt2, "groundplane");
+					return 1;
+				}
+				p->gon[p->ngo][0] = nx / r;
+				p->gon[p->ngo][1] = ny / r;
+				p->gon[p->ngo][2] = nz / r;
+				p->gon[p->ngo][3] = atof(token[6]) / r;
+				p->ngo++;
+				p->gp = 1;
+				continue;
+			}
 			int ax = 2;
 			double c;
 			if (!strcmp(token[2], "x") || !strcmp(token[2], "y") || !strcmp(token[2], "z")) {
@@ -1441,6 +1458,13 @@ int input_data(FILE *fp, peec_t *p)
 	if (p->compress && ((p->nwire + p->nplate + p->npanel) <= 0)) {
 		printf("%s\n", "*** compression = 1 requires conductor geometry (wire/bar/plate/quad/disk)");
 		return 1;
+	}
+	if (p->ngo > 0) {
+		const char *why = gp_group(p);
+		if (why != NULL) {
+			printf("*** groundplane : %s\n", why);
+			return 1;
+		}
 	}
 	// 平行な 2 面 : 外へは放射せず、外からの平面波も入らない (垂直なセルは遅延ありのときだけ。wire.c)
 	if (p->gppair >= 0) {

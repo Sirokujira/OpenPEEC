@@ -413,6 +413,10 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 			for (int k = 0; k < p->ngp; k++) {
 				if (pts[(3 * ip) + p->gpax[k]] < p->gpc[k]) below = 1;
 			}
+			for (int k = 0; (p->ngimg > 0) && (k < p->ngo); k++) {
+				const double *n = p->gon[k], *x = &pts[3 * ip];
+				if ((n[0] * x[0]) + (n[1] * x[1]) + (n[2] * x[2]) < n[3] - p->nodetol) below = 1;
+			}
 			ip++;
 		}
 		}

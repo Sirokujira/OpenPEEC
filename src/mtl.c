@@ -238,8 +238,8 @@ const char *mtl_check(mtl_t *e)
 		e->nwx = n;
 	}
 	else if (e->ref == 4) return "mtl_ref = bar needs mtl_bar";
-	if ((e->sub[0] > 0) && (!e->bar || (e->ref != 1))) return "mtl_sub needs mtl_bar and mtl_ref = plane";
-	e->usecd = (e->ncoat > 0) || (e->sub[0] > 0);
+	if ((e->nsub > 0) && (!e->bar || (e->ref != 1))) return "mtl_sub needs mtl_bar and mtl_ref = plane";
+	e->usecd = (e->ncoat > 0) || (e->nsub > 0);
 	if ((e->nwx > 0) || (e->ref > 0)) {
 		if (e->nwx == 0) return "mtl_ref needs mtl_wire";
 		if (e->ref == 0) return "mtl_wire needs mtl_ref";
@@ -252,7 +252,9 @@ const char *mtl_check(mtl_t *e)
 	else if ((e->er != 1) || (e->sig > 0) || (e->ncoat > 0) || e->skin) return "mtl_er / mtl_sigma / mtl_coat / mtl_skin need mtl_wire";
 	if ((e->ncoat == 0) && (e->tandc != e->tand)) return "mtl_tand : the second value (coating) needs mtl_coat";
 	if ((e->ncoat > 0) && (e->ntandl > e->nlay)) return "mtl_tand : more values than layers of mtl_coat";
-	if (e->sub[2] > e->tandc) e->tandc = e->sub[2];
+	for (int i = 0; i < e->nsub; i++) {
+		if (e->sub[i][2] > e->tandc) e->tandc = e->sub[i][2];
+	}
 	if (!e->setl) return "mtl_l is missing";
 	if (!e->setc) return "mtl_c is missing";
 	for (int i = 0; i < n; i++) {

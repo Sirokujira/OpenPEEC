@@ -90,6 +90,11 @@ static double ff_region(const peec_t *p, const double rh[3])
 		if (rh[a] < -1e-12) return 0;
 		if (rh[a] <= 1e-12) w *= 0.5;
 	}
+	for (int k = 0; (p->ngimg > 0) && (k < p->ngo); k++) {
+		const double *n = p->gon[k], h = (n[0] * rh[0]) + (n[1] * rh[1]) + (n[2] * rh[2]);
+		if (h < -1e-9) return 0;
+		if (h <= 1e-9) w *= 0.5;
+	}
 	return w;
 }
 

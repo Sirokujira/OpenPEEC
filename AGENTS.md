@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、408 判定)
+# 検証 (解析解・文献値との比較、415 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 408 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 415 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -188,6 +188,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
    **加算**)。平行な 2 面 (1 組) は、近い鏡像を 1 つずつ、遠い鏡像を倍々の区間の
    Gauss 求積で足す (重みは `gp_sign` に入る)。遅延ありでは鏡像を
    静的 (kw = 0) のまま足し、G(k) − G(0) を導波モードの和 (gpmode.c) で足す。垂直な電流は遅延ありのときだけ。
+   斜めの面は反射の群の表 (`gp_group()`) を使う。鏡像の番号 m はビットではなくなるので、m の
+   ビットを直接見るコードを増やさない (`oblique gp = rotated` / `oblique gp E tang H norm` / `wedge 60 L (5 images)`)。
    (`2 planes L (series)` / `2 planes Z0 (exact)` / `2 planes guard` / `plates post Z (Hankel)` /
    `plates horizontal Z21` / `plates TEM velocity` / `plates low f = static`)
    (`wire-gp L (images)` / `wire-gp C (to plane)` / `monopole = dipole/2` —
@@ -317,8 +319,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     角線・箔 (`mtl_bar`) は辺ごとの境界要素。角の電荷密度は d^{-1/3} なので要素を角へ 5 乗で寄せ (強めると桁落ちで
     壊れる)、Rs の ∮ js² は要素内の分布の補正と、ns / ns/2 の 2 格子からの -5/3 次の補外で求める。
     (`mtl bar L R (exact)` / `mtl bar Rs (exact)` / `mtl bar strips (K/K')` / `mtl bar L C` / `mtl bar guard`)
-    基板 (`mtl_sub`) は反射係数の等比級数の鏡像で C だけに効かせる (L と Rs は基板の無い断面)。係数の和は −1。
-    (`microstrip C (spectral)` / `microstrip loss weight` / `microstrip er = air er` / `microstrip guard`)
+    基板 (`mtl_sub`) は反射係数の等比級数の鏡像で C だけに効かせる (L と Rs は基板の無い断面)。係数の和は −1。層が複数か配線が層の中
+    なら、界面の分極電荷も未知数にする (`lay_cap()`。C は自由電荷 = 接する媒質の ε × 全電荷から)。
+    (`microstrip C (spectral)` / `microstrip loss weight` / `microstrip er = air er` / `microstrip layers` / `microstrip guard`)
     絶縁被覆 (`mtl_coat`) は多重極の半径を被覆の外半径に取り、反射係数 Γ_k を掛ける。C だけに
     効かせ、L と Rs は裸の断面で解く。
     (`mtl coat coax C and G` / `mtl coat limits` / `mtl coat C (CSM)` / `mtl coat G (CSM)` /
@@ -549,8 +552,8 @@ Touchstone 2.0 の `peec.ts` も書き、全ポートの基準抵抗を `[Refere
   すると節点電位 = セル平均の回路解釈が成り立たない)。面導体・体積セル・誘電体・
   圧縮とは併用不可 (近傍界は傾斜関数の電流も電荷サブセルの求積点で積分する)。独立実装の `tools/basis_study.py` で検討を再現できる。
   Xin はデルタギャップのギャップ容量で対数的に増えるので収束判定に使わない。
-- 地板 (`groundplane`) は軸に垂直な無限 PEC 面で、互いに直交する 3 枚まで
-  (斜めの面は不可。平行な 2 面は 1 組、垂直な導体は retardation = 1 のみ)。積分回数は 2^面数 倍になるが未知数は
+- 地板 (`groundplane`) は無限 PEC 面で 3 枚まで (軸に垂直、または `normal nx ny nz d` の斜めの面。
+  面どうしの角度は 180/n 度。平行な 2 面は 1 組、垂直な導体は retardation = 1 のみ)。積分回数は 2^面数 倍になるが未知数は
   増えない。導体は各面の + 側に置く (はみ出しはエラー)。x / y 面の遠方界は
   面の手前の半空間を φ の台形則 (面上は重み 1/2) で積分するので、φ 分割数は
   4 の倍数にして面上を格子点に載せる。

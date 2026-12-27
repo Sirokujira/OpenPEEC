@@ -777,6 +777,10 @@ int pw_waves(const peec_t *p, double kw, pw_wave_t *w)
 			for (int k = 0; k < p->ngp; k++) {
 				if ((m >> k) & 1) psi += 2 * kw * rh[p->gpax[k]] * p->gpc[k];
 			}
+			if (p->ngimg > 0) {
+				// 斜めの面 : 鏡像の場 E(M^-1 (x - t)) の位相は -k (M r^)・t
+				for (int c = 0; c < 3; c++) psi -= kw * b->rh[c] * p->gpm[m][9 + c];
+			}
 			b->e0 = d_mul(a0.e0, d_complex(cos(psi), sin(psi)));
 		}
 	}

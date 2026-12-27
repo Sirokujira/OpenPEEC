@@ -590,27 +590,9 @@ static double bel_pot(const bel_t *b, double x, double y)
 	return t;
 }
 
-// 1 辺 ns 要素で電位の行列 pp と Rs の行列 rs を求める
-// es > 0 なら基板 (比誘電率 es) の上の電位だけを求める (rs は使わない)
-static int bar_solve(const mtl_t *e, int ns, double es, double *pp, double *rs)
+// 角線の辺の要素 (4 ns nc 個)
+static void bar_mesh(const mtl_t *e, int nc, int ns, bel_t *b)
 {
-	double kc[BAR_MAXIMG + 1];
-	int nim = 0;
-	if (es > 0) {
-		const double kr = (e->er - es) / (e->er + es);
-		double t = 1 - (kr * kr), rest = 1 + kr;     // rest = 残りの係数の和
-		kc[0] = -kr;
-		while (nim < BAR_MAXIMG) {
-			kc[++nim] = t;
-			rest -= t;
-			t *= kr;
-			if (fabs(rest) < 1e-8) break;
-		}
-		kc[nim] += rest;
-	}
-	const int n = e->n, nc = n + (e->ref == 4), pl = (e->ref == 1);
-	const int nb = 4 * ns * nc, nu = nb + nc;
-	bel_t *b = (bel_t *)malloc((size_t)nb * sizeof(bel_t));
 	for (int c = 0, m = 0; c < nc; c++) {
 		const double *q = &e->bx[4 * c];
 		const double hx[4] = {-0.5, 0.5, 0.5, -0.5}, hy[4] = {-0.5, -0.5, 0.5, 0.5};
@@ -634,6 +616,30 @@ static int bar_solve(const mtl_t *e, int ns, double es, double *pp, double *rs)
 			}
 		}
 	}
+}
+
+// 1 辺 ns 要素で電位の行列 pp と Rs の行列 rs を求める
+// es > 0 なら基板 (比誘電率 es) の上の電位だけを求める (rs は使わない)
+static int bar_solve(const mtl_t *e, int ns, double es, double *pp, double *rs)
+{
+	double kc[BAR_MAXIMG + 1];
+	int nim = 0;
+	if (es > 0) {
+		const double kr = (e->er - es) / (e->er + es);
+		double t = 1 - (kr * kr), rest = 1 + kr;     // rest = 残りの係数の和
+		kc[0] = -kr;
+		while (nim < BAR_MAXIMG) {
+			kc[++nim] = t;
+			rest -= t;
+			t *= kr;
+			if (fabs(rest) < 1e-8) break;
+		}
+		kc[nim] += rest;
+	}
+	const int n = e->n, nc = n + (e->ref == 4), pl = (e->ref == 1);
+	const int nb = 4 * ns * nc, nu = nb + nc;
+	bel_t *b = (bel_t *)malloc((size_t)nb * sizeof(bel_t));
+	bar_mesh(e, nc, ns, b);
 	double *a = (double *)calloc((size_t)nu * nu, sizeof(double));
 	double *x = (double *)calloc((size_t)nu * n, sizeof(double));
 	int err = 0;
@@ -645,7 +651,7 @@ static int bar_solve(const mtl_t *e, int ns, double es, double *pp, double *rs)
 			ai[j] = bel_pot(&b[j], xm, ym) / b[j].len;
 			if (es > 0) {
 				for (int m = 0; m <= nim; m++) {
-					const double yo = (2 * e->sub[0] * (1 - m)) - ym;
+					const double yo = (2 * e->sub[0][0] * (1 - m)) - ym;
 					const double dy = 0.5 * (b[j].y1 + b[j].y2) - yo;
 					if (kc[m] == 0) continue;
 					if (dy < 8 * b[j].len) ai[j] -= kc[m] * bel_pot(&b[j], xm, yo) / b[j].len;
@@ -711,14 +717,169 @@ static int bar_solve(const mtl_t *e, int ns, double es, double *pp, double *rs)
 	return err;
 }
 
+/*
+層が複数か、層の中に配線があるときの C : 導体の全電荷 (自由 + 分極) と界面の分極電荷を未知数にする
+
+  導体   : 電位 = V_c
+  界面   : (εa - εb) E_y(両側の平均) + (εa + εb) σ/(2 ε0) = 0    (a = 上、b = 下)
+
+自由電荷は導体の外側の E_n = σ/ε0 に接する媒質の ε を掛けたもの。地板は鏡像。界面の要素は最も近い配線の角までの
+距離に比例させ (遠方は等比級数)、分極電荷が 1/x^2 で減るので配線の広がりの 1e5 倍で打ち切る。
+*/
+#define LAY_SMIN 1e-5           // 界面の要素の最小の長さ (配線の寸法比)
+
+// 高さ y の点の媒質 (up = 1 : 界面の上なら上の層)
+static double lay_eps(const mtl_t *e, const double *es, double y, int up)
+{
+	double top = 0;
+	for (int l = 0; l < e->nsub; l++) {
+		top += e->sub[l][0];
+		if (y < top * (1 + (up ? -1e-7 : 1e-7))) return es[l];
+	}
+	return e->er;
+}
+
+// 要素 b の一様な密度による E_y (2π ε0 倍)。界面の上の要素自身は主値 0
+static double bel_ey(const bel_t *b, double x, double y)
+{
+	const double tx = (b->x2 - b->x1) / b->len, ty = (b->y2 - b->y1) / b->len;
+	const double u1 = ((x - b->x1) * tx) + ((y - b->y1) * ty), u2 = u1 - b->len;
+	const double h = ((y - b->y1) * tx) - ((x - b->x1) * ty);      // 法線 (-ty, tx) の側の高さ
+	const double et = 0.5 * log(((u1 * u1) + (h * h)) / ((u2 * u2) + (h * h)));
+	const double en = (fabs(h) > 1e-9 * b->len) ? (atan(u1 / h) - atan(u2 / h)) : 0;
+	return (et * ty) + (en * tx);
+}
+
+// 界面 y = yi の要素を作る (b == NULL なら数えるだけ)。配線の面と重なる区間は除く
+static int lay_mesh(const mtl_t *e, double yi, double fac, bel_t *b)
+{
+	double x0 = 1e300, x1 = -1e300, dm = 0;
+	for (int c = 0; c < e->n; c++) {
+		const double *q = &e->bx[4 * c];
+		x0 = fmin(x0, q[0] - (0.5 * q[2]));
+		x1 = fmax(x1, q[0] + (0.5 * q[2]));
+		dm = fmax(dm, fmax(q[2], q[3]));
+	}
+	const double w = 1e5 * ((x1 - x0) + yi + dm), tol = 1e-9 * (dm + yi);
+	const double xe = x1 + w;
+	double x = x0 - w;
+	int m = 0;
+	while (x < xe - tol) {
+		double lim = xe, dist = 1e300;
+		int skip = 0;
+		for (int c = 0; c < e->n; c++) {
+			const double *q = &e->bx[4 * c];
+			const double xa = q[0] - (0.5 * q[2]), xb = q[0] + (0.5 * q[2]);
+			const double dy = fmin(fabs(q[1] - (0.5 * q[3]) - yi), fabs(q[1] + (0.5 * q[3]) - yi));
+			const int touch = (dy < tol);
+			if (touch && (x > xa - tol) && (x < xb - tol)) {
+				x = xb;
+				skip = 1;
+				break;
+			}
+			if (touch && (xa > x) && (xa < lim)) lim = xa;
+			const double d1 = hypot(x - xa, dy), d2 = hypot(x - xb, dy);
+			dist = fmin(dist, fmin(d1, d2));
+			if ((x > xa) && (x < xb)) dist = fmin(dist, dy);
+		}
+		if (skip) continue;
+		// 近づく向きでも離れる向きでも、要素の長さは角までの距離の fac 倍
+		double h = fmax(fac * dist, LAY_SMIN * dm);
+		if (x + (1.5 * h) > lim) h = lim - x;
+		if (b != NULL) {
+			b[m].x1 = x;
+			b[m].x2 = x + h;
+			b[m].y1 = b[m].y2 = yi;
+			b[m].len = h;
+			b[m].k = 0;
+			b[m].c = -1;
+		}
+		m++;
+		x += h;
+	}
+	return m;
+}
+
+static int lay_cap(const mtl_t *e, int ns, const double *es, double *c)
+{
+	const int n = e->n, nb = 4 * ns * n;
+	const double fac = 6.0 / ns;
+	int nu = nb;
+	double top = 0;
+	for (int l = 0; l < e->nsub; l++) {
+		top += e->sub[l][0];
+		nu += lay_mesh(e, top, fac, NULL);
+	}
+	bel_t *b = (bel_t *)malloc((size_t)nu * sizeof(bel_t));
+	double *a = (double *)malloc((size_t)nu * nu * sizeof(double));
+	double *x = (double *)calloc((size_t)nu * n, sizeof(double));
+	if ((b == NULL) || (a == NULL) || (x == NULL)) {
+		free(b);
+		free(a);
+		free(x);
+		return 1;
+	}
+	bar_mesh(e, n, ns, b);
+	top = 0;
+	for (int l = 0, m = nb; l < e->nsub; l++) {
+		top += e->sub[l][0];
+		m += lay_mesh(e, top, fac, &b[m]);
+	}
+	for (int i = 0; i < nu; i++) {
+		const double xm = 0.5 * (b[i].x1 + b[i].x2), ym = 0.5 * (b[i].y1 + b[i].y2);
+		double *ai = &a[(size_t)i * nu];
+		if (i < nb) {
+			for (int j = 0; j < nu; j++) ai[j] = (bel_pot(&b[j], xm, ym) - bel_pot(&b[j], xm, -ym)) / b[j].len;
+			x[((size_t)i * n) + b[i].c] = 1;
+		}
+		else {
+			const double ea = lay_eps(e, es, ym, 1), eb = lay_eps(e, es, ym * (1 - 1e-6), 1);
+			const double k = (ea - eb) / (ea + eb);
+			// 鏡像の E_y : 源を y -> -y、電荷 -1 = 観測点を写した E_y (符号は + になる)
+			for (int j = 0; j < nu; j++) ai[j] = k * (bel_ey(&b[j], xm, ym) + bel_ey(&b[j], xm, -ym)) / b[j].len;
+			ai[i] += PI / b[i].len;
+		}
+	}
+	const int err = rsolve(nu, a, n, x);
+	for (int k = 0; k < n * n; k++) c[k] = 0;
+	for (int i = 0; !err && (i < nb); i++) {
+		const double ym = 0.5 * (b[i].y1 + b[i].y2);
+		const int up = (ym > e->bx[(4 * b[i].c) + 1]);
+		const double ep = lay_eps(e, es, ym, up);
+		for (int j = 0; j < n; j++) {
+			const double t = PI * EPS0 * ep * x[((size_t)i * n) + j];
+			c[(b[i].c * n) + j] += t;
+			c[(j * n) + b[i].c] += t;
+		}
+	}
+	free(b);
+	free(a);
+	free(x);
+	return err;
+}
+
+// 基板込みの C。1 層で配線がその上なら鏡像の級数、それ以外は界面の電荷
+static int sub_cap(const mtl_t *e, int buried, int ns, const double *es, double *pp, double *w, double *c)
+{
+	if (buried) return lay_cap(e, ns, es, c);
+
+	return bar_solve(e, ns, es[0], pp, NULL) || xs_cap(e->n, e->er, pp, w, c);
+}
+
 const char *xs_bars(mtl_t *e)
 {
 	const int n = e->n, nc = n + (e->ref == 4), pl = (e->ref == 1);
+	int buried = (e->nsub > 1);             // 1 = 層が複数か、層の中の配線 (lay_cap)
 	for (int c = 0; c < nc; c++) {
 		const double *b = &e->bx[4 * c];
 		if (!(b[2] > 0) || !(b[3] > 0)) return "mtl_bar / mtl_ref : width and thickness must be > 0";
 		if (pl && !(b[1] > 0.5 * b[3])) return "mtl_bar : a bar touches the ground plane (y = 0)";
-		if ((e->sub[0] > 0) && (b[1] - (0.5 * b[3]) < e->sub[0] * (1 - 1e-9))) return "mtl_bar : a bar must lie on or above the substrate (mtl_sub)";
+		double top = 0;
+		for (int l = 0; l < e->nsub; l++) {
+			top += e->sub[l][0];
+			if ((b[1] - (0.5 * b[3]) < top * (1 - 1e-9)) && (b[1] + (0.5 * b[3]) > top * (1 + 1e-9))) return "mtl_bar : a bar crosses the boundary of a layer (mtl_sub)";
+			if (b[1] - (0.5 * b[3]) < top * (1 - 1e-9)) buried = 1;
+		}
 		for (int d = 0; d < c; d++) {
 			const double *a = &e->bx[4 * d];
 			if ((fabs(a[0] - b[0]) < 0.5 * (1 + 1e-9) * (a[2] + b[2])) && (fabs(a[1] - b[1]) < 0.5 * (1 + 1e-9) * (a[3] + b[3]))) return "mtl_bar : bars overlap";
@@ -739,22 +900,29 @@ const char *xs_bars(mtl_t *e)
 			if ((k % (n + 1)) == 0) e->r[k] += 1 / (e->sig * e->bx[(4 * (k / n)) + 2] * e->bx[(4 * (k / n)) + 3]);
 		}
 	}
-	if ((msg == NULL) && (e->sub[0] > 0)) {
-		// 基板込みの C と、εs の中心差分から誘電損の重み
-		const double es = e->sub[1], h = 1e-3;
-		if (bar_solve(e, ns, es, pp, NULL)) msg = "mtl_bar : singular cross-section problem";
-		if ((msg == NULL) && ((e->tand > 0) || (e->sub[2] > 0))) {
-			double *cp = (double *)malloc((size_t)2 * n * n * sizeof(double));
-			for (int m = 0; m < 2; m++) {
-				if (bar_solve(e, ns / 2, es * (m ? (1 + h) : (1 - h)), rs2, NULL) || xs_cap(n, e->er, rs2, w, &cp[m * n * n])) msg = "mtl_bar : singular cross-section problem";
-			}
-			for (int k = 0; k < n * n; k++) e->cd[k] = (e->sub[2] - e->tand) * (cp[(n * n) + k] - cp[k]) / (2 * h);
-			free(cp);
+	if ((msg == NULL) && (e->nsub == 0) && xs_cap(n, e->er, pp, w, e->c)) msg = "mtl_bar : singular cross-section problem";
+	if ((msg == NULL) && (e->nsub > 0)) {
+		// 基板込みの C と、層ごとの εs の中心差分から誘電損の重み
+		const double h = 1e-3;
+		double es[MTL_MAXSUB];
+		int loss = (e->tand > 0);
+		for (int l = 0; l < e->nsub; l++) {
+			es[l] = e->sub[l][1];
+			if (e->sub[l][2] > 0) loss = 1;
 		}
-	}
-	if ((msg == NULL) && xs_cap(n, e->er, pp, w, e->c)) msg = "mtl_bar : singular cross-section problem";
-	if (e->sub[0] > 0) {
-		for (int k = 0; k < n * n; k++) e->cd[k] += e->tand * e->c[k];
+		if (sub_cap(e, buried, ns, es, pp, w, e->c)) msg = "mtl_bar : singular cross-section problem";
+		for (int k = 0; k < n * n; k++) e->cd[k] = e->tand * e->c[k];
+		double *cp = (double *)malloc((size_t)2 * n * n * sizeof(double));
+		for (int l = 0; loss && (l < e->nsub); l++) {
+			if (e->sub[l][2] == e->tand) continue;
+			for (int m = 0; m < 2; m++) {
+				es[l] = e->sub[l][1] * (m ? (1 + h) : (1 - h));
+				if (sub_cap(e, buried, ns / 2, es, pp, w, &cp[m * n * n])) msg = "mtl_bar : singular cross-section problem";
+			}
+			es[l] = e->sub[l][1];
+			for (int k = 0; (msg == NULL) && (k < n * n); k++) e->cd[k] += (e->sub[l][2] - e->tand) * (cp[(n * n) + k] - cp[k]) / (2 * h);
+		}
+		free(cp);
 	}
 	for (int i = 0; (msg == NULL) && (i < n); i++) {
 		for (int j = 0; j < n; j++) {
