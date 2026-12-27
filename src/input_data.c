@@ -459,6 +459,26 @@ int input_data(FILE *fp, peec_t *p)
 				e->sigr = v2;
 			}
 		}
+		else if (!strcmp(strkey, "tline_diel") || !strcmp(strkey, "mtl_diel")) {
+			// tline_diel / mtl_diel = f0 [f1 f2] (直前の線路の tanδ を因果的な広帯域 Debye 分散にする)
+			const int ist = !strcmp(strkey, "tline_diel");
+			double *fd = ist ? ((p->ntl > 0) ? p->tl[p->ntl - 1].fd : NULL) : ((p->nml > 0) ? p->ml[p->nml - 1].fd : NULL);
+			const double f1 = (ntoken > 3) ? atof(token[3]) : 1e3, f2 = (ntoken > 4) ? atof(token[4]) : 1e12;
+			const double f0 = atof(token[2]);
+			int bad = (fd == NULL) || ((ntoken != 3) && (ntoken != 5)) || !(f1 > 0) || !(f0 > f1) || !(f2 > f0);
+			if (!bad) {
+				fd[0] = f0;
+				fd[1] = f1;
+				fd[2] = f2;
+				// tline は tanδ がもう決まっている (mtl は mtl_check で調べる)
+				const tline_t *t = ist ? &p->tl[p->ntl - 1] : NULL;
+				if (ist && (!t->rlgc || !(t->tand > 0) || !(1 + (t->tand * diel_hinf(fd)) > 0))) bad = 1;
+			}
+			if (bad) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "mtl_skin")) {
 			// mtl_skin = 0 / 1 (1 = 円柱導体の中の渦電流まで解いた周波数依存の Zs)
 			if ((p->nml == 0) || (strcmp(token[2], "0") && strcmp(token[2], "1"))) {
@@ -1070,6 +1090,14 @@ int input_data(FILE *fp, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "vfweight")) {
+			// vfweight = 1 : 要素・周波数ごとの重み 1/|H| (相対誤差の最小二乗)、0 : 一様 (既定)
+			p->vfweight = atoi(token[2]);
+			if (strcmp(token[2], "0") && strcmp(token[2], "1")) {
+				printf(errfmt2, "vfweight");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "vfpassive")) {
 			// vfpassive = 1 : vectfit = N S / N Y / N Z のモデルの受動性を検査、2 : 受動化もする
 			p->vfpassive = atoi(token[2]);
@@ -1274,6 +1302,10 @@ int input_data(FILE *fp, peec_t *p)
 	}
 	if (p->vftran && (p->vfnp <= 0)) {
 		printf("%s\n", "*** vftran requires vectfit");
+		return 1;
+	}
+	if (p->vfweight && (p->vfnp <= 0)) {
+		printf("%s\n", "*** vfweight requires vectfit");
 		return 1;
 	}
 	if (p->vfpassive && ((p->vfnp <= 0) || (p->vfpar == 'V'))) {

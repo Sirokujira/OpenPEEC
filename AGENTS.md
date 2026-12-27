@@ -7,7 +7,7 @@
 
 集中定数 MNA + 導体形状からの部分要素抽出 (インダクタンス L / 電位係数 P /
 抵抗 R) → 入力インピーダンス Zin(f)、Z / S 行列、電流・電荷分布、遠方界。
-集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) も含む。
+集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) と、線路の誘電体の因果的な分散 (`tline_diel` / `mtl_diel`) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、366 判定)
+# 検証 (解析解・文献値との比較、375 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 366 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 375 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -316,6 +316,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     `mtl_skin = 1` は反射係数を円柱の渦電流の Γ_k(f) = I_{k+1}/I_{k−1} に替え、Zs = jω μ0/2π P(f) +
     孤立した円柱の内部インピーダンスとする (R + Rs√f は足さない)。
     (`mtl skin Zs (ODE)` / `mtl skin = tline coax` / `mtl skin dc limit` / `mtl skin HF limit` / `mtl skin guard`)
+    `tline_diel` / `mtl_diel` は C(f) = C + Cd h(f)、h(f0) = −j (Cd = C tanδ、被覆込みなら材料ごとの重み付き)。
+    損失だけでなく C の実部も動かす (片方だけだと因果的でない)。
+    (`tline diel Zin (Debye)` / `mtl diel with coats` / `tline diel causality` / `line diel guard`)
 21. **励振の重みはポート解の重ね合わせ、Pin は wᴴZw** — `excitation` の重み
     w_j で電流 (`segi`) と**電荷 (`cellq`) の両方**を重ね合わせる (output.c の
     `exc_mix()`。近傍界の −∇φ は電荷から来る)。入力電力は相互結合を含む
@@ -387,6 +390,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     虚軸固有値と全部の極の周辺で区切った区間ごとに調べる。弱減衰の極では虚軸固有値が
     丸め誤差に埋もれるので、極の周辺の区切りを外すと鋭い違反を見逃す。受動化では
     留数を対称化する (検査は対称部で行うため)。
+    `vfweight = 1` は極の同定と留数の同定の**両方**の行に 1/|H| を掛ける (片方だけだと相対誤差が残る)。
+    (`vfweight relative` / `vfweight exact poles` / `vfweight default/guard`)
     (`vfpassive worst 1-port` / `vfpassive worst 2-port` / `vfpassive 4-port` /
     `vfpassive 4-port Zin` / `vfpassive default/guard`)
     S のモデルでは 1 − 最大特異値を同じ手順で調べる (要素の絶対値では見逃す)。制約は

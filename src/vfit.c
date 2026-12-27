@@ -294,7 +294,8 @@ static void vf_basis(d_complex_t s, const d_complex_t *pole, const int *kind, in
 
 // 留数の同定 (極は固定) : 要素 m ごとに c (N)、d、e (useE のとき) を解く。
 // x [M * nl]、誤差の二乗和を返す
-static double vf_residues(int nk, int nm, const d_complex_t *hs, const d_complex_t *sk,
+// wt [nm * nk] は行の重み (NULL = 一様)。誤差は重みを掛けない値で返す
+static double vf_residues(int nk, int nm, const d_complex_t *hs, const d_complex_t *sk, const double *wt,
 	const d_complex_t *pole, const int *kind, int np, int usee, double *x, double *maxerr)
 {
 	const int nl = np + 1 + usee;
@@ -321,6 +322,10 @@ static double vf_residues(int nk, int nm, const d_complex_t *hs, const d_complex
 			}
 			r0[nl] = hs[((size_t)m * nk) + k].r;
 			r1[nl] = hs[((size_t)m * nk) + k].i;
+			for (int j = 0; (wt != NULL) && (j <= nl); j++) {
+				r0[j] *= wt[((size_t)m * nk) + k];
+				r1[j] *= wt[((size_t)m * nk) + k];
+			}
 		}
 		double *xm = &x[(size_t)m * nl];
 		ls_solve(a, rows, nl, xm, cs);
@@ -340,14 +345,14 @@ static double vf_residues(int nk, int nm, const d_complex_t *hs, const d_complex
 }
 
 // 極の同定の 1 反復。新しい極を pole / kind に上書きする。失敗で 1
-static int vf_poles(int nk, int nm, const d_complex_t *hs, const d_complex_t *sk,
+static int vf_poles(int nk, int nm, const d_complex_t *hs, const d_complex_t *sk, const double *wt,
 	d_complex_t *pole, int *kind, int np, int usee)
 {
 	const int nl = np + 1 + usee;
 	d_complex_t *phi = (d_complex_t *)malloc((size_t)nk * np * sizeof(d_complex_t));
 	for (int k = 0; k < nk; k++) vf_basis(sk[k], pole, kind, np, &phi[(size_t)k * np]);
 	double scale = 0;
-	for (size_t q = 0; q < (size_t)nm * nk; q++) scale += d_norm(hs[q]);
+	for (size_t q = 0; q < (size_t)nm * nk; q++) scale += d_norm(hs[q]) * ((wt != NULL) ? (wt[q] * wt[q]) : 1);
 	scale = sqrt(scale) / nk;
 	if (scale == 0) scale = 1;
 
@@ -391,6 +396,10 @@ static int vf_poles(int nk, int nm, const d_complex_t *hs, const d_complex_t *sk
 				else {
 					r0[lda - 1] = hv.r;
 					r1[lda - 1] = hv.i;
+				}
+				for (int j = 0; (wt != NULL) && (j < lda); j++) {
+					r0[j] *= wt[((size_t)m * nk) + k];
+					r1[j] *= wt[((size_t)m * nk) + k];
 				}
 			}
 			// 要素固有の列だけ正規化 (共有の列の尺度は全要素で揃える)
@@ -1538,17 +1547,33 @@ int output_vectfit(const peec_t *p, const char *fn, FILE *fp_log)
 	fprintf(fp_log, "\n=== rational approximation (vector fitting) of %c, %d poles, %d iterations ===\n",
 		p->vfpar, np, p->vfiter);
 	fprintf(fp_log, "  iteration   rms error       relative rms\n");
+	// 重み 1/|H| (0 に近い値は全体の最大の 1e-9 倍で頭打ち)
+	double *wt = NULL;
+	if (p->vfweight) {
+		double hmax = 0;
+		for (size_t q = 0; q < (size_t)nm * nk; q++) {
+			if (d_abs(hs[q]) > hmax) hmax = d_abs(hs[q]);
+		}
+		if (hmax <= 0) hmax = 1;
+		wt = (double *)malloc((size_t)nm * nk * sizeof(double));
+		for (size_t q = 0; q < (size_t)nm * nk; q++) {
+			const double v = d_abs(hs[q]);
+			wt[q] = 1 / ((v > 1e-9 * hmax) ? v : (1e-9 * hmax));
+		}
+		fprintf(fp_log, "  weight = 1/|%c| (least squares of the relative error)\n", p->vfpar);
+	}
 	double sse = 0, maxe = 0;
 	for (int it = 1; it <= p->vfiter; it++) {
-		if (vf_poles(nk, nm, hs, sk, pole, kind, np, usee)) {
+		if (vf_poles(nk, nm, hs, sk, wt, pole, kind, np, usee)) {
 			printf("%s\n", "*** vectfit : eigenvalue iteration did not converge");
 			err = 1;
 			break;
 		}
-		sse = vf_residues(nk, nm, hs, sk, pole, kind, np, usee, x, &maxe);
+		sse = vf_residues(nk, nm, hs, sk, wt, pole, kind, np, usee, x, &maxe);
 		const double rms = sqrt(sse / ((double)nm * nk));
 		fprintf(fp_log, "  %5d       %.6e    %.6e\n", it, rms, (hrms > 0) ? (rms / hrms) : 0);
 	}
+	free(wt);
 	if (err) {
 		free(hs);
 		free(sk);
@@ -1556,6 +1581,19 @@ int output_vectfit(const peec_t *p, const char *fn, FILE *fp_log)
 		return 1;
 	}
 	const double rms = sqrt(sse / ((double)nm * nk));
+	double maxr = 0;              // 重み付きのとき : 相対誤差の最大値 (ログ用、受動化の前)
+	for (int k = 0; p->vfweight && (k < nk); k++) {
+		d_complex_t phi[VF_MAXPOLE];
+		vf_basis(sk[k], pole, kind, np, phi);
+		for (int m = 0; m < nm; m++) {
+			const double *u = &x[(size_t)m * nl];
+			const d_complex_t hv = hs[((size_t)m * nk) + k];
+			d_complex_t v = d_complex(u[np], 0);
+			if (usee) v = d_add(v, d_rmul(u[np + 1], sk[k]));
+			for (int n = 0; n < np; n++) v = d_add(v, d_rmul(u[n], phi[n]));
+			if (d_abs(hv) > 0) maxr = fmax(maxr, d_abs(d_sub(v, hv)) / d_abs(hv));
+		}
+	}
 	if (p->vfpassive && vf_passive(p, hs, sk, pole, kind, x, w0, fp_log)) {
 		free(hs);
 		free(sk);
@@ -1602,6 +1640,7 @@ int output_vectfit(const peec_t *p, const char *fn, FILE *fp_log)
 	fclose(fp);
 	fprintf(fp_log, "vectfit : %c, %d poles, rms error = %.6e (relative %.6e), max error = %.6e\n",
 		p->vfpar, np, rms, (hrms > 0) ? (rms / hrms) : 0, maxe);
+	if (p->vfweight) fprintf(fp_log, "vectfit : weight 1/|%c|, max relative error = %.6e\n", p->vfpar, maxr);
 	if (p->vfspice) err = vf_spice(p, hs, sk, pole, kind, x, w0, fp_log);
 	if (!err && p->vftran) err = output_vftran(p, FN_VFTRAN, ncol, pole, kind, x, nl, w0, fp_log);
 

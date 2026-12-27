@@ -619,6 +619,9 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
 - **`mtl_skin = 1` の Zs に R や Rs√f を足さない** : 近接効果の損失は複素数になった P(f) の虚部に入り、
   残りは孤立した円柱の内部インピーダンスだけ。シールドの Γ_k の分母は K_{k+1}/K_{k−1} **−**
   F_k I_{k+1}/I_{k−1}。符号を間違えても直流と高周波の極限は正しく、中間の周波数だけがずれる (実際に踏んだ)。
+- **誘電体の分散 (`tline_diel` / `mtl_diel`) は C の実部と損失を一緒に動かす** : C(f) = C + Cd h(f)、
+  h(f0) = −j。Cd は一定 tanδ のときと同じ行列 (被覆があれば材料ごとの重み付き) で、C tanδ と取り違えると
+  被覆のある断面がずれる。f → ∞ の C が正定値でなければ拒否する。
 
 未知数ブロック (offT, 1 本 2 個。mtl は offM から 1 本 2n 個) は offS より前 = 回路側なので、圧縮経路
 (compression = 1) では前処理の Schur 補元に入る。対角が −Z0 で構造的に
@@ -642,7 +645,9 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
 `mtl coat coax C and G` / `mtl coat limits` (εr = 周り / ∞) / `mtl coat C (CSM)` / `mtl coat G (CSM)` /
 `mtl coat = tline tanD` / `mtl coat guard` /
 `mtl skin Zs (ODE)` (中間の周波数) / `mtl skin = tline coax` / `mtl skin dc limit` / `mtl skin HF limit` /
-`mtl skin guard`
+`mtl skin guard` /
+`tline diel Zin (Debye)` / `tline diel = tanD at f0` / `mtl diel = tline diel` / `mtl diel with coats` /
+`tline diel causality` / `line diel guard`
 
 ## (22) 励振の重みはポート解の重ね合わせ (excitation)
 
@@ -834,6 +839,8 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 - **SPICE の枝の符号と行和 (`vfspice = 1`)** : 端子 i–j の枝は −Y_ij、端子 i と基準の
   間の枝は Σ_j Y_ij。1 ポートでは符号も行和も現れないので、多ポートの判定が要る。
   素子の値は負になってよい (受動化しても個々の素子は負になり得る)。
+- **`vfweight = 1` の重み 1/|H| は極と留数の両方の最小二乗に掛ける** : 緩和版の正規化行の尺度も重み付きの
+  ノルムに揃える。ログの rms は重みなしの値のまま (`vfweight` の有無で比べられるように)。
 - **受動性は全周波数の固有値で見る (`vfpassive`)** : Re Y の対称部の最小固有値を、
   Hamiltonian 行列の虚軸固有値と**全部の極の周辺** (|Re a| の倍数) で区切った区間ごとに
   調べ、区間の中の落ち込みは黄金分割で詰める。掃引点だけ・対角要素だけの検査は見逃す。
@@ -865,7 +872,7 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 経路、e = C) / `vectfit RLC S real` (実の極 2 個) / `vectfit RLC Z` (d = R、e = L) /
 `vectfit PEEC poles` / `vectfit PEEC rms` / `vectfit default/guard` /
 `vfspice RLC elements` / `vfspice pi elements` / `vfspice retarded dipole` /
-`vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard` / `vfpassive worst 1-port` /
+`vfweight relative` / `vfweight exact poles` / `vfweight default/guard` / `vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard` / `vfpassive worst 1-port` /
 `vfpassive worst 2-port` (対角ではなく固有値) / `vfpassive 4-port` (vfit.csv から組んだ
 Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default/guard` /
 `vfpassive S worst 1-port` / `vfpassive S worst 2-port` (要素ではなく特異値) /

@@ -86,6 +86,35 @@ static double mnorm(int n, const d_complex_t *a)
 	return m;
 }
 
+/*
+誘電体の因果的な分散 (tline_diel / mtl_diel、広帯域 Debye = Djordjevic-Sarkar)
+
+緩和周波数が f1 - f2 に対数で一様に分布した Debye 極の和は F(f) = ln((f2 + jf)/(f1 + jf)) に比例する。
+f0 で与えた C と tanδ を再現するように
+
+  C(f) = C (1 + tanδ h(f)),   h(f) = -(F(f) - Re F(f0))/Im F(f0)      (h(f0) = -j)
+
+とする。一定の tanδ と一定の C の組は Kramers-Kronig の関係を満たさない (応答が先走る) が、これは満たす。
+f1 - f2 の中では tanδ がほぼ一定、C は対数で減る。
+*/
+static d_complex_t ds_f(double f, const double *fd)
+{
+	return d_complex(0.5 * log(((fd[2] * fd[2]) + (f * f)) / ((fd[1] * fd[1]) + (f * f))), atan2(f, fd[2]) - atan2(f, fd[1]));
+}
+
+d_complex_t diel_shape(double f, const double *fd)
+{
+	const d_complex_t f0 = ds_f(fd[0], fd);
+	return d_rmul(-1 / f0.i, d_sub(ds_f(f, fd), d_complex(f0.r, 0)));
+}
+
+// f -> ∞ の h (負の実数。C(∞) = C (1 + tanδ h∞) は正でなければならない)
+double diel_hinf(const double *fd)
+{
+	const d_complex_t f0 = ds_f(fd[0], fd);
+	return f0.r / f0.i;
+}
+
 // 特性インピーダンス行列 zc と透過行列 pp (どちらも [n x n]、行優先)
 void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp)
 {
@@ -99,6 +128,15 @@ void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp)
 		const double s = e->rs[q] * rf;
 		zs[q] = d_rmul(e->len, d_complex(e->r[q] + s, s + (omega * e->l[q])));
 		yp[q] = d_rmul(e->len, d_complex(e->g[q] + ((e->ncoat > 0) ? (omega * e->cd[q]) : (omega * e->c[q] * e->tand)), omega * e->c[q]));
+	}
+
+	if (e->fd[0] > 0) {
+		// 分散 : G + jω (C + Cd h(f))、Cd = C tanδ (被覆があれば材料ごとの重み付き)
+		const d_complex_t h = diel_shape(omega / (2 * PI), e->fd);
+		for (int q = 0; q < nn; q++) {
+			const double cd = (e->ncoat > 0) ? e->cd[q] : (e->c[q] * e->tand);
+			yp[q] = d_rmul(e->len, d_complex(e->g[q] - (omega * cd * h.i), omega * (e->c[q] + (cd * h.r))));
+		}
 	}
 
 	if (e->xk != NULL) {
@@ -208,6 +246,13 @@ const char *mtl_check(mtl_t *e)
 	}
 	if (!isposdef(n, e->l, 1)) return "mtl_l is not positive definite";
 	if (!isposdef(n, e->c, 1)) return "mtl_c is not positive definite";
+	if (e->fd[0] > 0) {
+		if (!(e->tand + e->tandc > 0)) return "mtl_diel needs mtl_tand";
+		double ci[MTL_MAXN * MTL_MAXN];
+		const double h = diel_hinf(e->fd);
+		for (int q = 0; q < n * n; q++) ci[q] = e->c[q] + (h * ((e->ncoat > 0) ? e->cd[q] : (e->c[q] * e->tand)));
+		if (!isposdef(n, ci, 1)) return "mtl_diel : tanδ is too large for the band (C is not positive at high frequencies)";
+	}
 	if (!isposdef(n, e->r, 0)) return "mtl_r is not positive semidefinite";
 	if (!isposdef(n, e->rs, 0)) return "mtl_rs is not positive semidefinite";
 	if (!isposdef(n, e->g, 0)) return "mtl_g is not positive semidefinite";

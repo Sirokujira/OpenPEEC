@@ -256,7 +256,7 @@ RLGC 線路の特性インピーダンスと透過 (tline ... rlgc / coax)
      表皮効果の内部リアクタンスを入れるなら (rsx = 1) Rs sqrt(f) (1 + j)。抵抗だけだと
      実部と虚部が Kramers-Kronig の関係を満たさず、応答が因果的にならない
      coax なら Z_core(f) + Z_tube(f) + j w L (skin.c の円筒の厳密解)
-  Yp = G + w C tanδ + j w C         (並列 : 漏れ + 誘電損 + 容量)
+  Yp = G + w C tanδ + j w C         (並列 : 漏れ + 誘電損 + 容量。tline_diel なら G + j w C (1 + tanδ h(f))、mtl.c)
   Z0 = sqrt(Zs/Yp)、γ = sqrt(Zs Yp) (どちらも主値 : Re >= 0 で受動・減衰側)
   T  = e^{-γ len}
 
@@ -272,7 +272,11 @@ static void tl_rlgc(const tline_t *t, double omega, d_complex_t *zc, d_complex_t
 	if (t->rlgc == 2) {
 		zs = d_add(zs, d_add(zint_core(t->ra, t->sigma, f), zint_tube(t->rb, t->rc, t->sigs, f)));
 	}
-	const d_complex_t yp = d_complex(t->g + (omega * t->c * t->tand), omega * t->c);
+	d_complex_t yp = d_complex(t->g + (omega * t->c * t->tand), omega * t->c);
+	if (t->fd[0] > 0) {
+		const d_complex_t h = diel_shape(f, t->fd);
+		yp = d_complex(t->g - (omega * t->c * t->tand * h.i), omega * t->c * (1 + (t->tand * h.r)));
+	}
 	*zc = tl_csqrt(d_div(zs, yp));
 	const d_complex_t gl = d_rmul(t->len, tl_csqrt(d_mul(zs, yp)));
 	const double ea = exp(-gl.r);

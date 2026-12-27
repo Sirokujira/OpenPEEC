@@ -2934,6 +2934,121 @@ else
 	status=1
 fi
 
+# (ce) 線路の誘電体の因果的な分散 (tline_diel / mtl_diel)。tline_diel.peec の先頭コメント (1) - (4)
+run_diel() { run "$1"; cp "$csv" "$WORK/$2"; }
+cp "$SRC/tline_diel.peec" "$WORK/"
+run_diel tline_diel.peec zin_diel.csv
+set -- $(awk -F, '
+	# Debye 極の和 (中点則) : FR + j FI
+	function deb(f,   k, x, d) {FR = FI = 0; for (k = 0; k < 4000; k++) {x = f / (10 ^ (4 + (8 * (k + 0.5) / 4000))); d = 1 + (x * x); FR += 1 / d; FI -= x / d}}
+	function csq(ar, ai,   m, t) {m = sqrt(sqrt((ar * ar) + (ai * ai))); t = atan2(ai, ar) / 2; SR = m * cos(t); SI = m * sin(t)}
+	BEGIN {PI = atan2(0, -1); deb(1e9); r0 = FR; i0 = FI}
+	NR > 1 {
+		w = 2 * PI * $2; deb($2); b = -0.02 / i0; a = 1 - (b * r0); er = a + (b * FR); ei = b * FI;      # ε(f)/ε(f0)
+		if (!(er < last || NR == 2)) bad = 1; last = er;
+		zr = 5 + (1e-3 * sqrt($2)); zi = (1e-3 * sqrt($2)) + (w * 2.5e-7); yr = -w * 1e-10 * ei; yi = w * 1e-10 * er;
+		m = (yr * yr) + (yi * yi); csq(((zr * yr) + (zi * yi)) / m, ((zi * yr) - (zr * yi)) / m); cr = SR; ci = SI;
+		csq((zr * yr) - (zi * yi), (zr * yi) + (zi * yr)); x = 0.6 * SR; y = 0.6 * SI;
+		# Zin = Zc (1 + ρ)/(1 - ρ)、ρ = (100 - Zc)/(100 + Zc) e^{-2γl}
+		nr = 100 - cr; dr = 100 + cr; m = (dr * dr) + (ci * ci); pr = ((nr * dr) - (ci * ci)) / m; pi = ((-ci * dr) - (nr * ci)) / m;
+		t = exp(-x); gr = t * ((pr * cos(y)) + (pi * sin(y))); gi = t * ((pi * cos(y)) - (pr * sin(y)));
+		m = ((1 - gr) ^ 2) + (gi * gi); qr = (1 - (gr * gr) - (gi * gi)) / m; qi = 2 * gi / m;
+		er = (cr * qr) - (ci * qi); ei = (cr * qi) + (ci * qr);
+		e = sqrt((($3 - er) ^ 2) + (($4 - ei) ^ 2)) / sqrt((er * er) + (ei * ei)); if (!(e <= mx)) mx = e; n++
+	}
+	END {printf "%d %.3e\n", bad ? -1 : n, mx}' "$csv")
+tlok "tline diel Zin (Debye)" "$1" 9 "$2" 1e-6
+sed 's/^frequency = .*/frequency = 1e9 1e9 0/' "$SRC/tline_diel.peec" > "$WORK/diel_f0.peec"
+sed '/^tline_diel/d' "$WORK/diel_f0.peec" > "$WORK/diel_c0.peec"
+run_diel diel_f0.peec zin_diel_f0.csv
+run diel_c0.peec
+set -- $(mtldiff "$WORK/zin_diel_f0.csv" "$csv")
+tlok "tline diel = tanD at f0" "$1" 1 "$2" 1e-12
+sed 's/^tline = .*/mtl = 0.3 0 0 1 2\nmtl_l = 2.5e-7\nmtl_c = 1e-10\nmtl_r = 5\nmtl_rs = 1e-3\nmtl_tand = 0.02/; s/^tline_diel/mtl_diel/' "$SRC/tline_diel.peec" > "$WORK/diel_mtl.peec"
+run diel_mtl.peec
+set -- $(mtldiff "$WORK/zin_diel.csv" "$csv")
+tlok "mtl diel = tline diel" "$1" 9 "$2" 1e-9
+for x in 0 1; do
+	{ printf 'OpenPEEC 1 0\ntitle = coated pair\nmtl = 0.3 0 0 1 3 2 4\nmtl_wire = 0 1.5e-3 0.5e-3 2.2e-3 1.8e-3 0.4e-3\nmtl_ref = plane\nmtl_er = 2.5\nmtl_tand = 0.02\nmtl_diel = 1e9\n'
+	[ "$x" = 1 ] && echo 'mtl_coat = 0.8e-3 2.5 0.7e-3 2.5'
+	printf 'resistor = 3 0 100\nresistor = 4 0 30\nport = 1 0 50\nport = 2 0 50\nfrequency = 1e6 1e10 8 log\nend\n'; } > "$WORK/diel_coat.peec"
+	run_diel diel_coat.peec "zin_diel_coat$x.csv"
+done
+set -- $(mtldiff "$WORK/zin_diel_coat0.csv" "$WORK/zin_diel_coat1.csv")
+tlok "mtl diel with coats" "$1" 18 "$2" 1e-7
+for x in 0 1; do
+	{ printf 'OpenPEEC 1 0\ntitle = dielectric loss, transmission\ntransient = 1\ntline = 1 0 2 0 rlgc 1 0 2.5e-7 0 1e-10 0 0.05\n'  # 刻みが粗いと直流側の外挿の誤差が残る (20 MHz で 2.8e-3)
+	[ "$x" = 1 ] && echo 'tline_diel = 1e9'
+	printf 'port = 1 0 50\nport = 2 0 50\nfrequency = 1e7 2.048e10 2047\nend\n'; } > "$WORK/diel_tr.peec"
+	run diel_tr.peec
+	# 波面 : 掃引の上限 (20.48 GHz) の C(f) での遅延より 2 % 早い時刻まで
+	awk -F, -v x="$x" '($1 == "S") && ($2 == 2) && ($3 == 1) {v = ($5 < 0) ? -$5 : $5; if (v > pk) pk = v; if (($4 < 0.98 * 5e-9 * (x ? sqrt(1 - (0.05 * 2 * log(20.48) / 3.13)) : 1)) && (v > pre)) pre = v}
+		END {printf "%.3e\n", (pk > 0.1) ? (pre / pk) : 1}' "$WORK/tran.csv" > "$WORK/diel_pre$x.txt"
+done
+awk -v a="$(cat "$WORK/diel_pre0.txt")" -v b="$(cat "$WORK/diel_pre1.txt")" 'BEGIN {
+	ok = (b + 0 <= 2e-3) && (a + 0 >= 5 * b);
+	printf "%-24s precursor/peak constant=%s, dispersive=%s -> %s (<= 2e-3, ratio >= 5)\n", "tline diel causality", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' || status=1
+mtlbad=0
+for ed in 's/ 0.02 1$/ 0 1/' 's/^tline_diel = .*/tline_diel = 1e3 1e4 1e12/' 's/^tline_diel = .*/tline_diel = 1e9 1e4/' 's/ 0.02 1$/ 0.5 1/' 's/^tline = .*/tline = 1 0 2 0 50 1e-9/' '/^tline = /d'; do
+	sed "$ed" "$SRC/tline_diel.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\*.*tline_diel' "$WORK/mtl_bad.out" || mtlbad=1
+done
+for ed in '/^mtl_tand/d' 's/^mtl_tand = .*/mtl_tand = 0.5/'; do
+	sed "$ed" "$WORK/diel_mtl.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\*.*mtl_diel' "$WORK/mtl_bad.out" || mtlbad=1
+done
+if [ "$mtlbad" = 0 ]; then
+	printf "%-24s -> OK (8/8 malformed inputs rejected)\n" "line diel guard"
+else
+	printf "%-24s -> NG\n" "line diel guard" >&2
+	status=1
+fi
+
+# (cf) 相対誤差の重み (vfweight = 1)。vectfit_weight.peec の先頭コメント (1) - (3)
+# vfrel : vfit.csv の 1 ポートの Y と 1/Zin (zin.csv) の相対誤差の最大値
+vfrel() {
+	awk -F, 'FNR == NR {if ($1 == "pole") {n++; ar[n] = $5; ai[n] = $6} if ($1 == "residue") {rr[$4] = $5; ri[$4] = $6} if ($1 == "d") dd = $5; if ($1 == "e") ee = $5; next}
+	FNR > 1 {
+		w = 8 * atan2(1, 1) * $2; x = dd; y = w * ee;
+		for (k = 1; k <= n; k++) {g = (ar[k] ^ 2) + ((w - ai[k]) ^ 2); x += ((-rr[k] * ar[k]) + (ri[k] * (w - ai[k]))) / g; y += ((-ri[k] * ar[k]) - (rr[k] * (w - ai[k]))) / g}
+		m = ($3 ^ 2) + ($4 ^ 2); e = sqrt(((x - ($3 / m)) ^ 2) + ((y + ($4 / m)) ^ 2)) * sqrt(m); if (!(e <= mx)) mx = e; c++
+	} END {printf "%.4e\n", (c == 141) ? mx : 1e9}' "$WORK/vfit.csv" "$csv"
+}
+cp "$SRC/vectfit_weight.peec" "$WORK/"
+run vectfit_weight.peec
+vfw1=$(vfrel)
+vfwl=$(awk '/max relative error/ {print $NF}' "$log")
+sed 's/^vfweight = 1/vfweight = 0/' "$SRC/vectfit_weight.peec" > "$WORK/vfw0.peec"
+run vfw0.peec
+vfw0=$(vfrel)
+cp "$WORK/vfit.csv" "$WORK/vfit_w0.csv"
+awk -v a="$vfw1" -v b="$vfw0" -v l="$vfwl" 'BEGIN {
+	d = (l / a) - 1; if (d < 0) d = -d; ok = (a + 0 <= 1e-3) && (b >= 20 * a) && (d <= 1e-3);
+	printf "%-24s max rel err 1/|Y|=%s uniform=%s -> %s (<= 1e-3, ratio >= 20)\n", "vfweight relative", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1
+}' || status=1
+sed 's/^vectfit = .*/&\nvfweight = 1/' "$SRC/vectfit_pi.peec" > "$WORK/vfw_pi.peec"
+run vfw_pi.peec
+awk -F, '$1 == "pole" {n++; if ($6 == 0) {er = -2e9; ei = 0} else {er = -1e9; ei = ($6 > 0) ? 1e9 : -1e9} e = sqrt((($5 - er) ^ 2) + (($6 - ei) ^ 2)) / 1e9; if (!(e <= mx)) mx = e}
+	END {ok = (n == 3) && (mx <= 1e-6); printf "%-24s poles=%d max rel err=%.3e -> %s (<= 1e-6)\n", "vfweight exact poles", n, mx, ok ? "OK" : "NG"; exit ok ? 0 : 1}' "$WORK/vfit.csv" || status=1
+vfwbad=0
+sed '/^vfweight/d' "$SRC/vectfit_weight.peec" > "$WORK/vfwd.peec"
+run vfwd.peec
+cmp -s "$WORK/vfit.csv" "$WORK/vfit_w0.csv" || vfwbad=1
+for ed in 's/^vfweight = 1/vfweight = 2/' '/^vectfit/d'; do
+	sed "$ed" "$SRC/vectfit_weight.peec" > "$WORK/vfw_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 vfw_bad.peec > vfw_bad.out 2>&1) && vfwbad=1
+	grep -q '\*\*\*.*vfweight' "$WORK/vfw_bad.out" || vfwbad=1
+done
+if [ "$vfwbad" = 0 ]; then
+	printf "%-24s -> OK (0 is the default, 2/2 malformed inputs rejected)\n" "vfweight default/guard"
+else
+	printf "%-24s -> NG\n" "vfweight default/guard" >&2
+	status=1
+fi
+
 echo "--- current / charge distribution"
 # (s) 単線 8 分割、容量なし : 電荷が溜まらないので全区間に同じ 1A が流れる
 #     (キルヒホッフの電流則。分割数・周波数・材料に依らず厳密)

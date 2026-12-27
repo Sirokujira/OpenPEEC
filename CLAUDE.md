@@ -5,7 +5,7 @@ OpenFDTD の姉妹プロジェクトで、ビルド規約・移植性規則を�
 
 集中定数 MNA + 導体形状からの部分要素抽出 (インダクタンス L / 電位係数 P /
 抵抗 R) → 入力インピーダンス Zin(f)。集中定数には伝送線路 (`tline`、TEM 線路を
-進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) も含む。
+進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) と、線路の誘電体の因果的な分散 (`tline_diel` / `mtl_diel`) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) (どちらも断面分割で表皮・近接効果) / 面導体 (`plate` = 矩形、
 `quad` = 凸四辺形、`disk` = 円板。いずれも厚み方向の層分割可)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。ほかに無限 PEC 地板 (`groundplane`、
 鏡像法)、誘電体ブリック (`dielectric`、Ruehli の過剰容量)、
@@ -18,7 +18,7 @@ EMC イミュニティ)、過渡応答 (`transient` → `tran.csv`、掃引の�
 SPICE ネットリスト (`spice = 1` → `peec.cir`) に書き出せる。
 S パラメータは Touchstone 1.1 (`peec.sNp`) に加えて 2.0 (`touchstone = 2` → `peec.ts`) でも書ける。
 S の受動性 (最大特異値) と相反性を検査できる (`passivity = 1` → `passivity.csv`)。
-掃引した S / Y / Z を共通の極の有理関数に当てはめられる (vector fitting、`vectfit` → `vfit.csv`)。
+掃引した S / Y / Z を共通の極の有理関数に当てはめられる (vector fitting、`vectfit` → `vfit.csv`、相対誤差の重みは `vfweight = 1`)。
 Y の有理モデルは遅延込みの SPICE サブサーキットに書ける (`vfspice = 1` → `vfit.cir`)。
 S / Y / Z の有理モデルの受動性を全周波数で検査し、受動化もできる (`vfpassive = 1` / `2`)。
 有理モデルのステップ / 台形波応答を閉形式で計算できる (`vftran` → `vftran.csv`)。

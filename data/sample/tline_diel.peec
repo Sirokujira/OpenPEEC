@@ -1,0 +1,16 @@
+# 検証 (ce) : 線路の誘電体の因果的な分散 (tline_diel / mtl_diel、広帯域 Debye)
+#   tanδ = 0.02 を 1 GHz で与え、緩和周波数 10 kHz - 1 THz に対数で一様に分布した Debye 極で C(f) と
+#   損失を作る。終端 100 ohm の Zin。
+#   (1) C(f) を Debye 極 1/(1 + jf/f_k) の数値積分 (対数の刻み、4000 点) で作り、1 GHz の C と tanδ に合わせた
+#       電信方程式の閉形式と一致。1 GHz では tanδ 一定の線路 (分散なし) とも一致
+#   (2) 同じ線路を mtl (1 本) で書いて一致。被覆 (εr と tanδ が周りと同じ) を付けた断面も、裸の断面と一致
+#   (3) 過渡応答 : tanδ 一定では波面より前に応答が出るが、分散を入れると出ない
+#   (4) 書き間違いの拒否 (tanδ なし、周波数の順、Z0 / 遅延の形、大きすぎる tanδ)
+OpenPEEC 1 0
+title = line with causal dielectric dispersion
+tline = 1 0 2 0 rlgc 0.3 5 2.5e-7 0 1e-10 1e-3 0.02 1
+tline_diel = 1e9 1e4 1e12
+resistor = 2 0 100
+port = 1 0 50
+frequency = 1e6 1e10 8 log
+end

@@ -96,6 +96,7 @@ typedef struct {
 	int    rlgc;
 	double len, r, l, g, c, rs, tand;
 	int    rsx;
+	double fd[3];                 // tline_diel : tanδ と C を与える周波数、分散の下限 / 上限 (fd[0] = 0 なら一定)
 	double ra, rb, rc, sigma, sigs;   // coax の寸法 [m] と芯線 / シールドの導電率 [S/m]
 } tline_t;
 // 導体断面
@@ -251,6 +252,7 @@ typedef struct {
 	double len;
 	double *l, *c, *r, *rs, *g, *cd; // [n*n] (l が確保の先頭、残りはその続き。cd = 被覆があるときの C tanδ)
 	double tand;
+	double fd[3];                 // mtl_diel (tline_t の fd と同じ)
 	int    setl, setc;            // mtl_l / mtl_c が与えられた
 	int    setr;                  // mtl_r / mtl_rs が与えられた
 	// 断面の寸法で書く形 (xsect.c が l / c / r / rs を作る)
@@ -382,6 +384,7 @@ typedef struct {
 	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
 	int    vfpar;                 // 近似するパラメータ 'S' (既定) / 'Y' / 'Z' / 'V' (平面波の誘起電圧)
 	int    vfspice;               // vfspice = 1 : Y の有理モデルを SPICE のサブサーキットに書く (vfit.cir)
+	int    vfweight;              // vfweight = 1 : 当てはめの重みを 1/|H| にする (相対誤差の最小二乗)、0 = 一様
 	int    vfpassive;             // vfpassive = 1 : S / Y / Z の有理モデルの受動性を全周波数で検査、2 : 受動化もする
 	int    vftran;                // vftran = tstop samples tr [width [tf]] : 有理モデルの時間応答の区間数 (0 で無効)
 	double vftstop;               // 計算する時間の長さ [s]
@@ -437,6 +440,8 @@ void sp_free(sblock_t *b);
 void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp);
 const char *mtl_check(mtl_t *e);
 void mtl_free(mtl_t *e);
+d_complex_t diel_shape(double f, const double *fd);
+double diel_hinf(const double *fd);
 void mtl_modes(const mtl_t *e, double *tv, double *zm, double *td);
 
 // xsect.c
