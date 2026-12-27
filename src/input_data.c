@@ -432,11 +432,11 @@ int input_data(FILE *fp, peec_t *p)
 			e->nwx = e->n;
 		}
 		else if (!strcmp(strkey, "mtl_ref")) {
-			// mtl_ref = plane / wire x y r / shield R (基準導体)
+			// mtl_ref = plane / wire x y r / shield R [厚さ] (基準導体)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
 			const int ref = (!strcmp(token[2], "plane") && (ntoken == 3)) ? 1 :
 			                (!strcmp(token[2], "wire") && (ntoken == 6)) ? 2 :
-			                (!strcmp(token[2], "shield") && (ntoken == 4)) ? 3 : 0;
+			                (!strcmp(token[2], "shield") && ((ntoken == 4) || ((ntoken == 5) && (atof(token[4]) > 0)))) ? 3 : 0;
 			if ((e == NULL) || (ref == 0)) {
 				printf(errfmt2, strkey);
 				return 1;
@@ -458,6 +458,14 @@ int input_data(FILE *fp, peec_t *p)
 				e->sig = v1;
 				e->sigr = v2;
 			}
+		}
+		else if (!strcmp(strkey, "mtl_skin")) {
+			// mtl_skin = 0 / 1 (1 = 円柱導体の中の渦電流まで解いた周波数依存の Zs)
+			if ((p->nml == 0) || (strcmp(token[2], "0") && strcmp(token[2], "1"))) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			p->ml[p->nml - 1].skin = atoi(token[2]);
 		}
 		else if (!strcmp(strkey, "mtl_coat")) {
 			// mtl_coat = b1 εr1 [b2 εr2 ...] (絶縁被覆の外半径と比誘電率。n + 1 組なら最後は基準の丸線)

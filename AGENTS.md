@@ -7,7 +7,7 @@
 
 集中定数 MNA + 導体形状からの部分要素抽出 (インダクタンス L / 電位係数 P /
 抵抗 R) → 入力インピーダンス Zin(f)、Z / S 行列、電流・電荷分布、遠方界。
-集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`) も含む。
+集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、349 判定)
+# 検証 (解析解・文献値との比較、354 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 349 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 354 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -313,6 +313,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     効かせ、L と Rs は裸の断面で解く。
     (`mtl coat coax C and G` / `mtl coat limits` / `mtl coat C (CSM)` / `mtl coat G (CSM)` /
     `mtl coat = tline tanD` / `mtl coat guard`)
+    `mtl_skin = 1` は反射係数を円柱の渦電流の Γ_k(f) = I_{k+1}/I_{k−1} に替え、Zs = jω μ0/2π P(f) +
+    孤立した円柱の内部インピーダンスとする (R + Rs√f は足さない)。
+    (`mtl skin Zs (ODE)` / `mtl skin = tline coax` / `mtl skin dc limit` / `mtl skin HF limit` / `mtl skin guard`)
 21. **励振の重みはポート解の重ね合わせ、Pin は wᴴZw** — `excitation` の重み
     w_j で電流 (`segi`) と**電荷 (`cellq`) の両方**を重ね合わせる (output.c の
     `exc_mix()`。近傍界の −∇φ は電荷から来る)。入力電力は相互結合を含む
@@ -453,6 +456,9 @@ matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化�
    停止した)。期待値の式は発散点の無い形 (tan より sin/cos、tanh より
    cosh/sinh) で書き、誤差の最大値は `if (!(e <= mx)) mx = e` と書いて NaN を
    判定の失敗に変える。点数 (`n == 5` など) も必ず確かめる。
+   **未代入の変数・配列要素を関数の引数に渡さない** : mawk は 0 として扱うが、
+   gawk 5.2.1 は内部エラーで停止するか NaN を返す (実際に踏んだ)。push 前に gawk でも
+   流すと確実 (`awk` という名前で gawk を PATH の先頭に置く)。
 6. **走っている `peec_check.sh` を編集しない**。sh はスクリプトを逐次読みするので、
    実行中 (sanitize ビルドだと 1 時間近くかかる) に行を足すと読み位置がずれ、
    無関係な行で構文エラーや不可解なコマンド (実際に踏んだ : `cp: invalid option
