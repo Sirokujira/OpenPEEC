@@ -2448,6 +2448,129 @@ else
 	status=1
 fi
 
+# (ca) 断面の寸法から求める多導体の線路 (mtl_wire / mtl_ref)。mtl_wire.peec の先頭コメント (1) - (6)
+# (1)(2) 導体 1 本 : 丸線 2 本 / 地板 / 偏心同軸の厳密解
+: > "$WORK/mtl_exact.txt"
+for tl in "wire 0.5e-3 0.3e-3 1.0e-3" "wire 0.5e-3 0.5e-3 1.03e-3" "plane 0.5e-3 0.55e-3 0" "plane 0.5e-3 3e-3 0" "shield 0.5e-3 2e-3 0" "shield 0.5e-3 2e-3 1.4e-3"; do
+	set -- $tl
+	case "$1" in
+		wire) tlw="0.3e-3 0.4e-3 $2"; tlr="wire $(awk -v d="$4" 'BEGIN {printf "%.17g %.17g", 0.3e-3 + (0.6 * d), 0.4e-3 + (0.8 * d)}') $3" ;;
+		plane) tlw="1e-3 $3 $2"; tlr="plane" ;;
+		*) tlw="$(awk -v d="$4" 'BEGIN {printf "%.17g %.17g", 0.6 * d, -0.8 * d}') $2"; tlr="shield $3" ;;
+	esac
+	printf 'OpenPEEC 1 0\ntitle = one wire\nmtl = 1 0 0 1 2\nmtl_wire = %s\nmtl_ref = %s\nmtl_sigma = 5.8e7 3e7\nport = 1 0 50\nfrequency = 1e6 1e6 0\nend\n' "$tlw" "$tlr" > "$WORK/mtl_one.peec"
+	run mtl_one.peec
+	echo "$tl $(awk '$1 == "mtl_l" {l = $3} $1 == "mtl_rs" {r = $3} END {print l, r}' "$log")" >> "$WORK/mtl_exact.txt"
+done
+set -- $(awk '
+	function lx(t, a, b, d,   u) {
+		u = (t == "wire") ? (((d * d) - (a * a) - (b * b)) / (2 * a * b)) : (t == "plane") ? (b / a) : (((b * b) + (a * a) - (d * d)) / (2 * a * b));
+		return 2e-7 * log(u + sqrt((u * u) - 1))
+	}
+	# 壁を x (信号導体) / y (基準導体) だけ後退させた L
+	function lw(t, a, b, d, x, y) {return lx(t, a - x, (t == "wire") ? (b - y) : (b + y), d)}
+	function dif(k,   h) {h = 1e-7; return (8 * (lw($1, $2, $3, $4, k * h, (1 - k) * h) - lw($1, $2, $3, $4, -k * h, (k - 1) * h)) - (lw($1, $2, $3, $4, 2 * k * h, 2 * (1 - k) * h) - lw($1, $2, $3, $4, -2 * k * h, 2 * (k - 1) * h))) / (12 * h)}
+	{
+		mu = 16e-7 * atan2(1, 1); PI = 4 * atan2(1, 1);
+		e = ($5 / lx($1, $2, $3, $4)) - 1; if (e < 0) e = -e; if (!(e <= ml)) ml = e;
+		r = ((sqrt(PI * mu / 5.8e7) * dif(1)) + (sqrt(PI * mu / 3e7) * dif(0))) / mu;
+		e = ($6 / r) - 1; if (e < 0) e = -e; if (!(e <= mr)) mr = e; n++
+	} END {printf "%d %.3e %.3e\n", n, ml, mr}' "$WORK/mtl_exact.txt")
+tlok "mtl wire L (exact)" "$1" 6 "$2" 1e-9
+tlok "mtl wire Rs (Wheeler)" "$1" 6 "$3" 1e-6
+# (3)(4) 丸線 3 本 : 電荷重畳法。長さは mm で計算し、L は尺度に依らず、Rs は 1/長さ
+mtlnn=0; mtlll=0; mtlrr=0; mtllc=0
+for tl in "plane" "wire 1.6e-3 0.1e-3 0.5e-3" "shield 5e-3"; do
+	sed "s/^mtl_ref = .*/mtl_ref = $tl/" "$SRC/mtl_wire.peec" > "$WORK/mtl_sec.peec"
+	run mtl_sec.peec
+	set -- $(awk -v ref="${tl%% *}" '
+		function put(x, y, r,   k) {
+			nc++; for (k = 0; k < K; k++) {
+				np++; own[np] = nc; px[np] = x + (r * cos(2 * PI * k / K)); py[np] = y + (r * sin(2 * PI * k / K));
+				sx[np] = x + (f * r * cos(2 * PI * k / K)); sy[np] = y + (f * r * sin(2 * PI * k / K))
+			}
+		}
+		# 壁を信号導体で d1、基準導体で d2 だけ後退させた P (3 x 3) を PP[id, i, j] へ
+		function csm(id, d1, d2,   i, j, k, n, m, t, c, nr) {
+			np = nc = 0; f = 0.5; split("0 1.2 0.5 1.4 1.5 0.4 0.4 2.8 0.6", W, " ");
+			for (c = 0; c < 3; c++) put(W[(3 * c) + 1], W[(3 * c) + 2] + ((ref == "plane") ? d2 : 0), W[(3 * c) + 3] - d1);
+			if (ref == "wire") put(1.6, 0.1, 0.5 - d2);
+			if (ref == "shield") {f = 1.6; put(0, 0, 5 + d2)}
+			# 未知数 : 線電荷 np 個、円の電位 nc 個 (シールドは電位 0 に固定し、電荷は自由)
+			n = np + nc; nr = 3;
+			for (i = 1; i <= n; i++) for (j = 1; j <= n + nr; j++) A[i,j] = 0;
+			for (i = 1; i <= np; i++) {
+				for (j = 1; j <= np; j++) {
+					A[i,j] = -0.5 * log(((px[i] - sx[j]) ^ 2) + ((py[i] - sy[j]) ^ 2));
+					if (ref == "plane") A[i,j] += 0.5 * log(((px[i] - sx[j]) ^ 2) + ((py[i] + sy[j]) ^ 2))
+				}
+				A[i,np + own[i]] = -1
+			}
+			for (c = 1; c <= nc; c++) {
+				if ((ref == "shield") && (c == 4)) {A[np + c, np + c] = 1; continue}
+				for (j = 1; j <= np; j++) if (own[j] == c) A[np + c, j] = 1;
+				for (k = 1; k <= 3; k++) A[np + c, n + k] = (c == k) ? 1 : (c == 4) ? -1 : 0
+			}
+			for (k = 1; k <= n; k++) {
+				m = k; for (i = k + 1; i <= n; i++) if ((A[i,k] ^ 2) > (A[m,k] ^ 2)) m = i;
+				if (m != k) for (j = k; j <= n + nr; j++) {t = A[k,j]; A[k,j] = A[m,j]; A[m,j] = t}
+				for (i = k + 1; i <= n; i++) if (A[i,k] != 0) {t = A[i,k] / A[k,k]; for (j = k + 1; j <= n + nr; j++) A[i,j] -= t * A[k,j]}
+			}
+			# 電位の未知数は最後の nc 個なので、後退代入はそこまででよい
+			for (k = 1; k <= 3; k++) {
+				for (i = n; i > np; i--) {t = A[i,n + k]; for (j = i + 1; j <= n; j++) t -= A[i,j] * X[j]; X[i] = t / A[i,i]}
+				for (i = 1; i <= 3; i++) PP[id,i,k] = X[np + i] - ((ref == "wire") ? X[np + 4] : 0)
+			}
+		}
+		BEGIN {PI = 4 * atan2(1, 1); K = 32}
+		$1 ~ /^mtl_(l|c|r|rs)$/ {k = 2; for (i = 1; i <= 3; i++) for (j = 1; j <= i; j++) {k++; M[$1,i,j] = M[$1,j,i] = $k}}
+		END {
+			mu = 4e-7 * PI; h = 2e-3; csm(0, 0, 0); csm(1, h, 0); csm(2, -h, 0); csm(3, 0, h); csm(4, 0, -h);
+			for (i = 1; i <= 3; i++) for (j = 1; j <= 3; j++) {
+				e = (M["mtl_l",i,j] / (2e-7 * PP[0,i,j])) - 1; if (e < 0) e = -e; if (!(e <= ml)) ml = e;
+				w = ((sqrt(PI * mu / 5.8e7) * (PP[1,i,j] - PP[2,i,j])) + (sqrt(PI * mu / 3e7) * (PP[3,i,j] - PP[4,i,j]))) / (2 * h) * 1000 / (2 * PI);
+				e = (M["mtl_rs",i,j] / w) - 1; if (e < 0) e = -e; if (!(e <= mr)) mr = e;
+				t = 0; for (k = 1; k <= 3; k++) t += M["mtl_l",i,k] * M["mtl_c",k,j];
+				e = (t * (299792458 ^ 2) / 2.25) - (i == j); if (e < 0) e = -e; if (!(e <= mc)) mc = e; n++
+			}
+			printf "%d %.3e %.3e %.3e\n", n, ml, mr, mc
+		}' "$log")
+	mtlnn=$((mtlnn + $1))
+	mtlll=$(awk -v a="$mtlll" -v b="$2" 'BEGIN {print (b + 0 <= a + 0) ? a : b}')
+	mtlrr=$(awk -v a="$mtlrr" -v b="$3" 'BEGIN {print (b + 0 <= a + 0) ? a : b}')
+	mtllc=$(awk -v a="$mtllc" -v b="$4" 'BEGIN {print (b + 0 <= a + 0) ? a : b}')
+done
+tlok "mtl 3 wires L (CSM)" "$mtlnn" 27 "$mtlll" 1e-6
+tlok "mtl 3 wires Rs (CSM)" "$mtlnn" 27 "$mtlrr" 1e-4
+tlok "mtl 3 wires L C" "$mtlnn" 27 "$mtllc" 1e-8
+# (5) ログの行列を貼り付けた入力 = 断面の寸法の入力
+cp "$SRC/mtl_wire.peec" "$WORK/"
+run mtl_wire.peec
+mtlnum "$WORK/peec.s6p" > "$WORK/mtl_sec.txt"
+sed -n 's/^  \(mtl_[a-z]* = .*\)/\1/p' "$log" > "$WORK/mtl_mat.txt"
+awk -v fm="$WORK/mtl_mat.txt" '/^mtl_(wire|ref|er|sigma) / {next} {print} /^mtl = / {while ((getline t < fm) > 0) print t}' "$SRC/mtl_wire.peec" > "$WORK/mtl_paste.peec"
+run mtl_paste.peec
+mtlnum "$WORK/peec.s6p" > "$WORK/mtl_paste.txt"
+set -- $(paste "$WORK/mtl_sec.txt" "$WORK/mtl_paste.txt" | awk '((NR - 1) % 73) != 0 {d = $1 - $2; if (d < 0) d = -d; if (!(d <= mx)) mx = d; n++} END {printf "%d %.3e\n", n, mx}')
+tlok "mtl section = matrices" "$1" 504 "$2" 1e-7
+# (6) 拒否 : 数、重なり、地板との接触、半径 0、シールドの外、基準の欠落 / 書き間違い、
+#     mtl_l / mtl_rs との併用、mtl_wire の無い mtl_er、εr < 1、σ <= 0、近すぎて収束しない線
+mtlbad=0
+for ed in 's/^\(mtl_wire = .*\) 0.6e-3$/\1/' 's/ 1.4e-3 1.5e-3 0.4e-3/ 0.8e-3 1.2e-3 0.4e-3/' 's/^mtl_wire = 0 1.2e-3/mtl_wire = 0 0.5e-3/' \
+          's/ 0.6e-3$/ 0/' 's/^mtl_ref = .*/mtl_ref = shield 3e-3/' '/^mtl_ref/d' 's/^mtl_ref = .*/mtl_ref = wire 0 0/' \
+          's/^mtl_ref = .*/&\nmtl_l = 1e-6 0 1e-6 0 0 1e-6/' 's/^mtl_ref = .*/&\nmtl_rs = 1e-3 0 1e-3 0 0 1e-3/' '/^mtl_wire/d; /^mtl_ref/d' \
+          's/^mtl_er = .*/mtl_er = 0.5/' 's/^mtl_sigma = .*/mtl_sigma = 0/' 's/ 1.4e-3 1.5e-3 0.4e-3/ 0.9001e-3 1.2e-3 0.4e-3/'; do
+	sed "$ed" "$SRC/mtl_wire.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\*.*mtl' "$WORK/mtl_bad.out" || mtlbad=1
+done
+if [ "$mtlbad" = 0 ]; then
+	printf "%-24s -> OK (13/13 malformed inputs rejected)\n" "mtl section guard"
+else
+	printf "%-24s -> NG\n" "mtl section guard" >&2
+	status=1
+fi
+
 echo "--- current / charge distribution"
 # (s) 単線 8 分割、容量なし : 電荷が溜まらないので全区間に同じ 1A が流れる
 #     (キルヒホッフの電流則。分割数・周波数・材料に依らず厳密)

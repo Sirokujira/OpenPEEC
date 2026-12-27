@@ -76,6 +76,20 @@ int main(int argc, char *argv[])
 	for (int b = 0; b < peec.nml; b++) {
 		snprintf(str, sizeof(str), "mtl %d : %d conductors + reference, length = %g m", b + 1, peec.ml[b].n, peec.ml[b].len);
 		monitor(fp_log, str);
+		if (peec.ml[b].nwx > 0) {
+			// 断面から求めた行列 (そのまま入力に書ける形)
+			const double *mat[4] = {peec.ml[b].l, peec.ml[b].c, peec.ml[b].r, peec.ml[b].rs};
+			const char *key[4] = {"mtl_l", "mtl_c", "mtl_r", "mtl_rs"};
+			for (int k = 0; k < ((peec.ml[b].sig > 0) ? 4 : 2); k++) {
+				int len = snprintf(str, sizeof(str), "  %s =", key[k]);
+				for (int i = 0; i < peec.ml[b].n; i++) {
+					for (int j = 0; j <= i; j++) {
+						len += snprintf(&str[len], sizeof(str) - len, " %.10e", mat[k][(i * peec.ml[b].n) + j]);
+					}
+				}
+				monitor(fp_log, str);
+			}
+		}
 	}
 	for (int b = 0; b < peec.nsb; b++) {
 		snprintf(str, sizeof(str), "sparam %d : %s (%c parameters, %d ports, %d frequencies %g - %g Hz, Zr = %g ohm%s)",

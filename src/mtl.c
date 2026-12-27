@@ -178,10 +178,20 @@ static int isposdef(int n, const double *a, int strict)
 	return ok;
 }
 
-// 入力の検査。問題があれば理由を返す (無ければ NULL)
-const char *mtl_check(const mtl_t *e)
+// 入力の検査 (断面の寸法で書いたときは先に行列を作る)。問題があれば理由を返す (無ければ NULL)
+const char *mtl_check(mtl_t *e)
 {
 	const int n = e->n;
+	if ((e->nwx > 0) || (e->ref > 0)) {
+		if (e->nwx == 0) return "mtl_ref needs mtl_wire";
+		if (e->ref == 0) return "mtl_wire needs mtl_ref";
+		if (e->setl || e->setc) return "mtl_wire cannot be combined with mtl_l / mtl_c";
+		if (e->setr && (e->sig > 0)) return "mtl_sigma cannot be combined with mtl_r / mtl_rs";
+		const char *msg = xs_matrices(e);
+		if (msg != NULL) return msg;
+		e->setl = e->setc = 1;
+	}
+	else if ((e->er != 1) || (e->sig > 0)) return "mtl_er / mtl_sigma need mtl_wire";
 	if (!e->setl) return "mtl_l is missing";
 	if (!e->setc) return "mtl_c is missing";
 	for (int i = 0; i < n; i++) {
