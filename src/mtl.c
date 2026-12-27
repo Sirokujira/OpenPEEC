@@ -98,7 +98,7 @@ void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp)
 	for (int q = 0; q < nn; q++) {
 		const double s = e->rs[q] * rf;
 		zs[q] = d_rmul(e->len, d_complex(e->r[q] + s, s + (omega * e->l[q])));
-		yp[q] = d_rmul(e->len, d_complex(e->g[q] + (omega * e->c[q] * e->tand), omega * e->c[q]));
+		yp[q] = d_rmul(e->len, d_complex(e->g[q] + ((e->ncoat > 0) ? (omega * e->cd[q]) : (omega * e->c[q] * e->tand)), omega * e->c[q]));
 	}
 
 	// x = M / sc、y = 1 から x -> sqrt(M / sc)
@@ -191,7 +191,8 @@ const char *mtl_check(mtl_t *e)
 		if (msg != NULL) return msg;
 		e->setl = e->setc = 1;
 	}
-	else if ((e->er != 1) || (e->sig > 0)) return "mtl_er / mtl_sigma need mtl_wire";
+	else if ((e->er != 1) || (e->sig > 0) || (e->ncoat > 0)) return "mtl_er / mtl_sigma / mtl_coat need mtl_wire";
+	if ((e->ncoat == 0) && (e->tandc != e->tand)) return "mtl_tand : the second value (coating) needs mtl_coat";
 	if (!e->setl) return "mtl_l is missing";
 	if (!e->setc) return "mtl_c is missing";
 	for (int i = 0; i < n; i++) {

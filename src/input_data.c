@@ -384,11 +384,12 @@ int input_data(FILE *fp, peec_t *p)
 				e->len = atof(token[2]);
 				if (e->len <= 0) err = 1;
 				e->node = (int *)malloc((size_t)((2 * n) + 2) * sizeof(int));
-				e->l = (double *)calloc((size_t)5 * n * n, sizeof(double));
+				e->l = (double *)calloc((size_t)6 * n * n, sizeof(double));
 				e->c = &e->l[n * n];
 				e->r = &e->l[2 * n * n];
 				e->rs = &e->l[3 * n * n];
 				e->g = &e->l[4 * n * n];
+				e->cd = &e->l[5 * n * n];
 				for (int i = 0; i < (2 * n) + 2; i++) {
 					e->node[i] = nodeid(token[(i < 2 * n) ? (5 + i) : (3 + i - (2 * n))], &err);
 					updatemax(p, e->node[i]);
@@ -458,9 +459,24 @@ int input_data(FILE *fp, peec_t *p)
 				e->sigr = v2;
 			}
 		}
+		else if (!strcmp(strkey, "mtl_coat")) {
+			// mtl_coat = b1 εr1 [b2 εr2 ...] (絶縁被覆の外半径と比誘電率。n + 1 組なら最後は基準の丸線)
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			if ((e == NULL) || ((ntoken != 2 + (2 * e->n)) && (ntoken != 4 + (2 * e->n)))) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			e->ncoat = (ntoken - 2) / 2;
+			for (int i = 0; i < 2 * e->ncoat; i++) e->coat[i] = atof(token[2 + i]);
+		}
 		else if (!strcmp(strkey, "mtl_tand")) {
-			if (p->nml > 0) p->ml[p->nml - 1].tand = atof(token[2]);
-			if ((p->nml == 0) || (p->ml[p->nml - 1].tand < 0)) {
+			// mtl_tand = tanδ [tanδ被覆]
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			if (e != NULL) {
+				e->tand = atof(token[2]);
+				e->tandc = (ntoken > 3) ? atof(token[3]) : e->tand;
+			}
+			if ((e == NULL) || (e->tand < 0) || (e->tandc < 0)) {
 				printf(errfmt2, strkey);
 				return 1;
 			}

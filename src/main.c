@@ -78,9 +78,12 @@ int main(int argc, char *argv[])
 		monitor(fp_log, str);
 		if (peec.ml[b].nwx > 0) {
 			// 断面から求めた行列 (そのまま入力に書ける形)
-			const double *mat[4] = {peec.ml[b].l, peec.ml[b].c, peec.ml[b].r, peec.ml[b].rs};
-			const char *key[4] = {"mtl_l", "mtl_c", "mtl_r", "mtl_rs"};
-			for (int k = 0; k < ((peec.ml[b].sig > 0) ? 4 : 2); k++) {
+			// C*tand は被覆があるときの誘電損 (G = ω C*tand)。入力には無いので表示だけ
+			const double *mat[5] = {peec.ml[b].l, peec.ml[b].c, peec.ml[b].r, peec.ml[b].rs, peec.ml[b].cd};
+			const char *key[5] = {"mtl_l", "mtl_c", "mtl_r", "mtl_rs", "C*tand"};
+			for (int k = 0; k < 5; k++) {
+				if (((k == 2) || (k == 3)) && !(peec.ml[b].sig > 0)) continue;
+				if ((k == 4) && ((peec.ml[b].ncoat == 0) || !(peec.ml[b].tand + peec.ml[b].tandc > 0))) continue;
 				int len = snprintf(str, sizeof(str), "  %s =", key[k]);
 				for (int i = 0; i < peec.ml[b].n; i++) {
 					for (int j = 0; j <= i; j++) {

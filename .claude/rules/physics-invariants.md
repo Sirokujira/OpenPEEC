@@ -605,14 +605,17 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
   2 本では正しいまま、対称でない線路だけがずれる。
 - **電流の和は同じ端の基準導体へ戻す**。落とすと基準が接地されている回路では気付かない。
 
-断面の寸法 (`mtl_wire`、xsect.c) から行列を作るときの約束は 3 つ。
+断面の寸法 (`mtl_wire`、xsect.c) から行列を作るときの約束は 4 つ。
 
 - **境界条件は A_ck + conj(L_ck) = 0**。自分の多重極は e^{−ikθ}、他から来た局所展開は e^{+ikθ} なので、
   実部が打ち消し合うのは共役のとき。係数は複素数の一次式にならず、実部と虚部を分けて解く。
 - **基準導体の電荷と損失を忘れない** : 線の基準は電荷 −Σλ と電位の差、地板は鏡像 (−λ、−conj(A))、
   シールドは内側の展開。Rs には基準導体の ∮ js² も入る。落としても L と C は正しいまま。
-- **C は L から作る** (L C = μ0 ε の単位行列)。均質な媒質だけの関係なので、場所で εr が変わる断面を
-  足すなら、C は誘電体込み、L は真空の静電界から別々に求めること。
+- **L と Rs は裸の断面、C は被覆込みで解く**。L C = μ0 ε の単位行列になるのは均質な媒質だけで、
+  被覆の付いた断面の P から L を作ると L が変わってしまう (磁界に誘電体は効かない)。
+- **被覆の反射係数は導体の反射を含む** : Γ_k = (εc g − ε)/(εc g + ε)、g = (1 + s)/(1 − s)、
+  s = (a/b)^2k。g を 1 にすると誘電体の丸棒になる。導体の電位には λ (ε/εc) ln(b/a) を足す。
+  誘電損は C tanδ ではなく、材料ごとの Σ tanδ_i ε_i ∂C/∂ε_i。
 
 未知数ブロック (offT, 1 本 2 個。mtl は offM から 1 本 2n 個) は offS より前 = 回路側なので、圧縮経路
 (compression = 1) では前処理の Schur 補元に入る。対角が −Z0 で構造的に
@@ -632,7 +635,9 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
 `mtl even / odd modes` / `mtl matched Z = v L` (縮退したモード) / `mtl n=1 = tline (dipole)`
 (浮いた基準導体) / `mtl compress = dense` / `mtl parser guard` /
 `mtl wire L (exact)` / `mtl wire Rs (Wheeler)` (基準導体の損失と近接効果) / `mtl 3 wires L (CSM)` /
-`mtl 3 wires Rs (CSM)` (電荷重畳法) / `mtl 3 wires L C` / `mtl section = matrices` / `mtl section guard`
+`mtl 3 wires Rs (CSM)` (電荷重畳法) / `mtl 3 wires L C` / `mtl section = matrices` / `mtl section guard` /
+`mtl coat coax C and G` / `mtl coat limits` (εr = 周り / ∞) / `mtl coat C (CSM)` / `mtl coat G (CSM)` /
+`mtl coat = tline tanD` / `mtl coat guard`
 
 ## (22) 励振の重みはポート解の重ね合わせ (excitation)
 
