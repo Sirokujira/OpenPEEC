@@ -894,6 +894,60 @@ int input_data(FILE *fp, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "tube")) {
+			// tube = cx cy cz  ax ay az  sx sy sz  厚さ 導電率 面数 分割z [分割c [半径比]]
+			// 円筒・円錐台の側面を平面の quad に展開する (頂点が円の上)。軸は c から a (長さも a)、
+			// s = 端の縁の始点 (半径 = s と軸の距離、+a に対して右ねじに回る)。もう一方の端の半径は 半径比 倍
+			const int nf = (ntoken >= 15) ? atoi(token[13]) : 0;
+			double c[3], a[3], u[3], v[3];
+			if (ntoken < 15) err = 1;
+			else {
+				double al = 0, us = 0, ul = 0;
+				for (int k = 0; k < 3; k++) {
+					c[k] = atof(token[2 + k]);
+					a[k] = atof(token[5 + k]);
+					u[k] = atof(token[8 + k]) - c[k];
+					al += a[k] * a[k];
+					us += u[k] * a[k];
+				}
+				const double ratio = (ntoken >= 17) ? atof(token[16]) : 1;
+				if (!(al > 0) || !(ratio > 0) || (nf < 3)) err = 1;
+				for (int k = 0; !err && (k < 3); k++) {
+					u[k] -= us / al * a[k];
+					ul += u[k] * u[k];
+				}
+				// 始点は縁の面の上 (軸に垂直) になければならない
+				if (!err && (!(ul > 0) || (fabs(us) > 1e-6 * sqrt(al * ul)))) err = 1;
+				al = sqrt(al);
+				v[0] = ((a[1] * u[2]) - (a[2] * u[1])) / al;
+				v[1] = ((a[2] * u[0]) - (a[0] * u[2])) / al;
+				v[2] = ((a[0] * u[1]) - (a[1] * u[0])) / al;
+				for (int i = 0; !err && (i < nf); i++) {
+					APPEND(p->panel, p->npanel, cpanel, panel_t);
+					panel_t *e = &p->panel[p->npanel];
+					memset(e, 0, sizeof(panel_t));
+					e->kind = PANEL_QUAD;
+					// 頂点 : (i, 端 1)、(i + 1, 端 1)、(i + 1, 端 2)、(i, 端 2)
+					for (int q = 0; q < 4; q++) {
+						const int j = (i + (((q == 1) || (q == 2)) ? 1 : 0)) % nf;
+						const double w = (q >= 2) ? 1 : 0, r = (q >= 2) ? ratio : 1;
+						const double cs = cos(2 * PI * j / nf), sn = sin(2 * PI * j / nf);
+						for (int k = 0; k < 3; k++) e->v[(3 * q) + k] = c[k] + (w * a[k]) + (r * ((cs * u[k]) + (sn * v[k])));
+					}
+					e->thick = atof(token[11]);
+					e->sigma = atof(token[12]);
+					e->ndiva = (ntoken >= 16) ? atoi(token[15]) : 1;
+					e->ndivb = atoi(token[14]);
+					e->ndivt = 1;
+					if ((e->thick <= 0) || (e->sigma < 0) || (e->ndiva < 1) || (e->ndivb < 1)) err = 1;
+					else p->npanel++;
+				}
+			}
+			if (err) {
+				printf(errfmt2, "tube");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "disk")) {
 			// disk = cx cy cz  nx ny nz  半径 厚さ 導電率 nring nsec [分割t]
 			// 円板。中心 + nring リング x nsec セクタの極格子で分割する。
@@ -1154,10 +1208,13 @@ int input_data(FILE *fp, peec_t *p)
 			}
 		}
 		else if (!strcmp(strkey, "spice")) {
-			// spice = 1 [kmin] : 準静的な等価回路を peec.cir に書く (|k| <= kmin の結合は省く)
+			// spice = 1 [kmin [分割数]] : 準静的な等価回路を peec.cir に書く (|k| <= kmin の結合は省く。
+			// 分割数は損失のある線路の区間の数)
 			p->spice = atoi(token[2]);
 			p->spkmin = (ntoken >= 4) ? atof(token[3]) : 0;
-			if (((p->spice != 0) && (p->spice != 1)) || (p->spkmin < 0) || (p->spkmin >= 1)) {
+			p->spsect = (ntoken >= 5) ? atoi(token[4]) : 0;
+			if (((p->spice != 0) && (p->spice != 1)) || (p->spkmin < 0) || (p->spkmin >= 1) ||
+			    ((ntoken >= 5) && ((p->spsect < 1) || (p->spsect > 1000)))) {
 				printf(errfmt2, "spice");
 				return 1;
 			}
@@ -1351,7 +1408,7 @@ int input_data(FILE *fp, peec_t *p)
 		return 1;
 	}
 	// spice = 1 は準静的な R / L / C で書ける構成だけ : 密な Lp / C が要る (圧縮不可)、
-	// basis = 1 の傾斜関数・誘電損と分散・損失のある線路は周波数依存で書けない
+	// basis = 1 の傾斜関数・誘電体セルの損失と分散は書けない。線路は spice_lines()
 	if (p->spice) {
 		const char *why = NULL;
 		if (p->compress) why = "compression = 0";
@@ -1359,15 +1416,7 @@ int input_data(FILE *fp, peec_t *p)
 		for (int i = 0; (why == NULL) && (i < p->ndiel); i++) {
 			if ((p->diel[i].tand != 0) || (p->diel[i].npole > 0)) why = "lossless non-dispersive dielectric";
 		}
-		for (int i = 0; (why == NULL) && (i < p->ntl); i++) {
-			if (p->tl[i].rlgc || (p->tl[i].att != 1)) why = "lossless tline (Z0 / delay)";
-		}
-		for (int i = 0; (why == NULL) && (i < p->nml); i++) {
-			const mtl_t *e = &p->ml[i];
-			int loss = (e->tand > 0) || (e->tandc > 0);
-			for (int q = 0; q < e->n * e->n; q++) loss |= (e->r[q] != 0) || (e->rs[q] != 0) || (e->g[q] != 0);
-			if (loss) why = "lossless mtl (no mtl_r / mtl_rs / mtl_g / mtl_tand / mtl_sigma)";
-		}
+		if (why == NULL) why = spice_lines(p);
 		if ((why == NULL) && (p->nsb > 0)) why = "no sparam (S-parameter blocks have no SPICE equivalent here)";
 		if (why != NULL) {
 			printf("*** spice = 1 requires %s\n", why);

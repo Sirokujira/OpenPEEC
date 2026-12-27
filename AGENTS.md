@@ -9,7 +9,7 @@
 抵抗 R) → 入力インピーダンス Zin(f)、Z / S 行列、電流・電荷分布、遠方界。
 集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) と、線路の誘電体の因果的な分散 (`tline_diel` / `mtl_diel`) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
-`disk` = 円板)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
+`disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
 ほかに無限 PEC 地板 (`groundplane`、鏡像法)、誘電体ブリック (`dielectric`、
 Ruehli の過剰容量)、遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`)、近傍界後処理
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、376 判定)
+# 検証 (解析解・文献値との比較、382 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 376 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 382 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -317,6 +317,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     孤立した円柱の内部インピーダンスとする (R + Rs√f は足さない)。地板は半無限の導体とし、鏡像の項 1/D^n と
     ln D に Carson 型の積分を足す (空間の複素数と時間の複素数は別なので、時間の実部・虚部で係数行列を分ける)。
     (`mtl skin Zs (ODE)` / `mtl skin = tline coax` / `mtl skin dc limit` / `mtl skin HF limit` / `mtl skin guard`)
+    損失のある線路の SPICE 出力 (`spice = 1 kmin 分割数`) は [Y/2] 線路h/2 [Z] 線路h/2 [Y] ... の対称な並び
+    (2 次)。線路の側の C は f → ∞ の値、√s は R‖L、分散は R–C の対数間隔の和で、素子は正。
+    (`lossy line spice S` / `mtl spice guard` / `mtl shield leakage Zt`)
     `tline_diel` / `mtl_diel` は C(f) = C + Cd h(f)、h(f0) = −j (Cd = C tanδ、被覆込みなら材料ごとの重み付き)。
     損失だけでなく C の実部も動かす (片方だけだと因果的でない)。
     (`tline diel Zin (Debye)` / `mtl diel with coats` / `tline diel causality` / `line diel guard`)

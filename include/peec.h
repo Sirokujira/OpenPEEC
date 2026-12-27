@@ -394,6 +394,7 @@ typedef struct {
 	double vftstop;               // 計算する時間の長さ [s]
 	double vftr, vftw, vftf;      // 台形波の立上り・平坦部・立下り [s] (vftw < 0 : ステップ)
 	int    vfiter;                // 極の同定の反復回数 (既定 10)
+	int    spsect;                // spice の 3 個目 : 損失のある線路の分割数 (0 = 損失のある線路は拒否)
 	double spkmin;                // spice の結合係数の打ち切り (|k| <= spkmin は省く、既定 0)
 	int    compress;              // compression = 1 : 部分インダクタンスを H 行列で圧縮
 	double ctol;                  // ACA の相対許容誤差 (既定 1e-6)
@@ -446,6 +447,7 @@ const char *mtl_check(mtl_t *e);
 void mtl_free(mtl_t *e);
 d_complex_t diel_shape(double f, const double *fd);
 double diel_hinf(const double *fd);
+double diel_weight(const double *fd);
 void mtl_modes(const mtl_t *e, double *tv, double *zm, double *td);
 
 // xsect.c
@@ -636,6 +638,7 @@ void basis_ff_add(const peec_t *p, const d_complex_t *q, double omega, double kw
 	const double rh[3], d_complex_t nv[3]);
 
 // spice.c (spice = 1 : 準静的な PEEC 等価回路の SPICE ネットリスト)
+const char *spice_lines(const peec_t *p);
 int  output_spice(const peec_t *p, const char *fn, FILE *fp_log);
 
 // farfield.c

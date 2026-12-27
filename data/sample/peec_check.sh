@@ -2933,10 +2933,12 @@ cirsim() {
 					m = i; for (r = i + 1; r <= M; r++) if (((a[r,i] ^ 2) + (b[r,i] ^ 2)) > ((a[m,i] ^ 2) + (b[m,i] ^ 2))) m = r;
 					for (j = i; j <= M + np; j++) {t = a[i,j]; a[i,j] = a[m,j]; a[m,j] = t; t = b[i,j]; b[i,j] = b[m,j]; b[m,j] = t}
 					g = (a[i,i] ^ 2) + (b[i,i] ^ 2);
+					# 回路の行列は疎なので、ピボット行の 0 でない列だけを引く
+					nz = 0; for (j = i; j <= M + np; j++) if ((a[i,j] != 0) || (b[i,j] != 0)) cl[++nz] = j;
 					for (r = 1; r <= M; r++) {
 						if ((r == i) || ((a[r,i] == 0) && (b[r,i] == 0))) continue;
 						x = ((a[r,i] * a[i,i]) + (b[r,i] * b[i,i])) / g; y = ((b[r,i] * a[i,i]) - (a[r,i] * b[i,i])) / g;
-						for (j = i; j <= M + np; j++) {a[r,j] -= (x * a[i,j]) - (y * b[i,j]); b[r,j] -= (x * b[i,j]) + (y * a[i,j])}
+						for (t = 1; t <= nz; t++) {j = cl[t]; a[r,j] -= (x * a[i,j]) - (y * b[i,j]); b[r,j] -= (x * b[i,j]) + (y * a[i,j])}
 					}
 				}
 				for (i = 1; i <= np; i++) for (j = 1; j <= np; j++) {
@@ -2964,14 +2966,28 @@ set -- $(cirsim "$WORK/peec.cir" "$WORK/peec.s6p")
 tlok "mtl spice S (homog.)" "$1" 144 "$2" 1e-8
 set -- $(awk '/^TM/ {sub("TD=", "", $7); e = ($7 / (0.3 * sqrt(2.3) / 299792458)) - 1; if (e < 0) e = -e; if (!(e <= mx)) mx = e; n++} END {printf "%d %.3e\n", n, mx}' "$WORK/peec.cir")
 tlok "mtl spice modal delay" "$1" 4 "$2" 1e-9
+# 損失のある線路 (spice = 1 kmin 分割数) : 分割数の 2 乗で元の S に近づく
+for x in 1 2; do
+	printf 'OpenPEEC 1 0\ntitle = lossy coupled lines\nspice = 1 0 %d\nmtl = 0.1 5 0 1 3 2 4\nmtl_l = 3.5e-7 0.8e-7 3e-7\nmtl_c = 1.1e-10 -0.2e-10 1.3e-10\nmtl_r = 3 0.5 4\nmtl_rs = 1.2e-3 0.2e-3 1.5e-3\nmtl_g = 1e-3 -2e-4 1.5e-3\nmtl_tand = 0.03\nmtl_diel = 1e8 1e7 1e9\ntline = 4 0 6 0 rlgc 0.05 1 2.5e-7 0 1e-10 1e-3 0 1\nresistor = 5 0 20\nport = 1 0 50\nport = 2 0 50\nport = 3 0 50\nport = 6 0 50\nfrequency = 3e7 1e8 1\nend\n' $x > "$WORK/mtl_sl$x.peec"
+	run mtl_sl$x.peec
+	cirsim "$WORK/peec.cir" "$WORK/peec.s4p" > "$WORK/mtl_sl$x.txt"
+done
+set -- $(cat "$WORK/mtl_sl1.txt" "$WORK/mtl_sl2.txt")
+awk -v n="$(($1 + $3))" -v a="$2" -v b="$4" 'BEGIN {ok = (n == 64) && (b <= 1e-3) && (a >= 3.5 * b); printf "%-24s 1 section=%s 2 sections=%s -> %s (<= 1e-3, ratio >= 3.5)\n", "lossy line spice S", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1}' || status=1
 mtlbad=0
 for ed in 's/^mtl_c = .*/&\nmtl_r = 1 0 1 0 0 1/' 's/^mtl_c = .*/&\nmtl_tand = 0.01/' 's/^mtl_c = .*/&\nmtl_rs = 1e-3 0 1e-3 0 0 1e-3/' 's/^mtl_c = .*/&\nmtl_g = 1e-4 0 1e-4 0 0 1e-4/'; do
 	sed "$ed" "$SRC/mtl_spice.peec" > "$WORK/mtl_bad.peec"
 	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
 	grep -q '\*\*\* spice = 1 requires lossless mtl' "$WORK/mtl_bad.out" || mtlbad=1
 done
+# 分割数があっても書けないもの : 分散の無い tanδ (2 通り)、内部リアクタンスの無い √f、分割数 0
+for ed in '/^mtl_diel/d' 's/ 1e-3 0 1$/ 1e-3 0.01 1/' 's/ 1e-3 0 1$/ 1e-3 0 0/' 's/^spice = .*/spice = 1 0 0/'; do
+	sed "$ed" "$WORK/mtl_sl2.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\*.*spice' "$WORK/mtl_bad.out" || mtlbad=1
+done
 if [ "$mtlbad" = 0 ]; then
-	printf "%-24s -> OK (4/4 lossy lines rejected)\n" "mtl spice guard"
+	printf "%-24s -> OK (8/8 unsupported lines rejected)\n" "mtl spice guard"
 else
 	printf "%-24s -> NG\n" "mtl spice guard" >&2
 	status=1
@@ -3120,6 +3136,62 @@ awk -F, 'FNR == 1 {q++} $1 == "pole" {ar[q,$4] = $5; ai[q,$4] = $6} $1 == "resid
 		a = sqrt(v[3] / v[2]); b = sqrt(u[2] / u[3]); ok = (mn[1] < -3e-7) && (mn[2] > -1e-9) && (mn[3] > -1e-9) && (a <= 0.95) && (b <= 0.95);
 		printf "%-24s weighted change ratio=%.3f uniform change ratio=%.3f -> %s (each optimal in its own norm, <= 0.95)\n", "vfweight passive", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1
 	}' "$WORK/vfw_01.csv" "$WORK/vfw_02.csv" "$WORK/vfw_12.csv" || status=1
+
+# (ch) シールドの伝達インピーダンスを mtl の行列で (mtl_shield.peec の先頭コメント)
+cp "$SRC/mtl_shield.peec" "$WORK/"
+run mtl_shield.peec
+set -- $(mtlnum "$WORK/peec.s2p" | awk '{v[(NR - 1) % 9] = $1} (NR % 9) == 0 {
+	# Z21 = 2 S21/((1 - S11)(1 - S22) - S12 S21) (z0 = 1 ohm、列優先)
+	ar = 1 - v[1]; ai = -v[2]; br = 1 - v[7]; bi = -v[8];
+	dr = (ar * br) - (ai * bi) - (v[3] * v[5]) + (v[4] * v[6]); di = (ar * bi) + (ai * br) - (v[3] * v[6]) - (v[4] * v[5]); m = (dr * dr) + (di * di);
+	x = 2 * ((v[3] * dr) + (v[4] * di)) / m; y = 2 * ((v[4] * dr) - (v[3] * di)) / m; w = 8 * atan2(1, 1) * v[0];
+	e = sqrt(((x + 0.001) ^ 2) + ((y + (w * 1e-10)) ^ 2)) / sqrt((0.001 ^ 2) + ((w * 1e-10) ^ 2)); if (!(e <= mx)) mx = e; n++
+} END {printf "%d %.3e\n", n, mx}')
+tlok "mtl shield leakage Zt" "$1" 4 "$2" 1e-3
+
+# (cg) 円筒・円錐台の面導体 (tube)。tube_dc.peec の先頭コメント (1) - (4)
+echo "--- curved surfaces (tube)"
+cp "$SRC/tube_dc.peec" "$WORK/"
+run tube_dc.peec
+chk "tube Rdc (octagon)" "$(getR)" "$(awk 'BEGIN {PI = 4 * atan2(1, 1); printf "%.12g", 0.05 / (5.8e7 * 1e-4 * 16 * 0.01 * sin(PI / 8))}')" 1e-5
+# 円錐台 : 縁の頂点を全部つなぐ (斜めの軸)
+awk 'BEGIN {
+	PI = 4 * atan2(1, 1); n = 24; printf "OpenPEEC 1 0\ntitle = cone\nnodetol = 1e-7\n";
+	# 軸 (3, 0, 4)/5 x 30 mm、始点の向き (4, 0, -3)/5、もう 1 本の向き = 軸 x 始点の向き = (0, 1, 0)
+	printf "tube = 0.01 0.02 0.03 0.018 0 0.024 %.15g 0.02 %.15g 1e-4 5.8e7 %d 8 1 2\n", 0.01 + 0.008, 0.03 - 0.006, n;
+	for (e = 0; e < 2; e++) for (i = 0; i < n; i++) {
+		r = 0.01 * (1 + e); c = r * cos(2 * PI * i / n); s = r * sin(2 * PI * i / n);
+		printf "node = %d %.15g %.15g %.15g\n", (100 * e) + i + 1, 0.01 + (0.018 * e) + (0.8 * c), 0.02 + s, 0.03 + (0.024 * e) - (0.6 * c);
+		if (i > 0) printf "resistor = %d %d 1e-9\n", (100 * e) + 1, (100 * e) + i + 1
+	}
+	printf "port = 1 101 50\nfrequency = 1 1 0\nend\n"
+}' > "$WORK/tube_cone.peec"
+run tube_cone.peec
+chk "tube cone Rdc" "$(getR)" "$(awk 'BEGIN {printf "%.12g", sqrt((0.03 ^ 2) + (0.01 ^ 2)) * log(2) / (8 * atan2(1, 1) * 5.8e7 * 1e-4 * 0.01)}')" 0.01
+# 球 : 緯度方向 nb 枚の円錐台 (極に半径 a sin(π/(2 nb)) の穴)、経度方向 2 nb 面
+for nb in 4 8; do
+	awk -v nb=$nb 'BEGIN {
+		PI = 4 * atan2(1, 1); a = 0.1; h = (PI - (PI / nb)) / nb; t0 = PI / (2 * nb); printf "OpenPEEC 1 0\ntitle = sphere\ncapacitance = 1\n";
+		for (i = 0; i < nb; i++) {t = t0 + (i * h); u = t + h; printf "tube = 0 0 %.15g 0 0 %.15g %.15g 0 %.15g 1e-4 5.8e7 %d 1 1 %.15g\n", -a * cos(t), a * (cos(t) - cos(u)), a * sin(t), -a * cos(t), 2 * nb, sin(u) / sin(t)}
+		printf "node = 1 %.15g 0 %.15g\nport = 1 0 50\nfrequency = 1e4 1e4 0\nend\n", a * sin(t0), -a * cos(t0)
+	}' > "$WORK/tube_sph.peec"
+	run tube_sph.peec
+	[ $nb = 4 ] && tubec=$(getC)
+done
+chk "tube sphere C (extr.)" "$(awk -v a="$tubec" -v b="$(getC)" 'BEGIN {printf "%.8g", b + ((b - a) / 3)}')" 1.112650e-11 0.01
+echo "  (C at 4 / 8 bands : $tubec / $(getC))"
+tubebad=0
+for ed in 's/ 8 4$/ 2 4/' 's/ 8 4$/ 8 0/' 's/ 8 4$/ 8 4 1 0/' 's/0.01 0 0 1e-4/0.01 0 0.01 1e-4/' 's/ 5.8e7 8 4$//' 's/0 0 0.05 0.01/0 0 0 0.01/'; do
+	sed "/^tube/$ed" "$SRC/tube_dc.peec" > "$WORK/tube_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 tube_bad.peec > tube_bad.out 2>&1) && tubebad=1
+	grep -q '\*\*\*.*tube' "$WORK/tube_bad.out" || tubebad=1
+done
+if [ "$tubebad" = 0 ]; then
+	printf "%-24s -> OK (6/6 malformed inputs rejected)\n" "tube guard"
+else
+	printf "%-24s -> NG\n" "tube guard" >&2
+	status=1
+fi
 
 echo "--- current / charge distribution"
 # (s) 単線 8 分割、容量なし : 電荷が溜まらないので全区間に同じ 1A が流れる

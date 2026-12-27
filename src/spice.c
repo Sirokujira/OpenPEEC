@@ -10,6 +10,7 @@ spice.c — 準静的な PEEC 等価回路の SPICE ネットリスト出力 (sp
   容量性 PEEC (C = P^-1)     : Maxwell の容量行列を枝に分ける
                                節点 - 基準 : Σ_j C_ij、節点 i - j : -C_ij
   集中定数・電源・線路       : そのまま (R / C / L / K / V / I / T)
+  損失のある線路 (分割数を書いたとき) : 無損失の線路と集中した損失の縦続 (下の sp_lossy)
   多導体の線路 (mtl、無損失) : モードごとの理想線路 T と、端子との間の従属電源 (mtl.c の mtl_modes)
                                端子 i : 0 V の電流計 VM と、V_i = Σ_k Tv_ik Vm_k を作る E の直列
                                モード k : Im_k = Σ_i Tv_ik I_i を注入する F と、対地の線路 T
@@ -29,6 +30,207 @@ static void nodename(int id, char *buf, size_t n)
 {
 	if (id == 0) snprintf(buf, n, "0");
 	else snprintf(buf, n, "N%d", id);
+}
+
+/*
+損失のある線路 (spice = 1 kmin 分割数)
+
+長さ len を N 区間に分け、無損失の線路と集中した損失を対称に並べる (誤差は区間長の 2 乗) :
+
+  [Y/2] 線路h/2 [Z] 線路h/2 [Y] 線路h/2 [Z] 線路h/2 [Y] ... [Y/2]      (h = len/N)
+
+  Z(s) = h (R + Rs sqrt(s/π))      ((1 + j) sqrt(f) = sqrt(s/π))
+  Y(s) = h (G + s Cd (h(s) - h∞))  (tline_diel / mtl_diel。線路の側の C は f -> ∞ の値 C + Cd h∞)
+
+スカラーの関数は、正の素子だけの和で書ける (対数間隔 dt の台形則。s = jω では dt に対して指数的に正確) :
+
+  sqrt(s) = 1/π ∫ s/(s + x) sqrt(x) dt,  x = e^t           -> R と L の並列の直列 (両端の外側は等比級数の和で R と L 1 個ずつ)
+  ln((w2 + s)/(w1 + s)) = ∫ x/(x + s) dt  (w1 < x < w2)    -> R と C の直列の並列
+
+行列 (導体間の結合) は、電流 I_j の写しを流したスカラーの 1 端子対の電圧を、E で R_ij / Rs_ij 倍して足す。
+*/
+#define SP_PER_DECADE 2         // 分枝の数 (10 倍あたり)
+
+typedef struct {
+	FILE *fp;
+	int  id;                      // 素子・節点の番号
+	double w1, w2;                // 表皮効果の分枝の範囲 [rad/s]
+} splossy_t;
+
+static int lossy(const mtl_t *e)
+{
+	int k = e->skin || (e->tand + e->tandc > 0);
+	for (int q = 0; q < e->n * e->n; q++) {
+		if ((e->r[q] != 0) || (e->rs[q] != 0) || (e->g[q] != 0)) k = 1;
+	}
+	return k;
+}
+
+// 無損失の線路 (長さは e->len)。na / nb = 両端の導体の節点名、ra / rb = 基準
+static void sp_ideal(splossy_t *o, const mtl_t *e, char na[][32], const char *ra, char nb[][32], const char *rb)
+{
+	const int n = e->n, u = ++o->id;
+	double tv[MTL_MAXN * MTL_MAXN], zm[MTL_MAXN], td[MTL_MAXN];
+	mtl_modes(e, tv, zm, td);
+	for (int k = 0; k < n; k++) {
+		fprintf(o->fp, "TZ%d_%d ZM%d_%d_1 0 ZM%d_%d_2 0 Z0=%.16e TD=%.16e\n", u, k + 1, u, k + 1, u, k + 1, zm[k], td[k]);
+	}
+	for (int s = 0; s < 2; s++) {
+		for (int i = 0; i < n; i++) {
+			fprintf(o->fp, "VZ%d_%d_%d %s ZY%d_%d_%d_1 0\n", u, i + 1, s + 1, s ? nb[i] : na[i], u, i + 1, s + 1);
+			for (int k = 0; k < n; k++) {
+				fprintf(o->fp, "EZ%d_%d_%d_%d ZY%d_%d_%d_%d ", u, i + 1, k + 1, s + 1, u, i + 1, s + 1, k + 1);
+				if (k < n - 1) fprintf(o->fp, "ZY%d_%d_%d_%d", u, i + 1, s + 1, k + 2);
+				else fprintf(o->fp, "%s", s ? rb : ra);
+				fprintf(o->fp, " ZM%d_%d_%d 0 %.16e\n", u, k + 1, s + 1, tv[(i * n) + k]);
+				fprintf(o->fp, "FZ%d_%d_%d_%d 0 ZM%d_%d_%d VZ%d_%d_%d %.16e\n", u, i + 1, k + 1, s + 1,
+					u, k + 1, s + 1, u, i + 1, s + 1, tv[(i * n) + k]);
+			}
+		}
+	}
+}
+
+// 直列の損失 h (R + Rs sqrt(s/π))
+static void sp_series(splossy_t *o, const mtl_t *e, double h, char na[][32], char nb[][32])
+{
+	const int n = e->n, u = ++o->id;
+	const double dt = log(10.0) / SP_PER_DECADE;
+	const int nx = (int)ceil(log(o->w2 / o->w1) / dt);
+	for (int j = 0; j < n; j++) {
+		// ZA の電圧 = I_j、ZB の電圧 = sqrt(s/π) I_j
+		double r = 0, rs = 0;
+		for (int i = 0; i < n; i++) {
+			r += fabs(e->r[(i * n) + j]);
+			rs += fabs(e->rs[(i * n) + j]);
+		}
+		if (r > 0) {
+			fprintf(o->fp, "FA%d_%d 0 ZA%d_%d VL%d_%d 1\n", u, j + 1, u, j + 1, u, j + 1);
+			fprintf(o->fp, "RA%d_%d ZA%d_%d 0 1\n", u, j + 1, u, j + 1);
+		}
+		if (rs > 0) {
+			const double c = dt / (PI * sqrt(PI)), g = 1 / (exp(0.5 * dt) - 1);
+			const double t0 = log(o->w1);
+			fprintf(o->fp, "FB%d_%d 0 ZB%d_%d_0 VL%d_%d 1\n", u, j + 1, u, j + 1, u, j + 1);
+			for (int k = 0; k <= nx; k++) {
+				const double x = exp(t0 + (k * dt)), rk = c * sqrt(x);
+				fprintf(o->fp, "RB%d_%d_%d ZB%d_%d_%d ZB%d_%d_%d %.16e\n", u, j + 1, k + 1, u, j + 1, k, u, j + 1, k + 1, rk);
+				fprintf(o->fp, "LB%d_%d_%d ZB%d_%d_%d ZB%d_%d_%d %.16e\n", u, j + 1, k + 1, u, j + 1, k, u, j + 1, k + 1, rk / x);
+			}
+			fprintf(o->fp, "RB%d_%d_0 ZB%d_%d_%d ZB%d_%d_T %.16e\n", u, j + 1, u, j + 1, nx + 1, u, j + 1, c * g * sqrt(o->w1));
+			fprintf(o->fp, "LB%d_%d_0 ZB%d_%d_T 0 %.16e\n", u, j + 1, u, j + 1, c * g / exp(0.5 * (t0 + (nx * dt))));
+		}
+	}
+	for (int i = 0; i < n; i++) {
+		fprintf(o->fp, "VL%d_%d %s ZL%d_%d_0 0\n", u, i + 1, na[i], u, i + 1);
+		int m = 0;
+		for (int j = 0; j < n; j++) {
+			for (int s = 0; s < 2; s++) {
+				const double v = h * (s ? e->rs[(i * n) + j] : e->r[(i * n) + j]);
+				if (v == 0) continue;
+				fprintf(o->fp, "EL%d_%d_%d ZL%d_%d_%d ZL%d_%d_%d Z%c%d_%d%s 0 %.16e\n", u, i + 1, m + 1, u, i + 1, m, u, i + 1, m + 1,
+					s ? 'B' : 'A', u, j + 1, s ? "_0" : "", v);
+				m++;
+			}
+		}
+		fprintf(o->fp, "VK%d_%d ZL%d_%d_%d %s 0\n", u, i + 1, u, i + 1, m, nb[i]);
+	}
+}
+
+// 並列の損失 h (G + s Cd (h(s) - h∞))
+static void sp_shunt(splossy_t *o, const mtl_t *e, double h, char na[][32], const char *ref)
+{
+	const int n = e->n, u = ++o->id;
+	int nx = 0;
+	double dt = 0;
+	if (e->fd[0] > 0) {
+		const double lr = log(e->fd[2] / e->fd[1]);
+		nx = (int)ceil(lr / (log(10.0) / SP_PER_DECADE));
+		dt = lr / nx;
+	}
+	const double sc = (nx > 0) ? diel_weight(e->fd) : 0;
+	for (int i = 0; i < n; i++) {
+		// 導体 i - 基準は行の和、導体 i - j は -M_ij
+		for (int j = i; j < n; j++) {
+			double g = 0, c = 0;
+			for (int k = 0; k < n; k++) {
+				if ((i != j) && (k != j)) continue;
+				const int q = (i * n) + k;
+				const double s = (i == j) ? 1 : -1;
+				g += s * e->g[q];
+				c += s * ((e->ncoat > 0) ? e->cd[q] : (e->c[q] * e->tand));
+			}
+			const char *b = (i == j) ? ref : na[j];
+			if (g != 0) fprintf(o->fp, "RG%d_%d_%d %s %s %.16e\n", u, i + 1, j + 1, na[i], b, 1 / (h * g));
+			for (int k = 0; (c != 0) && (k < nx); k++) {
+				const double x = 2 * PI * e->fd[1] * exp((k + 0.5) * dt), ck = h * c * sc * dt;
+				fprintf(o->fp, "RD%d_%d_%d_%d %s ZD%d_%d_%d_%d %.16e\n", u, i + 1, j + 1, k + 1, na[i], u, i + 1, j + 1, k + 1, 1 / (ck * x));
+				fprintf(o->fp, "CD%d_%d_%d_%d ZD%d_%d_%d_%d %s %.16e\n", u, i + 1, j + 1, k + 1, u, i + 1, j + 1, k + 1, b, ck);
+			}
+		}
+	}
+}
+
+static void sp_lossy(splossy_t *o, const mtl_t *e, int ns)
+{
+	const int n = e->n;
+	const double h = e->len / ns;
+	double cinf[MTL_MAXN * MTL_MAXN];
+	mtl_t t = *e;
+	t.len = 0.5 * h;
+	t.c = cinf;
+	for (int q = 0; q < n * n; q++) {
+		cinf[q] = e->c[q] + ((e->fd[0] > 0) ? (diel_hinf(e->fd) * ((e->ncoat > 0) ? e->cd[q] : (e->c[q] * e->tand))) : 0);
+	}
+	// 節点 : a = 区間の左、b1 / b2 = Z の両側、c = 区間の右
+	char a[MTL_MAXN][32], b1[MTL_MAXN][32], b2[MTL_MAXN][32], c[MTL_MAXN][32], ra[32], rc[32];
+	nodename(e->node[2 * n], ra, sizeof(ra));
+	for (int i = 0; i < n; i++) nodename(e->node[2 * i], a[i], sizeof(a[i]));
+	sp_shunt(o, e, 0.5 * h, a, ra);
+	for (int k = 0; k < ns; k++) {
+		const int last = (k == ns - 1);
+		const int u = ++o->id;
+		if (last) nodename(e->node[(2 * n) + 1], rc, sizeof(rc));
+		else snprintf(rc, sizeof(rc), "0");
+		for (int i = 0; i < n; i++) {
+			snprintf(b1[i], sizeof(b1[i]), "ZP%d_%d", u, i + 1);
+			snprintf(b2[i], sizeof(b2[i]), "ZQ%d_%d", u, i + 1);
+			if (last) nodename(e->node[(2 * i) + 1], c[i], sizeof(c[i]));
+			else snprintf(c[i], sizeof(c[i]), "ZC%d_%d", u, i + 1);
+		}
+		sp_ideal(o, &t, a, ra, b1, "0");
+		sp_series(o, e, h, b1, b2);
+		sp_ideal(o, &t, b2, "0", c, rc);
+		sp_shunt(o, e, last ? (0.5 * h) : h, c, rc);
+		memcpy(a, c, sizeof(a));
+		snprintf(ra, sizeof(ra), "%s", rc);
+	}
+}
+
+// spice = 1 で書けない線路があれば理由を返す
+const char *spice_lines(const peec_t *p)
+{
+	for (int i = 0; i < p->ntl; i++) {
+		const tline_t *t = &p->tl[i];
+		if (p->spsect == 0) {
+			if (t->rlgc || (t->att != 1)) return "lossless tline (Z0 / delay)";
+		}
+		else {
+			if ((t->att != 1) || (t->rlgc == 2)) return "tline as Z0 / delay (no constant attenuation) or rlgc";
+			if (t->rlgc && (t->rs > 0) && !t->rsx) return "the internal inductance (the last word of tline rlgc = 1) with skin effect";
+			if (t->rlgc && (t->tand > 0) && !(t->fd[0] > 0)) return "tline_diel with tan(delta)";
+		}
+	}
+	for (int i = 0; i < p->nml; i++) {
+		const mtl_t *e = &p->ml[i];
+		if (p->spsect == 0) {
+			if (lossy(e)) return "lossless mtl (no mtl_r / mtl_rs / mtl_g / mtl_tand / mtl_sigma) or the number of line sections (spice = 1 kmin sections)";
+		}
+		else {
+			if (e->skin) return "mtl_skin = 0";
+			if ((e->tand + e->tandc > 0) && !(e->fd[0] > 0)) return "mtl_diel with mtl_tand";
+		}
+	}
+	return NULL;
 }
 
 int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
@@ -155,8 +357,34 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 		fprintf(fp, "%cU%d %s %s AC %.16e %.16e\n", p->src[i].isvsrc ? 'V' : 'I', i + 1,
 			a, b, p->src[i].amp, p->src[i].phase);
 	}
+	splossy_t lo;
+	lo.fp = fp;
+	lo.id = 0;
+	lo.w1 = 2 * PI * 0.01 * freq_at(p, 0);
+	lo.w2 = 2 * PI * 100 * freq_at(p, p->nfreq - 1);
 	for (int i = 0; i < p->ntl; i++) {
 		const tline_t *t = &p->tl[i];
+		if (t->rlgc) {
+			// 導体 1 本の mtl として書く
+			double m[6] = {t->l, t->c, t->r, t->rs, t->g, 0};
+			int nd[4] = {t->n1, t->n3, t->n2, t->n4};
+			mtl_t e;
+			memset(&e, 0, sizeof(e));
+			e.n = 1;
+			e.len = t->len;
+			e.l = &m[0];
+			e.c = &m[1];
+			e.r = &m[2];
+			e.rs = &m[3];
+			e.g = &m[4];
+			e.cd = &m[5];
+			e.tand = e.tandc = t->tand;
+			memcpy(e.fd, t->fd, sizeof(e.fd));
+			e.node = nd;
+			fprintf(fp, "* tline %d : %d sections\n", i + 1, p->spsect);
+			sp_lossy(&lo, &e, p->spsect);
+			continue;
+		}
 		nodename(t->n1, a, sizeof(a));
 		nodename(t->n2, b, sizeof(b));
 		nodename(t->n3, c, sizeof(c));
@@ -167,6 +395,11 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 	for (int b1 = 0; b1 < p->nml; b1++) {
 		const mtl_t *e = &p->ml[b1];
 		const int n = e->n, bn = b1 + 1;
+		if (lossy(e)) {
+			fprintf(fp, "* mtl %d : %d sections\n", bn, p->spsect);
+			sp_lossy(&lo, e, p->spsect);
+			continue;
+		}
 		double tv[MTL_MAXN * MTL_MAXN], zm[MTL_MAXN], td[MTL_MAXN];
 		mtl_modes(e, tv, zm, td);
 		fprintf(fp, "* mtl %d : %d modes\n", bn, n);

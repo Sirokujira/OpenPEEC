@@ -115,6 +115,12 @@ double diel_hinf(const double *fd)
 	return f0.r / f0.i;
 }
 
+// h(s) - h∞ = diel_weight ln((w2 + s)/(w1 + s)) の係数 (正)
+double diel_weight(const double *fd)
+{
+	return -1 / ds_f(fd[0], fd).i;
+}
+
 // 特性インピーダンス行列 zc と透過行列 pp (どちらも [n x n]、行優先)
 void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp)
 {

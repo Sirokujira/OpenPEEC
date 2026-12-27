@@ -1,0 +1,21 @@
+# 検証 (ch) : シールドの伝達インピーダンス Zt = Rt + jω Mt (編組の漏れ) を mtl の行列で表す
+#   導体 1 = 芯線 (節点 1 -> 2)、導体 2 = シールド (3 -> 4)、基準 = 大地 (0)。
+#   内側 (芯線 - シールド) の Zi, Ci と外側 (シールド - 大地) の Zo, Co、漏れ Zt から
+#     Zs = | Zi + Zo - 2 Zt   Zo - Zt |      C = |  Ci     -Ci    |
+#          | Zo - Zt          Zo      |          | -Ci   Ci + Co  |
+#   ここでは Li = 250 nH/m、Ri = 50 mohm/m、Ci = 100 pF/m、Lo = 1 uH/m、Ro = 20 mohm/m、Co = 12 pF/m、
+#   Rt = 10 mohm/m、Mt = 1 nH/m。長さ 0.1 m。
+#   シールドに電流 I を流し、芯線は遠端でシールドに短絡、近端は開放すると、電気的に短い線路では
+#     V(芯線 - シールド) = -Zt 長さ I       (測定での Zt の定義そのもの。誤差は (β 長さ)^2 の程度)
+OpenPEEC 1 0
+title = cable shield with transfer impedance
+mtl = 0.1 0 0 1 2 3 4
+mtl_l = 1.248e-6 0.999e-6 1e-6
+mtl_c = 1e-10 -1e-10 1.12e-10
+mtl_r = 0.05 0.01 0.02
+resistor = 2 4 1e-9
+resistor = 4 0 1e-9
+port = 3 0 1
+port = 1 3 1
+frequency = 1e4 1e7 3 log
+end
