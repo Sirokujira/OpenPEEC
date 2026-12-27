@@ -249,7 +249,7 @@ typedef struct {
 	int    n;                     // 信号導体の数
 	int    *node;                 // [2*n+2] a1 b1 a2 b2 ... 基準1 基準2
 	double len;
-	double *l, *c, *r, *rs, *g;   // [n*n] (l が確保の先頭、残りはその続き)
+	double *l, *c, *r, *rs, *g, *cd; // [n*n] (l が確保の先頭、残りはその続き。cd = 被覆があるときの C tanδ)
 	double tand;
 	int    setl, setc;            // mtl_l / mtl_c が与えられた
 	int    setr;                  // mtl_r / mtl_rs が与えられた
@@ -258,6 +258,9 @@ typedef struct {
 	double wx[3 * MTL_MAXN];      // 中心 x, y と半径
 	int    ref;                   // 基準導体 : 1 = 地板 y = 0 / 2 = 丸線 / 3 = 円筒シールド
 	double refp[3];               // 2 : x, y, r / 3 : 内半径
+	int    ncoat;                 // mtl_coat の組の数 (0 = 被覆なし、n + 1 なら最後は基準の丸線)
+	double coat[2 * (MTL_MAXN + 1)]; // 被覆の外半径と比誘電率
+	double tandc;                 // 被覆の tanδ (mtl_tand の 2 個目、省略時は tand と同じ)
 	double er, sig, sigr;         // 比誘電率、導電率 (信号導体、基準導体。0 = 損失なし)
 	int    off;                   // 端子電流の未知数の先頭 (端 1 が off + i、端 2 が off + n + i)
 } mtl_t;

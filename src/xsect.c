@@ -20,6 +20,16 @@ xsect.c
   L  = μ0/(2π) P,   C = 2π ε P^-1        (L C = μ0 ε の単位行列)
   Rs = Σ_導体 sqrt(π μ0/σ) ∮ js_i js_j dl  (js = 1 A あたりの表面電流密度。TEM では表面電荷と同じ分布)
   R  = 直流抵抗 1/(σ π r^2) (基準の丸線は全要素に入る。地板とシールドは 0)
+
+絶縁被覆 (mtl_coat、外半径 b、比誘電率 εc) : 多重極の半径を b に取ると、被覆の中の解
+(ρ/a)^k - (a/ρ)^k との接続 (b で電位と電束が連続) は高調波ごとの反射係数になる
+
+  A_ck + Γ_k conj(L_ck) = 0,  Γ_k = (εc g - ε)/(εc g + ε),  g = (1 + s)/(1 - s),  s = (a/b)^2k
+
+導体の電位には λ (ε/εc) ln(b/a) を足す。裸の線は Γ = 1。磁界には効かないので L と Rs は裸の断面で
+解き、C だけを被覆込みで解く (L C はもう単位行列の定数倍ではない)。
+誘電損は C の斉次性 Σ_i ε_i ∂C/∂ε_i = C を使い、材料ごとの tanδ の重み付きの和
+  Cd = tanδ (C - D) + tanδ被覆 D,   D = Σ_被覆 εc ∂C/∂εc        (G = ω Cd)
 */
 
 #include "peec.h"
@@ -30,7 +40,10 @@ typedef struct {
 	int    nc;                    // 円 (信号導体 + 基準の丸線) の数
 	int    plane, shield;         // 基準導体の種類
 	double rs;                    // シールドの内半径
-	double x[MTL_MAXN + 1], y[MTL_MAXN + 1], r[MTL_MAXN + 1];
+	double x[MTL_MAXN + 1], y[MTL_MAXN + 1];
+	double r[MTL_MAXN + 1];       // 多重極の半径 (裸の線は導体、被覆があれば被覆の外半径)
+	double a[MTL_MAXN + 1];       // 導体の半径
+	double ec[MTL_MAXN + 1];      // 被覆の比誘電率 / 周りの比誘電率
 } xs_t;
 
 // 実の連立一次方程式 a x = b (部分ピボット、b は nrhs 列の行優先、解で上書き)
@@ -97,14 +110,14 @@ static int xs_solve(const xs_t *g, int mm, int ne, const double *q, double *pot,
 	double *cst = (double *)calloc((size_t)nc * nu, sizeof(double));     // 円の電位への係数の寄与
 	memset(co, 0, (size_t)nu * ne * sizeof(double));
 	memset(pot, 0, (size_t)ne * nc * sizeof(double));
-	for (int i = 0; i < nu; i++) a[((size_t)i * nu) + i] = 1;
-
 	for (int c = 0; c < nc; c++) {
 		for (int d = 0; d < nc; d++) {
 			for (int img = 0; img <= g->plane; img++) {
 				const double sg = img ? -1 : 1;
 				if ((c == d) && !img) {
-					for (int e = 0; e < ne; e++) pot[(e * nc) + c] -= q[(e * nc) + c] * log(g->r[c]);
+					for (int e = 0; e < ne; e++) {
+						pot[(e * nc) + c] -= q[(e * nc) + c] * (log(g->r[c]) - (log(g->r[c] / g->a[c]) / g->ec[c]));
+					}
 					continue;
 				}
 				const d_complex_t dd = d_complex(g->x[c] - g->x[d], g->y[c] - (sg * g->y[d]));
@@ -182,6 +195,20 @@ static int xs_solve(const xs_t *g, int mm, int ne, const double *q, double *pot,
 		}
 	}
 
+	// 被覆の反射係数を行に掛けてから、対角の 1 を足す
+	for (int c = 0; c < nc; c++) {
+		if (g->r[c] == g->a[c]) continue;
+		for (int k = 1; k <= mm; k++) {
+			const double s = pow(g->a[c] / g->r[c], 2 * k), eg = g->ec[c] * (1 + s) / (1 - s);
+			const double gam = (eg - 1) / (eg + 1);
+			for (int row = 2 * ((c * mm) + k - 1), t = 0; t < 2; t++, row++) {
+				for (int j = 0; j < nu; j++) a[((size_t)row * nu) + j] *= gam;
+				for (int e = 0; e < ne; e++) co[((size_t)row * ne) + e] *= gam;
+			}
+		}
+	}
+	for (int i = 0; i < nu; i++) a[((size_t)i * nu) + i] += 1;
+
 	const int ierr = rsolve(nu, a, ne, co);
 	for (int e = 0; !ierr && (e < ne); e++) {
 		for (int c = 0; c < nc; c++) {
@@ -243,18 +270,21 @@ static const char *xs_geom(const mtl_t *e, xs_t *g)
 	for (int c = 0; c < e->n; c++) {
 		g->x[c] = e->wx[3 * c];
 		g->y[c] = e->wx[(3 * c) + 1];
-		g->r[c] = e->wx[(3 * c) + 2];
+		g->a[c] = e->wx[(3 * c) + 2];
 	}
 	if (e->ref == 2) {
 		g->x[g->nc] = e->refp[0];
 		g->y[g->nc] = e->refp[1];
-		g->r[g->nc] = e->refp[2];
+		g->a[g->nc] = e->refp[2];
 		g->nc++;
 	}
 	g->plane = (e->ref == 1);
 	g->shield = (e->ref == 3);
 	g->rs = e->refp[0];
+	if ((e->ncoat > 0) && (e->ncoat != e->n) && (e->ncoat != g->nc)) return "mtl_coat : one pair (outer radius, er) per wire is needed";
 	for (int c = 0; c < g->nc; c++) {
+		g->r[c] = g->a[c];
+		g->ec[c] = 1;
 		if (!(g->r[c] > 0)) return "mtl_wire / mtl_ref : radius must be > 0";
 		if (g->plane && !(g->y[c] > g->r[c])) return "mtl_wire : a wire touches the ground plane (y = 0)";
 		if (g->shield && !(hypot(g->x[c], g->y[c]) + g->r[c] < g->rs)) return "mtl_wire : a wire is not inside the shield";
@@ -263,6 +293,73 @@ static const char *xs_geom(const mtl_t *e, xs_t *g)
 		}
 	}
 	return NULL;
+}
+
+// 被覆を付ける。被覆どうし・被覆と地板 / シールドは接してよい (tol は入力の桁の丸め)
+static const char *xs_coat(const mtl_t *e, xs_t *g)
+{
+	const double tol = 1 - 1e-9;
+	for (int c = 0; c < e->ncoat; c++) {
+		if (!(e->coat[2 * c] >= g->a[c])) return "mtl_coat : outer radius must be >= the wire radius";
+		if (!(e->coat[(2 * c) + 1] >= 1)) return "mtl_coat : er must be >= 1";
+		g->r[c] = e->coat[2 * c];
+		g->ec[c] = e->coat[(2 * c) + 1] / e->er;
+	}
+	for (int c = 0; c < g->nc; c++) {
+		if (g->plane && !(g->y[c] >= tol * g->r[c])) return "mtl_coat : a coating crosses the ground plane (y = 0)";
+		if (g->shield && !(tol * (hypot(g->x[c], g->y[c]) + g->r[c]) <= g->rs)) return "mtl_coat : a coating crosses the shield";
+		for (int d = 0; d < c; d++) {
+			if (!(hypot(g->x[c] - g->x[d], g->y[c] - g->y[d]) >= tol * (g->r[c] + g->r[d]))) return "mtl_coat : coatings overlap";
+		}
+	}
+	return NULL;
+}
+
+// 電位の行列 pp [n x n] (基準導体に対する値、対称化済み) を次数 mm で解く
+static int xs_pmat(const xs_t *g, int n, int mm, const double *q, double *pot, double *co, double *pp)
+{
+	const int nc = g->nc;
+	if (xs_solve(g, mm, n, q, pot, co)) return 1;
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < n; j++) pp[(i * n) + j] = pot[(i * nc) + j] - ((nc > n) ? pot[(i * nc) + n] : 0);
+	}
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < i; j++) pp[(i * n) + j] = pp[(j * n) + i] = 0.5 * (pp[(i * n) + j] + pp[(j * n) + i]);
+	}
+	return 0;
+}
+
+// 次数を倍にしながら P が変わらなくなるまで解く。pp0 [n x n] は作業域
+static const char *xs_converge(const xs_t *g, int n, const double *q, double *pot, double *co, double *pp, double *pp0, int *pmm)
+{
+	double del = 1;
+	memset(pp0, 0, (size_t)n * n * sizeof(double));
+	for (int mm = 8; ; mm *= 2) {
+		if (xs_pmat(g, n, mm, q, pot, co, pp)) return "mtl_wire : singular cross-section problem";
+		double mx = 0;
+		del = 0;
+		for (int k = 0; k < n * n; k++) {
+			const double t = fabs(pp[k] - pp0[k]);
+			if (t > del) del = t;
+			if (fabs(pp[k]) > mx) mx = fabs(pp[k]);
+			pp0[k] = pp[k];
+		}
+		del /= mx;
+		*pmm = mm;
+		if ((del <= 1e-12) || (2 * mm > XS_MAXM)) break;
+	}
+	return (del > 1e-7) ? "mtl_wire : conductors are too close to each other (the multipole series does not converge)" : NULL;
+}
+
+// c = 2π ε P^-1 (対称化)。pp は壊れる
+static int xs_cap(int n, double er, double *pp, double *inv, double *c)
+{
+	for (int k = 0; k < n * n; k++) inv[k] = ((k % (n + 1)) == 0) ? 1 : 0;
+	if (rsolve(n, pp, n, inv)) return 1;
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < n; j++) c[(i * n) + j] = PI * EPS0 * er * (inv[(i * n) + j] + inv[(j * n) + i]);
+	}
+	return 0;
 }
 
 // 断面から l / c / r / rs を作る。問題があれば理由を返す (無ければ NULL)
@@ -277,56 +374,19 @@ const char *xs_matrices(mtl_t *e)
 	double *q = (double *)calloc((size_t)n * nc, sizeof(double));
 	double *pot = (double *)malloc((size_t)n * nc * sizeof(double));
 	double *co = (double *)malloc((size_t)2 * XS_MAXM * nb * n * sizeof(double));
-	double *pp = (double *)calloc((size_t)3 * n * n, sizeof(double));
-	double *inv = &pp[n * n], *w = &pp[2 * n * n];
+	double *pp = (double *)calloc((size_t)4 * n * n, sizeof(double));
+	double *inv = &pp[n * n], *w = &pp[2 * n * n], *cc = &pp[3 * n * n];
 	for (int i = 0; i < n; i++) {
 		q[(i * nc) + i] = 1;
 		if (e->ref == 2) q[(i * nc) + n] = -1;
 	}
 
-	// 次数を倍にしながら P が変わらなくなるまで
+	// 裸の断面 : L と (被覆が無ければ) C
 	int mm = 8;
-	double del = 1;
-	for (;; mm *= 2) {
-		if (xs_solve(&g, mm, n, q, pot, co)) {
-			msg = "mtl_wire : singular cross-section problem";
-			break;
-		}
-		double mx = 0;
-		del = 0;
-		for (int i = 0; i < n; i++) {
-			for (int j = 0; j < n; j++) {
-				const double pij = pot[(i * nc) + j] - ((e->ref == 2) ? pot[(i * nc) + n] : 0);
-				const double t = fabs(pij - pp[(i * n) + j]);
-				if (t > del) del = t;
-				if (fabs(pij) > mx) mx = fabs(pij);
-				pp[(i * n) + j] = pij;
-			}
-		}
-		del /= mx;
-		if ((del <= 1e-12) || (2 * mm > XS_MAXM)) break;
-	}
-	if ((msg == NULL) && (del > 1e-7)) msg = "mtl_wire : conductors are too close to each other (the multipole series does not converge)";
-
+	msg = xs_converge(&g, n, q, pot, co, pp, w, &mm);
 	if (msg == NULL) {
-		for (int i = 0; i < n; i++) {
-			inv[(i * n) + i] = 1;
-			for (int j = 0; j < i; j++) pp[(i * n) + j] = pp[(j * n) + i] = 0.5 * (pp[(i * n) + j] + pp[(j * n) + i]);
-		}
-		for (int k = 0; k < n * n; k++) {
-			e->l[k] = MU0 / (2 * PI) * pp[k];
-			w[k] = pp[k];
-		}
-		if (rsolve(n, w, n, inv)) msg = "mtl_wire : singular cross-section problem";
-		for (int i = 0; i < n; i++) {
-			for (int j = 0; j < n; j++) e->c[(i * n) + j] = PI * EPS0 * e->er * (inv[(i * n) + j] + inv[(j * n) + i]);
-		}
-		// 導体の間が完全に遮られていると 0 になるべき非対角が丸めで正になる
-		for (int i = 0; i < n; i++) {
-			for (int j = 0; j < n; j++) {
-				if ((i != j) && (e->c[(i * n) + j] > 0) && (e->c[(i * n) + j] < 1e-9 * e->c[(i * n) + i])) e->c[(i * n) + j] = 0;
-			}
-		}
+		for (int k = 0; k < n * n; k++) e->l[k] = MU0 / (2 * PI) * pp[k];
+		if (xs_cap(n, e->er, pp, inv, e->c)) msg = "mtl_wire : singular cross-section problem";
 	}
 
 	if ((msg == NULL) && (e->sig > 0)) {
@@ -351,6 +411,33 @@ const char *xs_matrices(mtl_t *e)
 		if (g.plane) {
 			xs_plane(&g, mm, n, q, co, w);
 			for (int k = 0; k < n * n; k++) e->rs[k] += sqrt(PI * MU0 / e->sigr) * w[k];
+		}
+	}
+
+	// 被覆込みの C と、材料ごとの tanδ を重みにした誘電損 Cd
+	if ((msg == NULL) && (e->ncoat > 0)) {
+		msg = xs_coat(e, &g);
+		if (msg == NULL) msg = xs_converge(&g, n, q, pot, co, pp, w, &mm);
+		if ((msg == NULL) && xs_cap(n, e->er, pp, inv, e->c)) msg = "mtl_wire : singular cross-section problem";
+		if ((msg == NULL) && (e->tand != e->tandc)) {
+			// D = ∂C/∂(ln εc) : 4 次の中心差分 (次数 mm は固定)
+			const double h = 2e-3, wt[4] = {1, -8, 8, -1};
+			double ec0[MTL_MAXN + 1];
+			memcpy(ec0, g.ec, sizeof(ec0));
+			for (int k = 0; (msg == NULL) && (k < 4); k++) {
+				const double x = h * ((k < 2) ? (k - 2) : (k - 1));
+				for (int c = 0; c < e->ncoat; c++) g.ec[c] = ec0[c] * exp(x);
+				if (xs_pmat(&g, n, mm, q, pot, co, pp) || xs_cap(n, e->er, pp, inv, w)) msg = "mtl_wire : singular cross-section problem";
+				for (int i = 0; i < n * n; i++) cc[i] += wt[k] * w[i] / (12 * h);
+			}
+		}
+		for (int i = 0; i < n * n; i++) e->cd[i] = (e->tand * e->c[i]) + ((e->tandc - e->tand) * cc[i]);
+	}
+
+	// 導体の間が完全に遮られていると 0 になるべき非対角が丸めで正になる
+	for (int i = 0; (msg == NULL) && (i < n); i++) {
+		for (int j = 0; j < n; j++) {
+			if ((i != j) && (e->c[(i * n) + j] > 0) && (e->c[(i * n) + j] < 1e-9 * e->c[(i * n) + i])) e->c[(i * n) + j] = 0;
 		}
 	}
 	free(q);

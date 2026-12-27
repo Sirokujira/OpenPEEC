@@ -2571,6 +2571,121 @@ else
 	status=1
 fi
 
+# (cb) 絶縁被覆 (mtl_coat)。mtl_coat.peec の先頭コメント (1) - (5)
+# mtlone <mtl_wire> <mtl_ref> <mtl_coat か空> <εr> <mtl_tand> : 1 点だけ解いて peec.log を作る
+mtlone() {
+	awk -v w="$1" -v r="$2" -v c="$3" -v e="$4" -v t="$5" 'BEGIN {
+		n = split(w, a, " ") / 3; printf "OpenPEEC 1 0\ntitle = section\nmtl = 1 0 0"; for (i = 1; i <= n; i++) printf " %d %d", i, n + i;
+		printf "\nmtl_wire = %s\nmtl_ref = %s\nmtl_er = %s\nmtl_tand = %s\n", w, r, e, t; if (c != "") print "mtl_coat = " c;
+		printf "port = 1 0 50\nfrequency = 1e6 1e6 0\nend\n"
+	}' > "$WORK/mtl_one.peec"
+	run mtl_one.peec
+}
+# (1) 同心の被覆 + シールド
+mtlone "0 0 0.5e-3" "shield 2e-3" "0.9e-3 3.5" 1.5 "0.001 0.02"
+set -- $(awk '$1 == "mtl_c" {c = $3} $1 == "C*tand" {g = $3} END {
+	k = 2 * 4 * atan2(1, 1) / (299792458 ^ 2 * 16e-7 * atan2(1, 1)); u = log(0.9 / 0.5) / 3.5; v = log(2 / 0.9) / 1.5;
+	x = k / (u + v); y = x * x * ((0.02 * u) + (0.001 * v)) / k;
+	e = (c / x) - 1; if (e < 0) e = -e; mx = e; e = (g / y) - 1; if (e < 0) e = -e; if (!(e <= mx)) mx = e; printf "2 %.3e\n", mx
+}' "$log")
+tlok "mtl coat coax C and G" "$1" 2 "$2" 1e-9
+# (2) 極限
+mtlw="0 3e-3 1e-3 2.5e-3 2e-3 0.6e-3 -1e-3 6e-3 1.5e-3"
+mtlb="0 3e-3 1.2e-3 2.5e-3 2e-3 0.9e-3 -1e-3 6e-3 1.6e-3"
+: > "$WORK/mtl_lim.txt"
+for tl in "plane" "wire 2e-3 -3e-3 1e-3" "shield 9e-3"; do
+	tlb="$tl"; mtle1=""; mtle2=""
+	case "$tl" in wire*) tlb="wire 2e-3 -3e-3 1.3e-3"; mtle1=" 1.3e-3 2"; mtle2=" 1.3e-3 1e13" ;; esac
+	mtlone "$mtlw" "$tl" "" 2 0; awk '$1 == "mtl_c"' "$log" >> "$WORK/mtl_lim.txt"
+	mtlone "$mtlw" "$tl" "1.2e-3 2 0.9e-3 2 1.6e-3 2$mtle1" 2 0; awk '$1 == "mtl_c"' "$log" >> "$WORK/mtl_lim.txt"
+	mtlone "$mtlb" "$tlb" "" 2 0; awk '$1 == "mtl_c"' "$log" >> "$WORK/mtl_lim.txt"
+	mtlone "$mtlw" "$tl" "1.2e-3 1e13 0.9e-3 1e13 1.6e-3 1e13$mtle2" 2 0; awk '$1 == "mtl_c"' "$log" >> "$WORK/mtl_lim.txt"
+done
+set -- $(awk '(NR % 2) == 1 {for (i = 3; i <= NF; i++) a[i] = $i; next} {for (i = 3; i <= NF; i++) {e = ($i / a[i]) - 1; if (e < 0) e = -e; if (!(e <= mx)) mx = e; n++}} END {printf "%d %.3e\n", n, mx}' "$WORK/mtl_lim.txt")
+tlok "mtl coat limits" "$1" 36 "$2" 1e-9
+# (3) 電荷重畳法
+cp "$SRC/mtl_coat.peec" "$WORK/"
+run mtl_coat.peec
+set -- $(awk '
+	# 点 (x, y)、法線 (nx, ny) に置いた線電荷 (sx, sy) の電位 -ln r と法線微分
+	function src(x, y, nx, ny, sx, sy,   d) {d = ((x - sx) ^ 2) + ((y - sy) ^ 2); P = -0.5 * log(d); D = -(((x - sx) * nx) + ((y - sy) * ny)) / d}
+	# 比誘電率を s 倍した C (2 x 2) を CC[id, i, j] へ (2π ε0 を単位とする)
+	function csm(id, s,   i, j, k, m, n, w, v, t, x, y, c0, s0, p, r) {
+		n = 6 * K;
+		for (i = 1; i <= n; i++) for (j = 1; j <= n + 2; j++) A[i,j] = 0;
+		for (w = 0; w < 2; w++) for (k = 0; k < K; k++) {
+			c0 = cos(2 * PI * k / K); s0 = sin(2 * PI * k / K); i = (3 * K * w) + k + 1;
+			# 導体の表面 : 電位 = V
+			x = X[w] + (a[w] * c0); y = Y[w] + (a[w] * s0); A[i,n + 1 + w] = 1;
+			for (j = 0; j < K; j++) {
+				src(x, y, c0, s0, X[w] + (0.5 * a[w] * C[j]), Y[w] + (0.5 * a[w] * T[j])); A[i,(3 * K * w) + j + 1] = P;
+				src(x, y, c0, s0, X[w] + (2 * b[w] * C[j]), Y[w] + (2 * b[w] * T[j])); A[i,(3 * K * w) + K + j + 1] = P
+			}
+			# 被覆の表面 : 電位と電束の連続
+			x = X[w] + (b[w] * c0); y = Y[w] + (b[w] * s0);
+			for (j = 0; j < K; j++) {
+				src(x, y, c0, s0, X[w] + (0.5 * a[w] * C[j]), Y[w] + (0.5 * a[w] * T[j])); A[i + K,(3 * K * w) + j + 1] = P; A[i + (2 * K),(3 * K * w) + j + 1] = s * E[w] * D;
+				src(x, y, c0, s0, X[w] + (2 * b[w] * C[j]), Y[w] + (2 * b[w] * T[j])); A[i + K,(3 * K * w) + K + j + 1] = P; A[i + (2 * K),(3 * K * w) + K + j + 1] = s * E[w] * D;
+				for (v = 0; v < 2; v++) {
+					src(x, y, c0, s0, X[v] + (0.55 * b[v] * C[j]), Y[v] + (0.55 * b[v] * T[j])); p = P; r = D;
+					src(x, y, c0, s0, X[v] + (0.55 * b[v] * C[j]), -Y[v] - (0.55 * b[v] * T[j]));
+					A[i + K,(3 * K * v) + (2 * K) + j + 1] = P - p; A[i + (2 * K),(3 * K * v) + (2 * K) + j + 1] = D - r
+				}
+			}
+		}
+		for (k = 1; k <= n; k++) {
+			m = k; for (i = k + 1; i <= n; i++) if ((A[i,k] ^ 2) > (A[m,k] ^ 2)) m = i;
+			if (m != k) for (j = k; j <= n + 2; j++) {t = A[k,j]; A[k,j] = A[m,j]; A[m,j] = t}
+			for (i = k + 1; i <= n; i++) if (A[i,k] != 0) {t = A[i,k] / A[k,k]; for (j = k + 1; j <= n + 2; j++) A[i,j] -= t * A[k,j]}
+		}
+		for (v = 0; v < 2; v++) {
+			for (i = n; i >= 1; i--) {t = A[i,n + 1 + v]; for (j = i + 1; j <= n; j++) t -= A[i,j] * Z[j]; Z[i] = t / A[i,i]}
+			for (w = 0; w < 2; w++) {t = 0; for (j = 1; j <= K; j++) t += Z[(3 * K * w) + j]; CC[id,w,v] = s * E[w] * t}
+		}
+	}
+	$1 == "mtl_c" {c[0] = $3; c[1] = $4; c[2] = $4; c[3] = $5}
+	$1 == "C*tand" {g[0] = $3; g[1] = $4; g[2] = $4; g[3] = $5}
+	END {
+		PI = 4 * atan2(1, 1); K = 28; for (j = 0; j < K; j++) {C[j] = cos(2 * PI * j / K); T[j] = sin(2 * PI * j / K)}
+		X[0] = 0; Y[0] = 1.5; a[0] = 0.5; b[0] = 0.8; E[0] = 3.5; X[1] = 2.2; Y[1] = 1.8; a[1] = 0.4; b[1] = 0.7; E[1] = 2.3;
+		h = 2e-3; csm(0, 1); csm(1, 1 + h); csm(2, 1 - h); u = 2 * PI / (299792458 ^ 2 * 4e-7 * PI);
+		for (i = 0; i < 4; i++) {
+			w = int(i / 2); v = i % 2;
+			e = (c[i] / (u * CC[0,w,v])) - 1; if (e < 0) e = -e; if (!(e <= mc)) mc = e;
+			e = (g[i] / (0.02 * u * (CC[1,w,v] - CC[2,w,v]) / (2 * h))) - 1; if (e < 0) e = -e; if (!(e <= mg)) mg = e
+		}
+		printf "%d %.3e %.3e\n", i, mc, mg
+	}' "$log")
+tlok "mtl coat C (CSM)" "$1" 4 "$2" 1e-6
+tlok "mtl coat G (CSM)" "$1" 4 "$3" 1e-4
+# (4) 被覆線 1 本 = tline ... rlgc
+printf 'OpenPEEC 1 0\ntitle = one insulated wire\nmtl = 0.5 0 0 1 2\nmtl_wire = 0 1.5e-3 0.5e-3\nmtl_coat = 0.8e-3 3.5\nmtl_ref = plane\nmtl_tand = 0 0.02\nresistor = 2 0 100\nport = 1 0 50\nfrequency = 1e6 1e10 12 log\nend\n' > "$WORK/mtl_coat1.peec"
+run mtl_coat1.peec
+cp "$csv" "$WORK/zin_mtl_coat.csv"
+tlhf=$(awk '$1 == "mtl_l" {l = $3} $1 == "mtl_c" {c = $3} $1 == "C*tand" {g = $3} END {printf "tline = 1 0 2 0 rlgc 0.5 0 %s 0 %s 0 %.12g", l, c, g / c}' "$log")
+sed -e "s/^mtl = .*/$tlhf/" -e '/^mtl_/d' "$WORK/mtl_coat1.peec" > "$WORK/mtl_coat2.peec"
+run mtl_coat2.peec
+set -- $(mtldiff "$WORK/zin_mtl_coat.csv" "$csv")
+tlok "mtl coat = tline tanD" "$1" 13 "$2" 1e-6
+# (5) 拒否 : 組の数、外半径 < 導体、εr < 1、被覆の重なり、地板を越える被覆、mtl_wire の無い mtl_coat、
+#     負の tanδ、被覆の無い 2 個目の tanδ。接した被覆 (リボンケーブル、基準も被覆線) は受け付ける
+mtlbad=0
+for ed in 's/^mtl_coat = .*/mtl_coat = 0.8e-3 3.5/' 's/^mtl_coat = 0.8e-3/mtl_coat = 0.4e-3/' 's/^\(mtl_coat = 0.8e-3\) 3.5/\1 0.9/' \
+          's/^mtl_coat = 0.8e-3/mtl_coat = 1.45e-3/; s/ 2.2e-3 1.8e-3 0.4e-3/ 2e-3 1.8e-3 0.4e-3/' 's/^mtl_coat = 0.8e-3/mtl_coat = 1.51e-3/' \
+          '/^mtl_wire/d; /^mtl_ref/d; /^mtl_sigma/d' 's/^mtl_tand = .*/mtl_tand = 0 -0.02/' '/^mtl_coat/d'; do
+	sed "$ed" "$SRC/mtl_coat.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\*.*mtl' "$WORK/mtl_bad.out" || mtlbad=1
+done
+mtlone "1.27e-3 0 0.3e-3 2.54e-3 0 0.3e-3 3.81e-3 0 0.3e-3" "wire 0 0 0.3e-3" "0.635e-3 3.5 0.635e-3 3.5 0.635e-3 3.5 0.635e-3 3.5" 1 "0 0.02"
+grep -q '^  C\*tand = ' "$log" || mtlbad=1
+if [ "$mtlbad" = 0 ]; then
+	printf "%-24s -> OK (8/8 malformed inputs rejected, touching coats accepted)\n" "mtl coat guard"
+else
+	printf "%-24s -> NG\n" "mtl coat guard" >&2
+	status=1
+fi
+
 echo "--- current / charge distribution"
 # (s) 単線 8 分割、容量なし : 電荷が溜まらないので全区間に同じ 1A が流れる
 #     (キルヒホッフの電流則。分割数・周波数・材料に依らず厳密)
