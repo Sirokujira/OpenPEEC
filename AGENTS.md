@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、358 判定)
+# 検証 (解析解・文献値との比較、366 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 358 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 366 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -66,7 +66,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
 | `src/mtl.c` | 多導体の伝送線路 (mtl) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
 | `src/xsect.c` | mtl の L / C / R / Rs 行列を丸線の断面の寸法から求める (多重極展開の 2 次元静電界) |
-| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (sparam) の読み込みと周波数補間 |
+| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z / H / G パラメータ素子 (sparam) の読み込みと周波数補間 |
 | `src/vfit.c` | 有理関数近似 (vectfit → vfit.csv、Y の SPICE サブサーキット vfspice → vfit.cir、受動性の検査と受動化 vfpassive、vector fitting : 緩和版 + fast VF、Householder QR と Hessenberg + 複素 QR 法の固有値) |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式)、同軸の芯線・シールドの内部インピーダンス (`tline ... coax`) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
@@ -361,6 +361,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     `sparam interpolation` / `sparam = tline (dipole)` / `sparam compress = dense` /
     `sparam parser guard` / `sparam Z 1.1 (R 50)` / `sparam Y 2.0 Upper` /
     `sparam Z normalization`)
+    2 ポートの H / G も行ごとにそのまま組む (1.1 の規格化は 11 と 22 だけで、H と G で逆)。混合モード
+    (`[Mixed-Mode Order]`) は読み込み時に単端へ戻す : S は直交行列、Z は電流の変換、Y は電圧の変換。
+    (`sparam H 1.x` / `sparam G 2.x` / `sparam mixed-mode S` / `sparam mixed-mode Z` / `sparam H/G/mixed guard`)
 25. **受動性は S の最大特異値、べき乗法の Rayleigh 商で求める (passivity = 1)** —
     σ_max² は A = SᴴS (エルミート半正定値) の最大固有値。A ≥ 0 なので Rayleigh 商は
     単調に λ_max へ収束し、固有値が縮退しても値は正しい。判定は σ_max ≤ 1 + 1e-9。

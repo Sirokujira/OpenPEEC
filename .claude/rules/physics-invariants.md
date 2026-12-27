@@ -772,8 +772,12 @@ Y / Z のファイルは同じ行に `V_i − Σ_j Z_ij I_j = 0` / `Σ_j Y_ij V_
 
 ファイルは解析の前に `input_data()` が全部読み (行長の上限なし)、オプション行は
 最初の 1 行だけ有効 (仕様)。1.1 の 2 ポートで周波数が戻ったらそこから先は雑音
-パラメータとして読み飛ばす。H / G、混合モードのファイル、`spice = 1` との併用は
-拒否する。
+パラメータとして読み飛ばす。`spice = 1` との併用は拒否する。
+
+2 ポートの H / G も [V1 I2] = H [I1 V2] / [I1 V2] = G [V1 I2] をそのまま 2 行で組む。1.1 の規格化は
+**11 と 22 だけ** (h11 と g22 は R 倍、h22 と g11 は 1/R 倍、非対角は無次元)。混合モード (2.0 の
+`[Mixed-Mode Order]`) は読み込み時に単端へ戻す。変換は種類で違い、S は直交行列 (1/√2)、Z は**電流**の
+定義 (D ½, −½ / C 1, 1)、Y は**電圧**の定義 (D 1, −1 / C ½, ½)。取り違えると差動が 4 倍ずれる。
 
 **番人**: `sparam line Zin` (75 Ω 線路を 50 Ω 基準の S で読んだ終端線路の
 電信方程式、半波長・全波長を含む : 実測 3.6e-10) / `sparam 1.1 2-port RI` /
@@ -782,7 +786,9 @@ Y / Z のファイルは同じ行に `V_i − Σ_j Z_ij I_j = 0` / `Σ_j Y_ij V_
 `sparam = tline (dipole)` (ビット一致) / `sparam compress = dense` /
 `sparam parser guard` / `sparam Z 1.1 (R 50)` / `sparam Z 2.0 Lower` /
 `sparam Y 2.0 Upper` / `sparam Y 1.1 (R 25)` (星形回路の閉形式の Z / Y を読んで
-解いた S から Z を組み直す : 実測 2.7e-10) / `sparam Z normalization`
+解いた S から Z を組み直す : 実測 2.7e-10) / `sparam Z normalization` /
+`sparam H 1.x` / `sparam H 2.x` / `sparam G 1.x` / `sparam G 2.x` (教科書の変換式) /
+`sparam mixed-mode S` / `sparam mixed-mode Z` / `sparam mixed-mode Y` / `sparam H/G/mixed guard`
 
 ## (26) 受動性は S の最大特異値をべき乗法で求める (passivity = 1)
 

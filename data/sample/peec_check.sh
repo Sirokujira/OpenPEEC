@@ -3396,12 +3396,12 @@ paste -d, "$WORK/zin_sp_tl.csv" "$csv" | awk -F, 'NR > 1 {
 	printf "%-24s max rel diff=%.3e -> %s (<= 1e-12)\n", "sparam compress = dense", mx, ok ? "OK" : "NG";
 	exit ok ? 0 : 1
 }' || status=1
-# (5) 拒否 : 範囲外の周波数 / H パラメータ / 拡張子とポート数の不一致 /
+# (5) 拒否 : 範囲外の周波数 / 未知のパラメータの種類 / 拡張子とポート数の不一致 /
 #     2.0 の 2 ポートで並びの指定なし / 周波数が増えない / ファイルが無い /
 #     不正な [Matrix Format] / spice = 1 との併用
 nbad=0
 sed 's/^frequency = .*/frequency = 1e8 1.1e9 10/' "$SRC/sparam_line.peec" > "$WORK/sp_bad1.peec"
-sed 's/^# MHz S MA/# MHz H MA/' "$SRC/sparam_line.s2p" > "$WORK/sp_y.s2p"
+sed 's/^# MHz S MA/# MHz T MA/' "$SRC/sparam_line.s2p" > "$WORK/sp_y.s2p"
 sed 's/^sparam = sparam_line.s2p/sparam = sp_y.s2p/' "$SRC/sparam_line.peec" > "$WORK/sp_bad2.peec"
 cp "$SRC/sparam_line.s2p" "$WORK/sp_ext.s3p"
 sed 's/^sparam = sparam_line.s2p/sparam = sp_ext.s3p/' "$SRC/sparam_line.peec" > "$WORK/sp_bad3.peec"
@@ -3493,6 +3493,101 @@ if grep -q -- '-> OK' "$WORK/sp_znorm.out"; then
 	status=1
 else
 	printf "%-24s -> OK (1.1 Z without normalization rejected by the check)\n" "sparam Z normalization"
+fi
+
+# (6b) H / G パラメータ (2 ポート) : 非相反で周波数に依る h / g を選び、教科書の変換式の S と、解いた S
+#      (ポート z0 = R = 25 ohm) を比べる。1.1 は R で規格化 (h11 と g22 は Ω、h22 と g11 は S)、2.0 は規格化なし
+sphg() {
+	awk -v ty="$2" -v ver="$3" -v fn="$WORK/sp_hg.txt" 'BEGIN {
+		R = 25; if (ver == 2) print "[Version] 2.0";
+		printf "# MHz %s RI R %s\n", ty, R;
+		if (ver == 2) print "[Number of Ports] 2\n[Two-Port Data Order] 12_21\n[Number of Frequencies] 3\n[Network Data]";
+		for (k = 1; k <= 3; k++) {
+			# 規格化した値 (x = 実部、y = 虚部)
+			x[1,1] = 0.7; y[1,1] = 0.3 * k; x[1,2] = 0.2; y[1,2] = -0.05 * k; x[2,1] = -2.5 + (0.2 * k); y[2,1] = 0.4; x[2,2] = 0.4; y[2,2] = 0.1 * k;
+			o = 100 * k;
+			for (m = 0; m < 4; m++) {
+				if (ver == 2) {i = int(m / 2) + 1; j = (m % 2) + 1} else {i = (m % 2) + 1; j = int(m / 2) + 1}
+				s = ((ver == 1) || (i != j)) ? 1 : ((ty == "H") == (i == 1)) ? R : (1 / R);
+				o = o sprintf(" %.15e %.15e", s * x[i,j], s * y[i,j])
+			}
+			print o;
+			ar = x[1,1]; ai = y[1,1]; dr = x[2,2]; di = y[2,2];
+			pr = (x[1,2] * x[2,1]) - (y[1,2] * y[2,1]); pi = (x[1,2] * y[2,1]) + (y[1,2] * x[2,1]);
+			er = ((ar + 1) * (dr + 1)) - (ai * di) - pr; ei = ((ar + 1) * di) + (ai * (dr + 1)) - pi;
+			# h : S11 = ((h11 - 1)(h22 + 1) - h12 h21)/Δ、S12 = 2 h12/Δ、S21 = -2 h21/Δ、S22 = ((1 + h11)(1 - h22) + h12 h21)/Δ
+			# g : S11 と S22 は符号が逆、S12 と S21 も符号が逆
+			q = (ty == "H") ? 1 : -1;
+			nr[1] = q * (((ar - 1) * (dr + 1)) - (ai * di) - pr); ni[1] = q * (((ar - 1) * di) + (ai * (dr + 1)) - pi);
+			nr[2] = -2 * q * x[2,1]; ni[2] = -2 * q * y[2,1]; nr[3] = 2 * q * x[1,2]; ni[3] = 2 * q * y[1,2];
+			nr[4] = q * (((1 + ar) * (1 - dr)) + (ai * di) + pr); ni[4] = q * ((ai * (1 - dr)) - ((1 + ar) * di) + pi);
+			g = (er * er) + (ei * ei); printf "%.10g\n", 1e8 * k > fn;
+			for (m = 1; m <= 4; m++) printf "%.15e\n%.15e\n", ((nr[m] * er) + (ni[m] * ei)) / g, ((ni[m] * er) - (nr[m] * ei)) / g > fn
+		}
+		if (ver == 2) print "[End]"
+	}' > "$WORK/$1"
+	printf 'OpenPEEC 1 0\ntitle = sparam H/G\nsparam = %s 1 0 2 0\nport = 1 0 25\nport = 2 0 25\nfrequency = 1e8 3e8 2\nend\n' "$1" > "$WORK/sp_hg.peec"
+	run sp_hg.peec
+	mtlnum "$WORK/peec.s2p" | paste -d' ' - "$WORK/sp_hg.txt" | awk -v lb="sparam $2 $3.x" '{d = $1 - $2; if (d < 0) d = -d; if (NR % 9 == 1) d /= $2; if (!(d <= mx)) mx = d}
+		END {ok = (NR == 27) && (mx <= 5e-9); printf "%-24s values=%d max|dS|=%.3e -> %s (<= 5e-9)\n", lb, NR, mx, ok ? "OK" : "NG"; exit ok ? 0 : 1}' || status=1
+}
+sphg sp_hg.h2p H 1
+sphg sp_hh.ts H 2
+sphg sp_gg.g2p G 1
+sphg sp_gh.ts G 2
+# (6c) 混合モードのファイル (2.0 の [Mixed-Mode Order]) : 単端の RI / Full のファイルを組み替えて書き、読んだ素子の
+#      S / Z / Y が元の単端の値に戻ること (対の向き、並び、単端のポートの混在)
+# spmm <file> <S|Z|Y> <並び...> : 標準出力へ。行・列の変換は S = 1/√2、Z = V の定義、Y = I の定義
+spmm() {
+	spmf="$1"; spmt="$2"; shift 2
+	awk -v ty="$spmt" -v ord="$*" 'BEGIN {
+		np = split(ord, o, " ");
+		for (i = 1; i <= np; i++) {
+			c = substr(o[i], 1, 1); split(substr(o[i], 2), q, ","); if (c == "S") {T[i,q[1]] = 1; continue}
+			u = (ty == "S") ? sqrt(0.5) : (((c == "D") == (ty == "Z")) ? 1 : 0.5); T[i,q[1]] = u; T[i,q[2]] = (c == "D") ? -u : u
+		}
+	}
+	/^\[Network Data\]/ {print "[Mixed-Mode Order] " ord; print; dat = 1; next}
+	/^\[End\]/ {dat = 0}
+	!dat {print; next}
+	{
+		out = $1;
+		for (i = 1; i <= np; i++) for (j = 1; j <= np; j++) {
+			x = y = 0;
+			for (m = 1; m <= np; m++) for (n = 1; n <= np; n++) {t = T[i,m] * T[j,n]; e = (2 * (((m - 1) * np) + n - 1)) + 2; x += t * $e; y += t * $(e + 1)}
+			out = out sprintf(" %.15e %.15e", x, y)
+		}
+		print out
+	}' "$spmf"
+}
+spgen 5 RI Hz 2 "50 75 50 100 75" > "$WORK/sp_mm0.ts"
+spmm "$WORK/sp_mm0.ts" S D5,2 S4 C1,3 C5,2 D1,3 > "$WORK/sp_mm1.ts"
+sprt "sparam mixed-mode S" sp_mm1.ts 5 "50 75 50 100 75"
+zygen Z RI MHz 2 Full 50 > "$WORK/sp_mm2.ts"
+spmm "$WORK/sp_mm2.ts" Z C3,1 S2 D3,1 > "$WORK/sp_mm3.ts"
+zyrun "sparam mixed-mode Z" sp_mm3.ts
+zygen Y RI MHz 2 Full 50 > "$WORK/sp_mm4.ts"
+spmm "$WORK/sp_mm4.ts" Y D1,2 C1,2 S3 > "$WORK/sp_mm5.ts"
+zyrun "sparam mixed-mode Y" sp_mm5.ts
+# (6d) 拒否 : 対の基準抵抗が違う S、D だけの対、同じポートが 2 回、D と C の対が食い違う、H の 3 ポート / 混合モード
+nbad=0
+sed 's/^\[Reference\] 50$/[Reference] 60/' "$WORK/sp_mm1.ts" > "$WORK/sp_mmb1.ts"
+sed 's/^\(\[Mixed-Mode Order\]\).*/\1 D5,2 S4 C1,3 D5,2 D1,3/' "$WORK/sp_mm1.ts" > "$WORK/sp_mmb2.ts"
+sed 's/^\(\[Mixed-Mode Order\]\).*/\1 D5,2 S4 C1,3 C5,2 S1/' "$WORK/sp_mm1.ts" > "$WORK/sp_mmb3.ts"
+sed 's/^\(\[Mixed-Mode Order\]\).*/\1 D5,2 S4 C1,2 C5,3 D1,3/' "$WORK/sp_mm1.ts" > "$WORK/sp_mmb4.ts"
+sed 's/ S RI / H RI /; /^\[Mixed-Mode/d' "$WORK/sp_mm1.ts" > "$WORK/sp_mmb5.ts"
+sed 's/^\[Network Data\]/[Mixed-Mode Order] D1,2 C1,2\n&/' "$WORK/sp_hh.ts" > "$WORK/sp_mmb6.ts"
+for k in 1 2 3 4 5 6; do
+	t="1 0 2 0 3 0 4 0 5 0"
+	[ "$k" = 6 ] && t="1 0 2 0"
+	printf 'OpenPEEC 1 0\ntitle = bad\nsparam = sp_mmb%d.ts %s\nport = 1 0 50\nfrequency = 1e8 3e8 2\nend\n' "$k" "$t" > "$WORK/sp_mmb.peec"
+	if (cd "$WORK" && "$PEEC" -n 1 sp_mmb.peec > sp_bad.out 2>&1); then :; else grep -q '\(H / G\|mixed-mode\|Mixed-Mode\)' "$WORK/sp_bad.out" && nbad=$((nbad + 1)); fi
+done
+if [ "$nbad" -eq 6 ]; then
+	printf "%-24s -> OK (6/6 invalid files rejected)\n" "sparam H/G/mixed guard"
+else
+	printf "%-24s -> NG (%d/6 invalid files rejected)\n" "sparam H/G/mixed guard" "$nbad" >&2
+	status=1
 fi
 
 echo "--- passivity / reciprocity (passivity = 1)"

@@ -96,7 +96,7 @@ int main(int argc, char *argv[])
 	}
 	for (int b = 0; b < peec.nsb; b++) {
 		snprintf(str, sizeof(str), "sparam %d : %s (%c parameters, %d ports, %d frequencies %g - %g Hz, Zr = %g ohm%s)",
-			b + 1, peec.sb[b].fn, "SYZ"[peec.sb[b].ptype], peec.sb[b].np, peec.sb[b].nf, peec.sb[b].freq[0],
+			b + 1, peec.sb[b].fn, "SYZHG"[peec.sb[b].ptype], peec.sb[b].np, peec.sb[b].nf, peec.sb[b].freq[0],
 			peec.sb[b].freq[peec.sb[b].nf - 1], peec.sb[b].zr[0], (peec.sb[b].np > 1) ? " at port 1" : "");
 		monitor(fp_log, str);
 	}

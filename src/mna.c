@@ -438,11 +438,21 @@ static void assemble(const peec_t *p, double f, sink_t *s, int skiplp)
 				//   S : cv = δ - S~、ci = -(δ + S~) Zr_j (S~_ij = S_ij sqrt(Zr_i/Zr_j))
 				//   Z : cv = δ、    ci = -Z_ij
 				//   Y : cv = Y_ij、 ci = -δ
+				//   H : 行 1 は V1 - h11 I1 - h12 V2 = 0、行 2 は I2 - h21 I1 - h22 V2 = 0
+				//   G : 行 1 は I1 - g11 V1 - g12 I2 = 0、行 2 は V2 - g21 V1 - g22 I2 = 0
 				for (int j = 0; j < np; j++) {
 					const d_complex_t pij = sm[(i * np) + j];
 					const double dij = (i == j) ? 1 : 0;
 					d_complex_t cv, ci;
-					if (e->ptype == 2) {
+					if (e->ptype >= 3) {
+						// 列 j の独立変数が電圧か (H : V2、G : V1)、行 i の従属変数が電圧か (H : V1、G : V2)
+						const int vj = ((e->ptype == 3) == (j == 1)), vi = ((e->ptype == 3) == (i == 0));
+						cv = d_complex(((i == j) && vi) ? 1 : 0, 0);
+						ci = d_complex(((i == j) && !vi) ? 1 : 0, 0);
+						if (vj) cv = d_sub(cv, pij);
+						else ci = d_sub(ci, pij);
+					}
+					else if (e->ptype == 2) {
 						cv = d_complex(dij, 0);
 						ci = d_rmul(-1, pij);
 					}

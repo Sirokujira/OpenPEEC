@@ -23,7 +23,7 @@ Y の有理モデルは遅延込みの SPICE サブサーキットに書ける (
 S / Y / Z の有理モデルの受動性を全周波数で検査し、受動化もできる (`vfpassive = 1` / `2`)。
 有理モデルのステップ / 台形波応答を閉形式で計算できる (`vftran` → `vftran.csv`)。
 平面波の誘起端子電圧も当てはめられる (`vectfit = N V`)。
-逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z パラメータを N ポートの素子として読める (`sparam`)。
+逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z / H / G パラメータ (混合モードも可) を N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
 `nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` / `vftran` は既定で無効 (キー省略時は従来動作と
 完全一致)。
@@ -71,7 +71,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → `peec.cir`) |
 | `src/mtl.c` | 多導体の伝送線路 (`mtl`) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
 | `src/xsect.c` | `mtl` の L / C / R / Rs 行列を丸線の断面の寸法から求める (多重極展開の 2 次元静電界) |
-| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (`sparam`) の読み込みと周波数補間 |
+| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z / H / G パラメータ素子 (`sparam`) の読み込みと周波数補間 |
 | `src/vfit.c` | 有理関数近似 (`vectfit` → `vfit.csv`、Y の SPICE サブサーキット `vfspice` → `vfit.cir`、受動性の検査と受動化 `vfpassive`、vector fitting。最小二乗は Householder QR、極は Hessenberg + 複素 QR 法の固有値) |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式)、同軸の芯線・シールドの内部インピーダンス (`tline ... coax`) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
