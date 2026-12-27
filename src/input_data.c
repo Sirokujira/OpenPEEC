@@ -380,6 +380,7 @@ int input_data(FILE *fp, peec_t *p)
 				mtl_t *e = &p->ml[p->nml];
 				memset(e, 0, sizeof(mtl_t));
 				e->n = n;
+				e->er = 1;
 				e->len = atof(token[2]);
 				if (e->len <= 0) err = 1;
 				e->node = (int *)malloc((size_t)((2 * n) + 2) * sizeof(int));
@@ -417,6 +418,45 @@ int input_data(FILE *fp, peec_t *p)
 			}
 			if (a == e->l) e->setl = 1;
 			if (a == e->c) e->setc = 1;
+			if ((a == e->r) || (a == e->rs)) e->setr = 1;
+		}
+		else if (!strcmp(strkey, "mtl_wire")) {
+			// mtl_wire = x1 y1 r1 [x2 y2 r2 ...] (信号導体の断面。直前の mtl に付く)
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			if ((e == NULL) || (ntoken != 2 + (3 * e->n))) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			for (int i = 0; i < 3 * e->n; i++) e->wx[i] = atof(token[2 + i]);
+			e->nwx = e->n;
+		}
+		else if (!strcmp(strkey, "mtl_ref")) {
+			// mtl_ref = plane / wire x y r / shield R (基準導体)
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			const int ref = (!strcmp(token[2], "plane") && (ntoken == 3)) ? 1 :
+			                (!strcmp(token[2], "wire") && (ntoken == 6)) ? 2 :
+			                (!strcmp(token[2], "shield") && (ntoken == 4)) ? 3 : 0;
+			if ((e == NULL) || (ref == 0)) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			e->ref = ref;
+			for (int i = 3; i < ntoken; i++) e->refp[i - 3] = atof(token[i]);
+		}
+		else if (!strcmp(strkey, "mtl_er") || !strcmp(strkey, "mtl_sigma")) {
+			// mtl_er = εr / mtl_sigma = σ [σ基準]
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			const int iser = !strcmp(strkey, "mtl_er");
+			const double v1 = atof(token[2]), v2 = (ntoken > 3) ? atof(token[3]) : v1;
+			if ((e == NULL) || (ntoken > (iser ? 3 : 4)) || !(v1 > 0) || !(v2 > 0) || (iser && (v1 < 1))) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			if (iser) e->er = v1;
+			else {
+				e->sig = v1;
+				e->sigr = v2;
+			}
 		}
 		else if (!strcmp(strkey, "mtl_tand")) {
 			if (p->nml > 0) p->ml[p->nml - 1].tand = atof(token[2]);

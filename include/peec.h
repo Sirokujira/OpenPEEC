@@ -252,6 +252,13 @@ typedef struct {
 	double *l, *c, *r, *rs, *g;   // [n*n] (l が確保の先頭、残りはその続き)
 	double tand;
 	int    setl, setc;            // mtl_l / mtl_c が与えられた
+	int    setr;                  // mtl_r / mtl_rs が与えられた
+	// 断面の寸法で書く形 (xsect.c が l / c / r / rs を作る)
+	int    nwx;                   // mtl_wire で与えた導体の数 (0 = 行列で書く形)
+	double wx[3 * MTL_MAXN];      // 中心 x, y と半径
+	int    ref;                   // 基準導体 : 1 = 地板 y = 0 / 2 = 丸線 / 3 = 円筒シールド
+	double refp[3];               // 2 : x, y, r / 3 : 内半径
+	double er, sig, sigr;         // 比誘電率、導電率 (信号導体、基準導体。0 = 損失なし)
 	int    off;                   // 端子電流の未知数の先頭 (端 1 が off + i、端 2 が off + n + i)
 } mtl_t;
 
@@ -423,8 +430,11 @@ void sp_free(sblock_t *b);
 
 // mtl.c
 void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp);
-const char *mtl_check(const mtl_t *e);
+const char *mtl_check(mtl_t *e);
 void mtl_free(mtl_t *e);
+
+// xsect.c
+const char *xs_matrices(mtl_t *e);
 
 // utils.c
 int  tokenize(char *str, const char *tokensep, char *token[], int maxtoken);

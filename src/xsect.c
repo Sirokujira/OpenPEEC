@@ -1,0 +1,361 @@
+/*
+xsect.c
+
+多導体の伝送線路 (mtl) の L / C / R / Rs を断面の寸法 (mtl_wire / mtl_ref) から求める
+
+断面は円だけ : 信号導体 = 丸線 n 本、基準導体 = 地板 (y = 0) / 丸線 / 円筒シールド (中心は原点)。
+媒質は均質 (εr = mtl_er)、磁界は導体に入らない (高周波の外部インダクタンス) とする。
+
+円ごとに電荷を多重極で展開した 2 次元の静電界を解く (φ = p / (2π ε))
+
+  p(z) = Σ_c { -λ_c ln|z - z_c| + Re Σ_m A_cm (r_c / (z - z_c))^m }
+         + (地板) 鏡像 : 中心 conj(z_c)、-λ_c、-conj(A_cm)
+         + (シールド) Re Σ_K B_K (z / R)^K + Λ ln R    (Λ = Σ λ_c、シールドの電位 = 0)
+
+境界条件は、どの円の上でも p が定数。他の円の展開を自分の中心へ移す公式は厳密 (二項係数) なので、
+高調波 k ごとに A_ck + conj(L_ck) = 0 (L = 他から来た局所展開の係数) の連立一次方程式になる。
+打ち切り次数 M だけが近似で、誤差は等比的に減る。M は結果が変わらなくなるまで倍にする。
+
+  P  : p = P λ (基準導体に対する電位、線の基準では戻りの電荷 -Σλ を基準に置く)
+  L  = μ0/(2π) P,   C = 2π ε P^-1        (L C = μ0 ε の単位行列)
+  Rs = Σ_導体 sqrt(π μ0/σ) ∮ js_i js_j dl  (js = 1 A あたりの表面電流密度。TEM では表面電荷と同じ分布)
+  R  = 直流抵抗 1/(σ π r^2) (基準の丸線は全要素に入る。地板とシールドは 0)
+*/
+
+#include "peec.h"
+
+#define XS_MAXM 128             // 多重極の次数の上限
+
+typedef struct {
+	int    nc;                    // 円 (信号導体 + 基準の丸線) の数
+	int    plane, shield;         // 基準導体の種類
+	double rs;                    // シールドの内半径
+	double x[MTL_MAXN + 1], y[MTL_MAXN + 1], r[MTL_MAXN + 1];
+} xs_t;
+
+// 実の連立一次方程式 a x = b (部分ピボット、b は nrhs 列の行優先、解で上書き)
+static int rsolve(int n, double *a, int nrhs, double *b)
+{
+	for (int k = 0; k < n; k++) {
+		int m = k;
+		for (int i = k + 1; i < n; i++) {
+			if (fabs(a[((size_t)i * n) + k]) > fabs(a[((size_t)m * n) + k])) m = i;
+		}
+		double *ak = &a[(size_t)k * n], *bk = &b[(size_t)k * nrhs];
+		if (m != k) {
+			double *am = &a[(size_t)m * n], *bm = &b[(size_t)m * nrhs];
+			for (int j = k; j < n; j++) {
+				const double t = ak[j];
+				ak[j] = am[j];
+				am[j] = t;
+			}
+			for (int j = 0; j < nrhs; j++) {
+				const double t = bk[j];
+				bk[j] = bm[j];
+				bm[j] = t;
+			}
+		}
+		if (ak[k] == 0) return 1;
+		for (int i = k + 1; i < n; i++) {
+			double *ai = &a[(size_t)i * n], *bi = &b[(size_t)i * nrhs];
+			const double f = ai[k] / ak[k];
+			if (f == 0) continue;
+			for (int j = k + 1; j < n; j++) ai[j] -= f * ak[j];
+			for (int j = 0; j < nrhs; j++) bi[j] -= f * bk[j];
+		}
+	}
+	for (int k = n - 1; k >= 0; k--) {
+		const double *ak = &a[(size_t)k * n];
+		double *bk = &b[(size_t)k * nrhs];
+		for (int j = 0; j < nrhs; j++) {
+			double t = bk[j];
+			for (int i = k + 1; i < n; i++) t -= ak[i] * b[((size_t)i * nrhs) + j];
+			bk[j] = t / ak[k];
+		}
+	}
+	return 0;
+}
+
+// 方程式 A_row + conj(Σ T A_col) = 0 に T を 1 個足す。cj = 1 なら T conj(A_col)
+static void addt(double *a, int nu, int row, int col, d_complex_t t, int cj)
+{
+	double *re = &a[((size_t)2 * row * nu) + (2 * col)];
+	double *im = &a[(((size_t)(2 * row) + 1) * nu) + (2 * col)];
+	const double s = cj ? -1 : 1;
+	re[0] += t.r;
+	re[1] -= s * t.i;
+	im[0] -= t.i;
+	im[1] -= s * t.r;
+}
+
+// 次数 mm で解く。q[(励振 e) * nc + c] = 電荷 λ。
+// pot[e * nc + c] = 円 c の電位 p、co = 係数 (行 = 2 * (ブロック * mm + m - 1) + {実, 虚}、列 = e)
+static int xs_solve(const xs_t *g, int mm, int ne, const double *q, double *pot, double *co)
+{
+	const int nc = g->nc, nu = 2 * mm * (nc + g->shield);
+	double *a = (double *)calloc((size_t)nu * nu, sizeof(double));
+	double *cst = (double *)calloc((size_t)nc * nu, sizeof(double));     // 円の電位への係数の寄与
+	memset(co, 0, (size_t)nu * ne * sizeof(double));
+	memset(pot, 0, (size_t)ne * nc * sizeof(double));
+	for (int i = 0; i < nu; i++) a[((size_t)i * nu) + i] = 1;
+
+	for (int c = 0; c < nc; c++) {
+		for (int d = 0; d < nc; d++) {
+			for (int img = 0; img <= g->plane; img++) {
+				const double sg = img ? -1 : 1;
+				if ((c == d) && !img) {
+					for (int e = 0; e < ne; e++) pot[(e * nc) + c] -= q[(e * nc) + c] * log(g->r[c]);
+					continue;
+				}
+				const d_complex_t dd = d_complex(g->x[c] - g->x[d], g->y[c] - (sg * g->y[d]));
+				const d_complex_t di = d_inv(dd);
+				const d_complex_t w = d_rmul(g->r[d], di), v = d_rmul(-g->r[c], di);
+				// 線電荷 : -λ ln|D| と λ v^k / k
+				for (int e = 0; e < ne; e++) pot[(e * nc) + c] -= sg * q[(e * nc) + d] * log(d_abs(dd));
+				d_complex_t vk = d_complex(1, 0);
+				for (int k = 1; k <= mm; k++) {
+					vk = d_mul(vk, v);
+					const int row = 2 * ((c * mm) + k - 1);
+					for (int e = 0; e < ne; e++) {
+						const double lk = sg * q[(e * nc) + d] / k;
+						co[((size_t)row * ne) + e] -= lk * vk.r;
+						co[((size_t)(row + 1) * ne) + e] += lk * vk.i;
+					}
+				}
+				// 多重極 : A_m w^m Σ_k C(m+k-1, k) v^k
+				d_complex_t wm = d_complex(sg, 0);
+				for (int m = 1; m <= mm; m++) {
+					wm = d_mul(wm, w);
+					const int col = (d * mm) + m - 1;
+					cst[((size_t)c * nu) + (2 * col)] += wm.r;
+					cst[((size_t)c * nu) + (2 * col) + 1] -= sg * wm.i;     // Re(T conj(A)) の符号は sg に含む
+					d_complex_t t = wm;
+					for (int k = 1; k <= mm; k++) {
+						t = d_rmul((double)(m + k - 1) / k, d_mul(t, v));
+						addt(a, nu, (c * mm) + k - 1, col, t, img);
+					}
+				}
+			}
+		}
+		if (g->shield) {
+			const d_complex_t zc = d_rmul(1 / g->rs, d_complex(g->x[c], g->y[c]));
+			const double rc = g->r[c] / g->rs;
+			for (int e = 0; e < ne; e++) {
+				for (int d = 0; d < nc; d++) pot[(e * nc) + c] += q[(e * nc) + d] * log(g->rs);
+			}
+			// 円 c から見た B_K (z/R)^K の局所展開 : C(K, k) zc^(K-k) rc^k
+			double rk = 1;
+			for (int k = 0; k <= mm; k++) {
+				d_complex_t t = d_complex(rk, 0);
+				for (int kk = k; kk <= mm; kk++) {
+					if (kk >= 1) {
+						const int col = (nc * mm) + kk - 1;
+						if (k == 0) {
+							cst[((size_t)c * nu) + (2 * col)] += t.r;
+							cst[((size_t)c * nu) + (2 * col) + 1] -= t.i;
+						}
+						else addt(a, nu, (c * mm) + k - 1, col, t, 0);
+					}
+					t = d_rmul((double)(kk + 1) / (kk + 1 - k), d_mul(t, zc));
+				}
+				rk *= rc;
+			}
+			// シールドの上の (R/z)^K の係数 : λ zc^K / K と A_m rc^m C(K-1, K-m) zc^(K-m)
+			d_complex_t zk = d_complex(1, 0);
+			for (int kk = 1; kk <= mm; kk++) {
+				zk = d_mul(zk, zc);
+				const int row = 2 * ((nc * mm) + kk - 1);
+				for (int e = 0; e < ne; e++) {
+					co[((size_t)row * ne) + e] -= q[(e * nc) + c] * zk.r / kk;
+					co[((size_t)(row + 1) * ne) + e] += q[(e * nc) + c] * zk.i / kk;
+				}
+			}
+			double rm = 1;
+			for (int m = 1; m <= mm; m++) {
+				rm *= rc;
+				d_complex_t t = d_complex(rm, 0);
+				for (int kk = m; kk <= mm; kk++) {
+					addt(a, nu, (nc * mm) + kk - 1, (c * mm) + m - 1, t, 0);
+					t = d_rmul((double)kk / (kk + 1 - m), d_mul(t, zc));
+				}
+			}
+		}
+	}
+
+	const int ierr = rsolve(nu, a, ne, co);
+	for (int e = 0; !ierr && (e < ne); e++) {
+		for (int c = 0; c < nc; c++) {
+			for (int i = 0; i < nu; i++) pot[(e * nc) + c] += cst[((size_t)c * nu) + i] * co[((size_t)i * ne) + e];
+		}
+	}
+	free(a);
+	free(cst);
+	return ierr;
+}
+
+// 地板の ∫ js_i js_j dx。x = x0 + h tan(t/2) で周期関数にした台形則、点数を倍にして収束させる
+static void xs_plane(const xs_t *g, int mm, int ne, const double *q, const double *co, double *w)
+{
+	const int nc = g->nc;
+	double x0 = 0, h = 0, last = 0;
+	double *js = (double *)malloc((size_t)ne * sizeof(double));
+	for (int c = 0; c < nc; c++) x0 += g->x[c] / nc;
+	for (int c = 0; c < nc; c++) {
+		const double t = g->y[c] + fabs(g->x[c] - x0);
+		if (t > h) h = t;
+	}
+	for (int np = 256; np <= 65536; np *= 2) {
+		double tr = 0;
+		memset(w, 0, (size_t)ne * ne * sizeof(double));
+		for (int ip = 0; ip < np; ip++) {
+			const double t = ((2 * PI * (ip + 0.5)) / np) - PI;
+			const double x = x0 + (h * tan(0.5 * t)), cs = cos(0.5 * t);
+			const double wt = (PI / np) * h / (cs * cs);
+			memset(js, 0, (size_t)ne * sizeof(double));
+			// js = (1/2π) ∂p/∂y、鏡像と合わせて 2 倍。∂(Re f)/∂y = -Im f'
+			for (int c = 0; c < nc; c++) {
+				const d_complex_t iz = d_inv(d_complex(x - g->x[c], -g->y[c]));
+				const d_complex_t u = d_rmul(g->r[c], iz);
+				for (int e = 0; e < ne; e++) js[e] += q[(e * nc) + c] * iz.i / PI;
+				d_complex_t um = iz;
+				for (int m = 1; m <= mm; m++) {
+					um = d_mul(um, u);
+					const double *cr = &co[(size_t)2 * ((c * mm) + m - 1) * ne], *ci = &cr[ne];
+					for (int e = 0; e < ne; e++) js[e] += m * ((cr[e] * um.i) + (ci[e] * um.r)) / PI;
+				}
+			}
+			for (int i = 0; i < ne; i++) {
+				for (int j = 0; j < ne; j++) w[(i * ne) + j] += wt * js[i] * js[j];
+			}
+		}
+		for (int i = 0; i < ne; i++) tr += w[(i * ne) + i];
+		if (fabs(tr - last) <= 1e-12 * tr) break;
+		last = tr;
+	}
+	free(js);
+}
+
+// 入力の幾何の検査
+static const char *xs_geom(const mtl_t *e, xs_t *g)
+{
+	memset(g, 0, sizeof(xs_t));
+	g->nc = e->n;
+	for (int c = 0; c < e->n; c++) {
+		g->x[c] = e->wx[3 * c];
+		g->y[c] = e->wx[(3 * c) + 1];
+		g->r[c] = e->wx[(3 * c) + 2];
+	}
+	if (e->ref == 2) {
+		g->x[g->nc] = e->refp[0];
+		g->y[g->nc] = e->refp[1];
+		g->r[g->nc] = e->refp[2];
+		g->nc++;
+	}
+	g->plane = (e->ref == 1);
+	g->shield = (e->ref == 3);
+	g->rs = e->refp[0];
+	for (int c = 0; c < g->nc; c++) {
+		if (!(g->r[c] > 0)) return "mtl_wire / mtl_ref : radius must be > 0";
+		if (g->plane && !(g->y[c] > g->r[c])) return "mtl_wire : a wire touches the ground plane (y = 0)";
+		if (g->shield && !(hypot(g->x[c], g->y[c]) + g->r[c] < g->rs)) return "mtl_wire : a wire is not inside the shield";
+		for (int d = 0; d < c; d++) {
+			if (!(hypot(g->x[c] - g->x[d], g->y[c] - g->y[d]) > g->r[c] + g->r[d])) return "mtl_wire : wires overlap";
+		}
+	}
+	return NULL;
+}
+
+// 断面から l / c / r / rs を作る。問題があれば理由を返す (無ければ NULL)
+const char *xs_matrices(mtl_t *e)
+{
+	const int n = e->n;
+	xs_t g;
+	const char *msg = xs_geom(e, &g);
+	if (msg != NULL) return msg;
+	const int nc = g.nc, nb = nc + g.shield;
+
+	double *q = (double *)calloc((size_t)n * nc, sizeof(double));
+	double *pot = (double *)malloc((size_t)n * nc * sizeof(double));
+	double *co = (double *)malloc((size_t)2 * XS_MAXM * nb * n * sizeof(double));
+	double *pp = (double *)calloc((size_t)3 * n * n, sizeof(double));
+	double *inv = &pp[n * n], *w = &pp[2 * n * n];
+	for (int i = 0; i < n; i++) {
+		q[(i * nc) + i] = 1;
+		if (e->ref == 2) q[(i * nc) + n] = -1;
+	}
+
+	// 次数を倍にしながら P が変わらなくなるまで
+	int mm = 8;
+	double del = 1;
+	for (;; mm *= 2) {
+		if (xs_solve(&g, mm, n, q, pot, co)) {
+			msg = "mtl_wire : singular cross-section problem";
+			break;
+		}
+		double mx = 0;
+		del = 0;
+		for (int i = 0; i < n; i++) {
+			for (int j = 0; j < n; j++) {
+				const double pij = pot[(i * nc) + j] - ((e->ref == 2) ? pot[(i * nc) + n] : 0);
+				const double t = fabs(pij - pp[(i * n) + j]);
+				if (t > del) del = t;
+				if (fabs(pij) > mx) mx = fabs(pij);
+				pp[(i * n) + j] = pij;
+			}
+		}
+		del /= mx;
+		if ((del <= 1e-12) || (2 * mm > XS_MAXM)) break;
+	}
+	if ((msg == NULL) && (del > 1e-7)) msg = "mtl_wire : conductors are too close to each other (the multipole series does not converge)";
+
+	if (msg == NULL) {
+		for (int i = 0; i < n; i++) {
+			inv[(i * n) + i] = 1;
+			for (int j = 0; j < i; j++) pp[(i * n) + j] = pp[(j * n) + i] = 0.5 * (pp[(i * n) + j] + pp[(j * n) + i]);
+		}
+		for (int k = 0; k < n * n; k++) {
+			e->l[k] = MU0 / (2 * PI) * pp[k];
+			w[k] = pp[k];
+		}
+		if (rsolve(n, w, n, inv)) msg = "mtl_wire : singular cross-section problem";
+		for (int i = 0; i < n; i++) {
+			for (int j = 0; j < n; j++) e->c[(i * n) + j] = PI * EPS0 * e->er * (inv[(i * n) + j] + inv[(j * n) + i]);
+		}
+		// 導体の間が完全に遮られていると 0 になるべき非対角が丸めで正になる
+		for (int i = 0; i < n; i++) {
+			for (int j = 0; j < n; j++) {
+				if ((i != j) && (e->c[(i * n) + j] > 0) && (e->c[(i * n) + j] < 1e-9 * e->c[(i * n) + i])) e->c[(i * n) + j] = 0;
+			}
+		}
+	}
+
+	if ((msg == NULL) && (e->sig > 0)) {
+		for (int b = 0; b < nb; b++) {
+			const double sg = (b < n) ? e->sig : e->sigr;
+			const double ks = sqrt(PI * MU0 / sg);
+			const double rb = (b < nc) ? g.r[b] : g.rs;
+			for (int i = 0; i < n; i++) {
+				for (int j = 0; j < n; j++) {
+					// シールドの電荷は -Λ
+					const double qi = (b < nc) ? q[(i * nc) + b] : 1, qj = (b < nc) ? q[(j * nc) + b] : 1;
+					double t = qi * qj;
+					for (int m = 1; m <= mm; m++) {
+						const double *cr = &co[(size_t)2 * ((b * mm) + m - 1) * n], *ci = &cr[n];
+						t += 2.0 * m * m * ((cr[i] * cr[j]) + (ci[i] * ci[j]));
+					}
+					e->rs[(i * n) + j] += ks * t / (2 * PI * rb);
+					if (b < nc) e->r[(i * n) + j] += qi * qj / (sg * PI * rb * rb);
+				}
+			}
+		}
+		if (g.plane) {
+			xs_plane(&g, mm, n, q, co, w);
+			for (int k = 0; k < n * n; k++) e->rs[k] += sqrt(PI * MU0 / e->sigr) * w[k];
+		}
+	}
+	free(q);
+	free(pot);
+	free(co);
+	free(pp);
+	return msg;
+}
