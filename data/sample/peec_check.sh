@@ -3032,6 +3032,14 @@ for x in 1 2; do
 done
 set -- $(cat "$WORK/mtl_sl1.txt" "$WORK/mtl_sl2.txt")
 awk -v n="$(($1 + $3))" -v a="$2" -v b="$4" 'BEGIN {ok = (n == 64) && (b <= 1e-3) && (a >= 3.5 * b); printf "%-24s 1 section=%s 2 sections=%s -> %s (<= 1e-3, ratio >= 3.5)\n", "lossy line spice S", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1}' || status=1
+# 厳密な内部インピーダンスの線路 (mtl_skin = 1 の 2 導体 + 同軸 + 一定減衰) : RL 分枝の和への当てはめ
+for x in 1 2; do
+	printf 'OpenPEEC 1 0\ntitle = exact conductor impedance\nspice = 1 0 %d\nmtl = 0.15 0 0 1 3 2 4\nmtl_wire = 0.9e-3 0 0.5e-3 -0.7e-3 0.6e-3 0.4e-3\nmtl_ref = shield 2.5e-3 0.2e-3\nmtl_sigma = 5.8e7 3e7\nmtl_skin = 1\ntline = 3 0 5 0 coax 0.1 0.45e-3 1.47e-3 1.6e-3 5.8e7 2.25 0 3e7\ntline = 4 0 6 0 75 3e-10 1\nport = 1 0 50\nport = 2 0 50\nport = 5 0 50\nport = 6 0 50\nfrequency = 1e7 2e8 1\nend\n' $x > "$WORK/mtl_sx$x.peec"
+	run mtl_sx$x.peec
+	cirsim "$WORK/peec.cir" "$WORK/peec.s4p" > "$WORK/mtl_sx$x.txt"
+done
+set -- $(cat "$WORK/mtl_sx1.txt" "$WORK/mtl_sx2.txt")
+awk -v n="$(($1 + $3))" -v a="$2" -v b="$4" 'BEGIN {ok = (n == 64) && (b <= 1e-3) && (a >= 3.5 * b); printf "%-24s 1 section=%s 2 sections=%s -> %s (<= 1e-3, ratio >= 3.5)\n", "exact line spice S", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1}' || status=1
 mtlbad=0
 for ed in 's/^mtl_c = .*/&\nmtl_r = 1 0 1 0 0 1/' 's/^mtl_c = .*/&\nmtl_tand = 0.01/' 's/^mtl_c = .*/&\nmtl_rs = 1e-3 0 1e-3 0 0 1e-3/' 's/^mtl_c = .*/&\nmtl_g = 1e-4 0 1e-4 0 0 1e-4/'; do
 	sed "$ed" "$SRC/mtl_spice.peec" > "$WORK/mtl_bad.peec"
@@ -3194,6 +3202,60 @@ awk -F, 'FNR == 1 {q++} $1 == "pole" {ar[q,$4] = $5; ai[q,$4] = $6} $1 == "resid
 		a = sqrt(v[3] / v[2]); b = sqrt(u[2] / u[3]); ok = (mn[1] < -3e-7) && (mn[2] > -1e-9) && (mn[3] > -1e-9) && (a <= 0.95) && (b <= 0.95);
 		printf "%-24s weighted change ratio=%.3f uniform change ratio=%.3f -> %s (each optimal in its own norm, <= 0.95)\n", "vfweight passive", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1
 	}' "$WORK/vfw_01.csv" "$WORK/vfw_02.csv" "$WORK/vfw_12.csv" || status=1
+
+# (cj) 断面が矩形の導体 (mtl_bar)。mtl_bar.peec の先頭コメント (1) - (5)
+# mtlbar <導体数> <mtl_bar> <mtl_ref> : 1 点だけ解いて「l.. c.. r.. rs..」(下三角) を 1 行に並べる
+mtlbar() {
+	awk -v n="$1" -v b="$2" -v r="$3" 'BEGIN {
+		printf "OpenPEEC 1 0\ntitle = section\nmtl = 1 0 0"; for (i = 1; i <= n; i++) printf " %d %d", i, n + i;
+		printf "\nmtl_bar = %s\nmtl_ref = %s\nmtl_sigma = 5.8e7\nport = 1 0 50\nfrequency = 1e6 1e6 0\nend\n", b, r
+	}' > "$WORK/mtl_one.peec"
+	run mtl_one.peec
+	awk '$1 ~ /^mtl_(l|c|r|rs)$/ {for (i = 3; i <= NF; i++) printf "%s ", $i} END {print ""}' "$log"
+}
+{
+	mtlbar 1 "0 0 1e-3 1e-3" "bar 0.2 0 1e-3 1e-3"
+	mtlbar 1 "-0.7e-3 0 1e-3 1e-8" "bar 0.7e-3 0 1e-3 1e-8"
+	mtlbar 2 "0 0.1 2.5e-4 2.5e-4 0.1 0.1 2.5e-4 2.5e-4" plane
+	mtlbar 1 "0 0.7e-3 1e-3 0.3e-3" plane
+	mtlbar 1 "0 0.7e-3 1e-3 0.3e-3" "bar 0 -0.7e-3 1e-3 0.3e-3"
+	mtlbar 2 "0 0.7e-3 1e-3 0.3e-3 1.5e-3 0.9e-3 0.6e-3 0.8e-3" plane
+	mtlbar 2 "0 0.701e-3 0.998e-3 0.298e-3 1.5e-3 0.901e-3 0.598e-3 0.798e-3" plane
+	mtlbar 2 "0 0.699e-3 1.002e-3 0.302e-3 1.5e-3 0.899e-3 0.602e-3 0.802e-3" plane
+} > "$WORK/mtl_bar.txt"
+set -- $(awk '
+	function agm(a, b,   t) {while (((a / b) - 1) ^ 2 > 1e-28) {t = (a + b) / 2; b = sqrt(a * b); a = t} return a}
+	function chk(k, a, b,   e) {e = (a / b) - 1; if (e < 0) e = -e; if (!(e <= mx[k])) mx[k] = e; nn[k]++}
+	{for (i = 1; i <= NF; i++) v[NR,i] = $i}
+	END {
+		PI = 4 * atan2(1, 1); MU = 4e-7 * PI; ks = sqrt(PI * MU / 5.8e7); a = 1e-3; r = (3.6256099082219083 ^ 2) / (4 * (PI ^ 1.5)) * a;
+		chk(1, v[1,1], MU / PI * log(0.2 / r)); chk(1, v[1,3], 2 / (5.8e7 * a * a)); chk(2, v[1,4], 2 * ks / (PI * a));
+		k = 0.4 / 2.4; chk(3, v[2,1], MU * agm(1, k) / agm(1, sqrt(1 - (k * k))));       # K(k) = π/(2 agm(1, k~))
+		chk(1, v[3,2], MU / (4 * PI) * log(5)); chk(1, 2 * v[4,1], v[5,1]);
+		for (i = 1; i <= 3; i++) chk(2, v[6,9 + i], ks * (v[7,i] - v[8,i]) / (2e-6 * MU));
+		# L C = 1/c0^2 (2 x 2)
+		for (i = 0; i < 2; i++) for (j = 0; j < 2; j++) {s = (v[6,1 + i] * v[6,4 + j]) + (v[6,2 + i] * v[6,5 + j]); e = (s * (299792458 ^ 2)) - ((i == j) ? 1 : 0); if (e < 0) e = -e; if (!(e <= mx[4])) mx[4] = e; nn[4]++}
+		printf "%d %.3e %d %.3e %d %.3e %d %.3e\n", nn[1], mx[1], nn[2], mx[2], nn[3], mx[3], nn[4], mx[4]
+	}' "$WORK/mtl_bar.txt")
+tlok "mtl bar L R (exact)" "$1" 4 "$2" 1e-5
+tlok "mtl bar Rs (exact)" "$3" 4 "$4" 2e-3
+tlok "mtl bar strips (K/K')" "$5" 1 "$6" 1e-4
+tlok "mtl bar L C" "$7" 4 "$8" 1e-8
+mtlbad=0
+cp "$SRC/mtl_bar.peec" "$WORK/"
+run mtl_bar.peec
+for ed in 's/^mtl_bar = .*/&\nmtl_wire = 0 1e-3 1e-4 1e-3 1e-3 1e-4/' 's/^mtl_er = .*/mtl_skin = 1/' 's/^mtl_er = .*/mtl_coat = 1e-3 2 1e-3 2/' 's/ 1.5e-3 0.9e-3/ 0.7e-3 0.9e-3/' \
+          's/^mtl_bar = 0 0.7e-3/mtl_bar = 0 0.15e-3/' 's/^mtl_ref = .*/mtl_ref = wire 0 -3e-3 1e-3/' 's/^mtl_bar = .*/mtl_wire = 0 1e-3 1e-4 1e-3 1e-3 1e-4/; s/^mtl_ref = .*/mtl_ref = bar 0 -3e-3 1e-3 1e-3/' 's/ 0.8e-3$/ 0/'; do
+	sed "$ed" "$SRC/mtl_bar.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\*.*mtl' "$WORK/mtl_bad.out" || mtlbad=1
+done
+if [ "$mtlbad" = 0 ]; then
+	printf "%-24s -> OK (8/8 malformed inputs rejected)\n" "mtl bar guard"
+else
+	printf "%-24s -> NG\n" "mtl bar guard" >&2
+	status=1
+fi
 
 # (ch) シールドの伝達インピーダンスを mtl の行列で (mtl_shield.peec の先頭コメント)
 cp "$SRC/mtl_shield.peec" "$WORK/"

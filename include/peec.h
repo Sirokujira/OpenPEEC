@@ -259,7 +259,9 @@ typedef struct {
 	// 断面の寸法で書く形 (xsect.c が l / c / r / rs を作る)
 	int    nwx;                   // mtl_wire で与えた導体の数 (0 = 行列で書く形)
 	double wx[3 * MTL_MAXN];      // 中心 x, y と半径
-	int    ref;                   // 基準導体 : 1 = 地板 y = 0 / 2 = 丸線 / 3 = 円筒シールド
+	int    bar;                   // mtl_bar : 断面が矩形 (1)。bx を使う (nwx も n になる)
+	double bx[4 * (MTL_MAXN + 1)]; // 中心 x, y、幅、厚さ (最後は基準の角線)
+	int    ref;                   // 基準導体 : 4 = 角線 / 1 = 地板 y = 0 / 2 = 丸線 / 3 = 円筒シールド
 	double refp[3];               // 2 : x, y, r / 3 : 内半径、厚さ (0 = 省略)
 	int    skin;                  // mtl_skin : 1 = 直流から高周波まで厳密な Zs (xs_zs)
 	struct xskin_t *xk;           // その係数 (xsect.c が確保、xs_free で解放)
@@ -454,6 +456,7 @@ void mtl_modes(const mtl_t *e, double *tv, double *zm, double *td);
 
 // xsect.c
 const char *xs_matrices(mtl_t *e);
+const char *xs_bars(mtl_t *e);
 void xs_zs(const struct xskin_t *k, double f, d_complex_t *zs);
 void xs_free(struct xskin_t *k);
 

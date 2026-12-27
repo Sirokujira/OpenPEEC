@@ -7,7 +7,7 @@
 
 集中定数 MNA + 導体形状からの部分要素抽出 (インダクタンス L / 電位係数 P /
 抵抗 R) → 入力インピーダンス Zin(f)、Z / S 行列、電流・電荷分布、遠方界。
-集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) と、線路の誘電体の因果的な分散 (`tline_diel` / `mtl_diel`) も含む。
+集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線 / 角線の断面の寸法 `mtl_wire` / `mtl_bar`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) と、線路の誘電体の因果的な分散 (`tline_diel` / `mtl_diel`) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、390 判定)
+# 検証 (解析解・文献値との比較、396 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 390 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 396 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -65,7 +65,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) の結合 K / X、平面波の右辺と遠方界の傾斜関数の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
 | `src/mtl.c` | 多導体の伝送線路 (mtl) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
-| `src/xsect.c` | mtl の L / C / R / Rs 行列を丸線の断面の寸法から求める (多重極展開の 2 次元静電界) |
+| `src/xsect.c` | mtl の L / C / R / Rs 行列を断面の寸法から求める (丸線は多重極展開、角線は境界要素の 2 次元静電界) |
 | `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z / H / G パラメータ素子 (sparam) の読み込みと周波数補間 |
 | `src/vfit.c` | 有理関数近似 (vectfit → vfit.csv、Y の SPICE サブサーキット vfspice → vfit.cir、受動性の検査と受動化 vfpassive、vector fitting : 緩和版 + fast VF、Householder QR と Hessenberg + 複素 QR 法の固有値) |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式)、同軸の芯線・シールドの内部インピーダンス (`tline ... coax`) |
@@ -311,6 +311,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     (共役を落とすと L も Rs もずれる)。Rs は ∮ js_i js_j dl で、基準導体の分も足す。
     (`mtl wire L (exact)` / `mtl wire Rs (Wheeler)` / `mtl 3 wires L (CSM)` / `mtl 3 wires Rs (CSM)` /
     `mtl 3 wires L C` / `mtl section = matrices` / `mtl section guard`)
+    角線・箔 (`mtl_bar`) は辺ごとの境界要素。角の電荷密度は d^{-1/3} なので要素を角へ 5 乗で寄せ (強めると桁落ちで
+    壊れる)、Rs の ∮ js² は要素内の分布の補正と、ns / ns/2 の 2 格子からの -5/3 次の補外で求める。
+    (`mtl bar L R (exact)` / `mtl bar Rs (exact)` / `mtl bar strips (K/K')` / `mtl bar L C` / `mtl bar guard`)
     絶縁被覆 (`mtl_coat`) は多重極の半径を被覆の外半径に取り、反射係数 Γ_k を掛ける。C だけに
     効かせ、L と Rs は裸の断面で解く。
     (`mtl coat coax C and G` / `mtl coat limits` / `mtl coat C (CSM)` / `mtl coat G (CSM)` /
@@ -321,7 +324,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     (`mtl skin Zs (ODE)` / `mtl skin = tline coax` / `mtl skin dc limit` / `mtl skin HF limit` / `mtl skin guard`)
     損失のある線路の SPICE 出力 (`spice = 1 kmin 分割数`) は [Y/2] 線路h/2 [Z] 線路h/2 [Y] ... の対称な並び
     (2 次)。線路の側の C は f → ∞ の値、√s は R‖L、分散は R–C の対数間隔の和で、素子は正。
-    (`lossy line spice S` / `mtl spice guard` / `mtl shield leakage Zt`)
+    厳密な内部インピーダンス (`mtl_skin = 1` / `coax`) は Zs − jωL だけを RL 分枝に当てはめる (L は線路の側)。
+    (`lossy line spice S` / `exact line spice S` / `mtl spice guard` / `mtl shield leakage Zt`)
     `tline_diel` / `mtl_diel` は C(f) = C + Cd h(f)、h(f0) = −j (Cd = C tanδ、被覆込みなら材料ごとの重み付き)。
     損失だけでなく C の実部も動かす (片方だけだと因果的でない)。
     (`tline diel Zin (Debye)` / `mtl diel with coats` / `tline diel causality` / `line diel guard`)

@@ -231,12 +231,19 @@ static int isposdef(int n, const double *a, int strict)
 const char *mtl_check(mtl_t *e)
 {
 	const int n = e->n;
+	if (e->bar) {
+		if (e->nwx > 0) return "mtl_bar cannot be combined with mtl_wire";
+		if (e->skin || (e->ncoat > 0)) return "mtl_bar cannot be combined with mtl_skin / mtl_coat";
+		if ((e->ref != 1) && (e->ref != 4)) return "mtl_bar needs mtl_ref = plane or bar";
+		e->nwx = n;
+	}
+	else if (e->ref == 4) return "mtl_ref = bar needs mtl_bar";
 	if ((e->nwx > 0) || (e->ref > 0)) {
 		if (e->nwx == 0) return "mtl_ref needs mtl_wire";
 		if (e->ref == 0) return "mtl_wire needs mtl_ref";
 		if (e->setl || e->setc) return "mtl_wire cannot be combined with mtl_l / mtl_c";
 		if (e->setr && (e->sig > 0)) return "mtl_sigma cannot be combined with mtl_r / mtl_rs";
-		const char *msg = xs_matrices(e);
+		const char *msg = e->bar ? xs_bars(e) : xs_matrices(e);
 		if (msg != NULL) return msg;
 		e->setl = e->setc = 1;
 	}

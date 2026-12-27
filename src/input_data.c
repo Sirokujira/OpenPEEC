@@ -432,18 +432,32 @@ int input_data(FILE *fp, peec_t *p)
 			for (int i = 0; i < 3 * e->n; i++) e->wx[i] = atof(token[2 + i]);
 			e->nwx = e->n;
 		}
+		else if (!strcmp(strkey, "mtl_bar")) {
+			// mtl_bar = x1 y1 w1 t1 [x2 y2 w2 t2 ...] (信号導体の断面が矩形。x 方向の幅 w、y 方向の厚さ t)
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			if ((e == NULL) || (ntoken != 2 + (4 * e->n))) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			for (int i = 0; i < 4 * e->n; i++) e->bx[i] = atof(token[2 + i]);
+			e->bar = 1;
+		}
 		else if (!strcmp(strkey, "mtl_ref")) {
-			// mtl_ref = plane / wire x y r / shield R [厚さ] (基準導体)
+			// mtl_ref = plane / wire x y r / shield R [厚さ] / bar x y w t (基準導体)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
 			const int ref = (!strcmp(token[2], "plane") && (ntoken == 3)) ? 1 :
 			                (!strcmp(token[2], "wire") && (ntoken == 6)) ? 2 :
-			                (!strcmp(token[2], "shield") && ((ntoken == 4) || ((ntoken == 5) && (atof(token[4]) > 0)))) ? 3 : 0;
+			                (!strcmp(token[2], "shield") && ((ntoken == 4) || ((ntoken == 5) && (atof(token[4]) > 0)))) ? 3 :
+			                (!strcmp(token[2], "bar") && (ntoken == 7)) ? 4 : 0;
 			if ((e == NULL) || (ref == 0)) {
 				printf(errfmt2, strkey);
 				return 1;
 			}
 			e->ref = ref;
-			for (int i = 3; i < ntoken; i++) e->refp[i - 3] = atof(token[i]);
+			for (int i = 3; i < ntoken; i++) {
+				if (ref == 4) e->bx[(4 * e->n) + i - 3] = atof(token[i]);
+				else e->refp[i - 3] = atof(token[i]);
+			}
 		}
 		else if (!strcmp(strkey, "mtl_er") || !strcmp(strkey, "mtl_sigma")) {
 			// mtl_er = εr / mtl_sigma = σ [σ基準]

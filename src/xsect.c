@@ -546,6 +546,169 @@ const char *xs_matrices(mtl_t *e)
 	return msg;
 }
 
+/*
+断面が矩形の導体 (mtl_bar) の L / C / R / Rs
+
+各辺を要素に分け、要素ごとに一定の線電荷密度 σ で、中点の電位 p = -Σ σ ∫ ln r dl が導体ごとに一定になる
+ように解く (地板は鏡像、角線の基準は電荷 -1)。角の電荷密度は d^{-1/3} (外角 270 度) で発散するので、
+要素の端を角に向かって 5 乗で寄せる。
+
+Rs の ∮ js^2 dl は、要素の平均電荷密度の 2 乗だけだと角の近くで小さく出る。角からの距離 d1 - d2 の要素で
+密度が d^{-1/3} に従うときの比
+
+  (∫ d^{-2/3} dd) (d2 - d1)/(∫ d^{-1/3} dd)^2 = (4/3) (d2^{1/3} - d1^{1/3})(d2 - d1)/(d2^{2/3} - d1^{2/3})^2
+
+を掛けて直す (角に接する要素で 4/3、離れると 1)。残る誤差は角の近くの要素から来て、要素数の -5/3 乗
+(寄せ方 5 × 特異性の積分 1/3) で減るので、要素数 ns と ns/2 の結果から補外する。
+*/
+typedef struct {
+	double x1, y1, x2, y2, len;
+	double k;                     // js^2 の補正
+	int    c;                     // 導体
+} bel_t;
+
+// -∫ ln r dl (要素 b の上の一定の密度)。点 (x, y)
+static double bel_pot(const bel_t *b, double x, double y)
+{
+	const double tx = (b->x2 - b->x1) / b->len, ty = (b->y2 - b->y1) / b->len;
+	const double u1 = ((b->x1 - x) * tx) + ((b->y1 - y) * ty), u2 = u1 + b->len;
+	const double h = fabs(((b->x1 - x) * ty) - ((b->y1 - y) * tx));
+	const double r1 = (u1 * u1) + (h * h), r2 = (u2 * u2) + (h * h);
+	double t = b->len;
+	if (r2 > 0) t -= 0.5 * u2 * log(r2);
+	if (r1 > 0) t += 0.5 * u1 * log(r1);
+	if (h > 0) t -= h * (atan(u2 / h) - atan(u1 / h));
+	return t;
+}
+
+// 1 辺 ns 要素で電位の行列 pp と Rs の行列 rs を求める
+static int bar_solve(const mtl_t *e, int ns, double *pp, double *rs)
+{
+	const int n = e->n, nc = n + (e->ref == 4), pl = (e->ref == 1);
+	const int nb = 4 * ns * nc, nu = nb + nc;
+	bel_t *b = (bel_t *)malloc((size_t)nb * sizeof(bel_t));
+	for (int c = 0, m = 0; c < nc; c++) {
+		const double *q = &e->bx[4 * c];
+		const double hx[4] = {-0.5, 0.5, 0.5, -0.5}, hy[4] = {-0.5, -0.5, 0.5, 0.5};
+		for (int s = 0; s < 4; s++) {
+			const double ax = q[0] + (hx[s] * q[2]), ay = q[1] + (hy[s] * q[3]);
+			const double dx = (hx[(s + 1) % 4] - hx[s]) * q[2], dy = (hy[(s + 1) % 4] - hy[s]) * q[3];
+			const double ls = fabs(dx) + fabs(dy);
+			for (int k = 0; k < ns; k++, m++) {
+				// 近い方の角からの距離 (辺の長さを 1 とする)
+				const int k1 = (k < ns / 2) ? k : (ns - 1 - k);
+				const double d1 = 0.5 * pow(k1 / (0.5 * ns), 5), d2 = 0.5 * pow((k1 + 1) / (0.5 * ns), 5);
+				const double t1 = (k < ns / 2) ? d1 : (1 - d2), t2 = (k < ns / 2) ? d2 : (1 - d1);
+				const double w = cbrt(d2) * cbrt(d2) - cbrt(d1) * cbrt(d1);
+				b[m].x1 = ax + (t1 * dx);
+				b[m].y1 = ay + (t1 * dy);
+				b[m].x2 = ax + (t2 * dx);
+				b[m].y2 = ay + (t2 * dy);
+				b[m].len = (d2 - d1) * ls;
+				b[m].k = (4.0 / 3) * (cbrt(d2) - cbrt(d1)) * (d2 - d1) / (w * w);
+				b[m].c = c;
+			}
+		}
+	}
+	double *a = (double *)calloc((size_t)nu * nu, sizeof(double));
+	double *x = (double *)calloc((size_t)nu * n, sizeof(double));
+	int err = 0;
+	// 未知数 : 要素の電荷 (密度 x 長さ) と導体の電位
+	for (int i = 0; i < nb; i++) {
+		const double xm = 0.5 * (b[i].x1 + b[i].x2), ym = 0.5 * (b[i].y1 + b[i].y2);
+		double *ai = &a[(size_t)i * nu];
+		for (int j = 0; j < nb; j++) {
+			ai[j] = bel_pot(&b[j], xm, ym) / b[j].len;
+			if (pl) ai[j] -= bel_pot(&b[j], xm, -ym) / b[j].len;
+		}
+		ai[nb + b[i].c] = -1;
+		a[((size_t)(nb + b[i].c) * nu) + i] = 1;
+	}
+	for (int j = 0; j < n; j++) {
+		x[((size_t)(nb + j) * n) + j] = 1;
+		if (!pl) x[((size_t)(nb + n) * n) + j] = -1;
+	}
+	if (rsolve(nu, a, n, x)) err = 1;
+	for (int i = 0; !err && (i < n); i++) {
+		for (int j = 0; j < n; j++) {
+			pp[(i * n) + j] = x[((size_t)(nb + i) * n) + j] - (pl ? 0 : x[((size_t)(nb + n) * n) + j]);
+		}
+	}
+	for (int i = 0; !err && (i < n); i++) {
+		for (int j = 0; j <= i; j++) {
+			pp[(i * n) + j] = pp[(j * n) + i] = 0.5 * (pp[(i * n) + j] + pp[(j * n) + i]);
+		}
+	}
+	if (!err && (e->sig > 0)) {
+		for (int i = 0; i < n; i++) {
+			for (int j = 0; j < n; j++) {
+				double t = 0;
+				for (int m = 0; m < nb; m++) {
+					const double ks = sqrt(PI * MU0 / ((b[m].c < n) ? e->sig : e->sigr));
+					t += ks * b[m].k * x[((size_t)m * n) + i] * x[((size_t)m * n) + j] / b[m].len;
+				}
+				if (pl) {
+					// 地板 : 高さ y1、y2 の線電流の対の ∫ js1 js2 dx = (y1 + y2)/(π (dx^2 + (y1 + y2)^2))
+					double u = 0;
+					for (int m = 0; m < nb; m++) {
+						const double xm = 0.5 * (b[m].x1 + b[m].x2), ym = 0.5 * (b[m].y1 + b[m].y2);
+						for (int k = 0; k < nb; k++) {
+							const double dx = xm - (0.5 * (b[k].x1 + b[k].x2)), h = ym + (0.5 * (b[k].y1 + b[k].y2));
+							u += x[((size_t)m * n) + i] * x[((size_t)k * n) + j] * h / ((dx * dx) + (h * h));
+						}
+					}
+					t += sqrt(PI * MU0 / e->sigr) * u / PI;
+				}
+				rs[(i * n) + j] = t;
+			}
+		}
+		for (int i = 0; i < n; i++) {
+			for (int j = 0; j < i; j++) rs[(i * n) + j] = rs[(j * n) + i] = 0.5 * (rs[(i * n) + j] + rs[(j * n) + i]);
+		}
+	}
+	free(b);
+	free(a);
+	free(x);
+	return err;
+}
+
+const char *xs_bars(mtl_t *e)
+{
+	const int n = e->n, nc = n + (e->ref == 4), pl = (e->ref == 1);
+	for (int c = 0; c < nc; c++) {
+		const double *b = &e->bx[4 * c];
+		if (!(b[2] > 0) || !(b[3] > 0)) return "mtl_bar / mtl_ref : width and thickness must be > 0";
+		if (pl && !(b[1] > 0.5 * b[3])) return "mtl_bar : a bar touches the ground plane (y = 0)";
+		for (int d = 0; d < c; d++) {
+			const double *a = &e->bx[4 * d];
+			if ((fabs(a[0] - b[0]) < 0.5 * (1 + 1e-9) * (a[2] + b[2])) && (fabs(a[1] - b[1]) < 0.5 * (1 + 1e-9) * (a[3] + b[3]))) return "mtl_bar : bars overlap";
+		}
+	}
+	// 1 辺の要素数 (4 の倍数)。導体が多いときは減らして連立方程式を 1300 元以下にする
+	int ns = 4 * (80 / nc);
+	if (ns > 80) ns = 80;
+	double *pp = (double *)malloc((size_t)3 * n * n * sizeof(double));
+	double *w = &pp[n * n], *rs2 = &pp[2 * n * n];
+	const char *msg = NULL;
+	if (bar_solve(e, ns / 2, w, rs2) || bar_solve(e, ns, pp, e->rs)) msg = "mtl_bar : singular cross-section problem";
+	for (int k = 0; (msg == NULL) && (k < n * n); k++) {
+		e->l[k] = MU0 / (2 * PI) * pp[k];
+		if (e->sig > 0) {
+			e->rs[k] += (e->rs[k] - rs2[k]) / (pow(2, 5.0 / 3) - 1);
+			if (!pl) e->r[k] = 1 / (e->sigr * e->bx[(4 * n) + 2] * e->bx[(4 * n) + 3]);
+			if ((k % (n + 1)) == 0) e->r[k] += 1 / (e->sig * e->bx[(4 * (k / n)) + 2] * e->bx[(4 * (k / n)) + 3]);
+		}
+	}
+	if ((msg == NULL) && xs_cap(n, e->er, pp, w, e->c)) msg = "mtl_bar : singular cross-section problem";
+	for (int i = 0; (msg == NULL) && (i < n); i++) {
+		for (int j = 0; j < n; j++) {
+			if ((i != j) && (e->c[(i * n) + j] > 0) && (e->c[(i * n) + j] < 1e-6 * e->c[(i * n) + i])) e->c[(i * n) + j] = 0;
+		}
+	}
+	free(pp);
+	return msg;
+}
+
 // Gauss-Legendre 8 点 (正の側の 4 点)
 static const double GLX[4] = {0.18343464249564980, 0.52553240991632899, 0.79666647741362674, 0.96028985649753623};
 static const double GLW[4] = {0.36268378337836198, 0.31370664587788729, 0.22238103445337447, 0.10122853629037626};

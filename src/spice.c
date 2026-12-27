@@ -47,15 +47,142 @@ static void nodename(int id, char *buf, size_t n)
   sqrt(s) = 1/π ∫ s/(s + x) sqrt(x) dt,  x = e^t           -> R と L の並列の直列 (両端の外側は等比級数の和で R と L 1 個ずつ)
   ln((w2 + s)/(w1 + s)) = ∫ x/(x + s) dt  (w1 < x < w2)    -> R と C の直列の並列
 
+厳密な内部インピーダンスを持つ線路 (mtl_skin = 1、tline ... coax) は Zi(f) = Zs(f) - jωL (L = 外部インダクタンス) を
+
+  Zi_ij(s) = a0 + a1 s + Σ_k b_k s/(s + x_k)        (x_k は対数間隔に固定、係数は行列の要素ごとの最小二乗)
+
+に当てはめて書く。掃引の下端の 1/100 から上端の 10 倍までを合わせる。
+
 行列 (導体間の結合) は、電流 I_j の写しを流したスカラーの 1 端子対の電圧を、E で R_ij / Rs_ij 倍して足す。
 */
 #define SP_PER_DECADE 2         // 分枝の数 (10 倍あたり)
+#define SP_MAXFIT 40            // 内部インピーダンスの当てはめの項の数の上限
 
 typedef struct {
 	FILE *fp;
 	int  id;                      // 素子・節点の番号
 	double w1, w2;                // 表皮効果の分枝の範囲 [rad/s]
+	int    nfit;                  // 内部インピーダンスの当てはめの項の数 (0 = 使わない)
+	double xf[SP_MAXFIT];         // 極 x_k (0 番と 1 番は a0 と a1)
+	double fit[MTL_MAXN * MTL_MAXN * SP_MAXFIT];
 } splossy_t;
+
+// 基底 q の値 (s = jw)
+static d_complex_t fit_base(const splossy_t *o, int q, double w)
+{
+	if (q == 0) return d_complex(1, 0);
+	if (q == 1) return d_complex(0, w / o->w2);
+	const double x = o->xf[q], d = (w * w) + (x * x);
+	return d_complex(w * w / d, w * x / d);
+}
+
+// 内部インピーダンス Zi(f) = Zs - jωL を当てはめる。t != NULL なら同軸 (n = 1)
+static void sp_fit(splossy_t *o, const peec_t *p, const mtl_t *e, const tline_t *t)
+{
+	const int n = e->n, nn = n * n;
+	const double fa = 0.01 * freq_at(p, 0), fb = 10 * freq_at(p, p->nfreq - 1);
+	const double dec = log10(fb / fa);
+	int nq = 2 + (int)ceil(SP_PER_DECADE * dec) + 1;
+	if (nq > SP_MAXFIT) nq = SP_MAXFIT;
+	const int nf = 4 * nq, nr = (2 * nf) + nq;             // 実部・虚部 + 正則化の行
+	d_complex_t *z = (d_complex_t *)malloc((size_t)nf * nn * sizeof(d_complex_t));
+	double *a = (double *)malloc((size_t)nr * nq * sizeof(double));
+	double *b = (double *)malloc((size_t)nr * sizeof(double));
+	double *r = (double *)malloc((size_t)nq * nq * sizeof(double));
+	o->nfit = nq;
+	o->xf[0] = o->xf[1] = 0;
+	for (int q = 2; q < nq; q++) o->xf[q] = 2 * PI * fa * pow(fb / fa, (double)(q - 2) / (nq - 3));
+	for (int k = 0; k < nf; k++) {
+		const double f = fa * pow(fb / fa, (double)k / (nf - 1));
+		if (t != NULL) z[k] = d_add(zint_core(t->ra, t->sigma, f), zint_tube(t->rb, t->rc, t->sigs, f));
+		else {
+			xs_zs(e->xk, f, &z[(size_t)k * nn]);
+			for (int m = 0; m < nn; m++) z[((size_t)k * nn) + m].i -= 2 * PI * f * e->l[m];
+		}
+	}
+	for (int m = 0; m < nn; m++) {
+		const int d1 = (m / n) * (n + 1), d2 = (m % n) * (n + 1);
+		// 重み = 1/sqrt(|Zii Zjj|)
+		for (int k = 0; k < nf; k++) {
+			const d_complex_t *zk = &z[(size_t)k * nn];
+			const double wt = 1 / sqrt(d_abs(zk[d1]) * d_abs(zk[d2]));
+			for (int q = 0; q < nq; q++) {
+				const d_complex_t v = d_rmul(wt, fit_base(o, q, 2 * PI * fa * pow(fb / fa, (double)k / (nf - 1))));
+				a[(2 * k * nq) + q] = v.r;
+				a[(((2 * k) + 1) * nq) + q] = v.i;
+			}
+			b[2 * k] = wt * zk[m].r;
+			b[(2 * k) + 1] = wt * zk[m].i;
+		}
+		// 列を規格化し、修正 Gram-Schmidt (2 回) で QR にする
+		double sc[SP_MAXFIT];
+		for (int q = 0; q < nq; q++) {
+			double t2 = 0;
+			for (int i = 0; i < 2 * nf; i++) t2 += a[(i * nq) + q] * a[(i * nq) + q];
+			sc[q] = 1 / sqrt(t2);
+			for (int i = 0; i < 2 * nf; i++) a[(i * nq) + q] *= sc[q];
+			for (int i = 0; i < nq; i++) a[(((2 * nf) + i) * nq) + q] = (i == q) ? 1e-8 : 0;
+			b[(2 * nf) + q] = 0;
+		}
+		memset(r, 0, (size_t)nq * nq * sizeof(double));
+		double *c = &o->fit[m * SP_MAXFIT];
+		for (int q = 0; q < nq; q++) {
+			for (int pass = 0; pass < 2; pass++) {
+				for (int j = 0; j < q; j++) {
+					double t2 = 0;
+					for (int i = 0; i < nr; i++) t2 += a[(i * nq) + j] * a[(i * nq) + q];
+					r[(j * nq) + q] += t2;
+					for (int i = 0; i < nr; i++) a[(i * nq) + q] -= t2 * a[(i * nq) + j];
+				}
+			}
+			double t2 = 0;
+			for (int i = 0; i < nr; i++) t2 += a[(i * nq) + q] * a[(i * nq) + q];
+			t2 = sqrt(t2);
+			r[(q * nq) + q] = t2;
+			c[q] = 0;
+			for (int i = 0; i < nr; i++) {
+				a[(i * nq) + q] /= t2;
+				c[q] += a[(i * nq) + q] * b[i];
+			}
+			for (int i = 0; i < nr; i++) b[i] -= c[q] * a[(i * nq) + q];
+		}
+		for (int q = nq - 1; q >= 0; q--) {
+			for (int j = q + 1; j < nq; j++) c[q] -= r[(q * nq) + j] * c[j];
+			c[q] /= r[(q * nq) + q];
+		}
+		for (int q = 0; q < nq; q++) c[q] *= sc[q];
+	}
+	free(z);
+	free(a);
+	free(b);
+	free(r);
+}
+
+// 当てはめた内部インピーダンスの直列 (h 倍)
+static void sp_series_fit(splossy_t *o, int n, double h, char na[][32], char nb[][32])
+{
+	const int u = ++o->id;
+	for (int j = 0; j < n; j++) {
+		for (int q = 0; q < o->nfit; q++) {
+			// ZH の電圧 = 基底 q × I_j
+			fprintf(o->fp, "FH%d_%d_%d 0 ZH%d_%d_%d VL%d_%d 1\n", u, j + 1, q, u, j + 1, q, u, j + 1);
+			if (q != 1) fprintf(o->fp, "RH%d_%d_%d ZH%d_%d_%d 0 1\n", u, j + 1, q, u, j + 1, q);
+			if (q != 0) fprintf(o->fp, "LH%d_%d_%d ZH%d_%d_%d 0 %.16e\n", u, j + 1, q, u, j + 1, q, 1 / ((q == 1) ? o->w2 : o->xf[q]));
+		}
+	}
+	for (int i = 0; i < n; i++) {
+		int m = 0;
+		fprintf(o->fp, "VL%d_%d %s ZL%d_%d_0 0\n", u, i + 1, na[i], u, i + 1);
+		for (int j = 0; j < n; j++) {
+			for (int q = 0; q < o->nfit; q++) {
+				fprintf(o->fp, "EL%d_%d_%d ZL%d_%d_%d ZL%d_%d_%d ZH%d_%d_%d 0 %.16e\n", u, i + 1, m + 1, u, i + 1, m, u, i + 1, m + 1,
+					u, j + 1, q, h * o->fit[(((i * n) + j) * SP_MAXFIT) + q]);
+				m++;
+			}
+		}
+		fprintf(o->fp, "VK%d_%d ZL%d_%d_%d %s 0\n", u, i + 1, u, i + 1, m, nb[i]);
+	}
+}
 
 static int lossy(const mtl_t *e)
 {
@@ -198,7 +325,8 @@ static void sp_lossy(splossy_t *o, const mtl_t *e, int ns)
 			else snprintf(c[i], sizeof(c[i]), "ZC%d_%d", u, i + 1);
 		}
 		sp_ideal(o, &t, a, ra, b1, "0");
-		sp_series(o, e, h, b1, b2);
+		if (o->nfit > 0) sp_series_fit(o, n, h, b1, b2);
+		else sp_series(o, e, h, b1, b2);
 		sp_ideal(o, &t, b2, "0", c, rc);
 		sp_shunt(o, e, last ? (0.5 * h) : h, c, rc);
 		memcpy(a, c, sizeof(a));
@@ -215,8 +343,7 @@ const char *spice_lines(const peec_t *p)
 			if (t->rlgc || (t->att != 1)) return "lossless tline (Z0 / delay)";
 		}
 		else {
-			if ((t->att != 1) || (t->rlgc == 2)) return "tline as Z0 / delay (no constant attenuation) or rlgc";
-			if (t->rlgc && (t->rs > 0) && !t->rsx) return "the internal inductance (the last word of tline rlgc = 1) with skin effect";
+			if ((t->rlgc == 1) && (t->rs > 0) && !t->rsx) return "the internal inductance (the last word of tline rlgc = 1) with skin effect";
 			if (t->rlgc && (t->tand > 0) && !(t->fd[0] > 0)) return "tline_diel with tan(delta)";
 		}
 	}
@@ -226,7 +353,6 @@ const char *spice_lines(const peec_t *p)
 			if (lossy(e)) return "lossless mtl (no mtl_r / mtl_rs / mtl_g / mtl_tand / mtl_sigma) or the number of line sections (spice = 1 kmin sections)";
 		}
 		else {
-			if (e->skin) return "mtl_skin = 0";
 			if ((e->tand + e->tandc > 0) && !(e->fd[0] > 0)) return "mtl_diel with mtl_tand";
 		}
 	}
@@ -364,14 +490,22 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 	lo.w2 = 2 * PI * 100 * freq_at(p, p->nfreq - 1);
 	for (int i = 0; i < p->ntl; i++) {
 		const tline_t *t = &p->tl[i];
-		if (t->rlgc) {
-			// 導体 1 本の mtl として書く
+		if (t->rlgc || (t->att != 1)) {
+			// 導体 1 本の mtl として書く。一定減衰は R = Z0 α、G = α/Z0 の無ひずみ線路 (α = 片道の減衰 [Np]、長さ 1 とする)
 			double m[6] = {t->l, t->c, t->r, t->rs, t->g, 0};
+			if (!t->rlgc) {
+				const double al = -log(t->att);
+				m[0] = t->z0 * t->td;
+				m[1] = t->td / t->z0;
+				m[2] = t->z0 * al;
+				m[3] = 0;
+				m[4] = al / t->z0;
+			}
 			int nd[4] = {t->n1, t->n3, t->n2, t->n4};
 			mtl_t e;
 			memset(&e, 0, sizeof(e));
 			e.n = 1;
-			e.len = t->len;
+			e.len = t->rlgc ? t->len : 1;
 			e.l = &m[0];
 			e.c = &m[1];
 			e.r = &m[2];
@@ -382,6 +516,8 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 			memcpy(e.fd, t->fd, sizeof(e.fd));
 			e.node = nd;
 			fprintf(fp, "* tline %d : %d sections\n", i + 1, p->spsect);
+			lo.nfit = 0;
+			if (t->rlgc == 2) sp_fit(&lo, p, &e, t);
 			sp_lossy(&lo, &e, p->spsect);
 			continue;
 		}
@@ -397,6 +533,8 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 		const int n = e->n, bn = b1 + 1;
 		if (lossy(e)) {
 			fprintf(fp, "* mtl %d : %d sections\n", bn, p->spsect);
+			lo.nfit = 0;
+			if (e->xk != NULL) sp_fit(&lo, p, e, NULL);
 			sp_lossy(&lo, e, p->spsect);
 			continue;
 		}
