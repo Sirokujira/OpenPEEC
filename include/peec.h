@@ -271,6 +271,8 @@ typedef struct {
 	double tandc;                 // 被覆の tanδ の最大値 (tand と違う層があれば tand と違う値)
 	int    ntandl;                // mtl_tand に書いた層の tanδ の数
 	double tandl[MTL_MAXLAY];     // 層ごとの tanδ (mtl_tand の 2 個目から、省略した層は前の値と同じ)
+	double sub[3];                // mtl_sub : 地板の上の誘電体の層の厚さ (0 = 無い)、比誘電率、tanδ (mtl_bar だけ)
+	int    usecd;                 // 1 = 誘電損は材料ごとの重み付き (cd)、0 = C tanδ
 	double er, sig, sigr;         // 比誘電率、導電率 (信号導体、基準導体。0 = 損失なし)
 	int    off;                   // 端子電流の未知数の先頭 (端 1 が off + i、端 2 が off + n + i)
 } mtl_t;
@@ -512,6 +514,10 @@ double hmat_dense_mb(int n);
 
 // partial.c
 int    gp_nimg(const peec_t *p);                       // 鏡像の個数 2^ngp (2 GP_NSHIFT + 1) - 1 (平行な面が無ければ 2^ngp - 1)
+double gp_zcut(const peec_t *p);                       // 平行な 2 面 : 静的な鏡像の級数を切った高さ Z
+void   gp_mode(double D, double zc, double kw, double rho, double z, double zs, d_complex_t gd[3], d_complex_t gn[3]);
+void   gp_corr(const peec_t *p, int m, double kw, const double *x, const double *y, d_complex_t gd[4], d_complex_t gn[4]);
+d_complex_t gp_pair(const peec_t *p, const seg_t *s1, const seg_t *s2, const double *t1, const double *t2, double kw);
 double gp_sign(const peec_t *p, int m);                                  // 鏡像 m の電流・電荷の符号
 void   gp_pt(const peec_t *p, int m, double *x);        // 点 x を鏡像 m へ (その場で)
 void   gp_vec(const peec_t *p, int m, double *v);       // 方向 v を鏡像 m へ (その場で)

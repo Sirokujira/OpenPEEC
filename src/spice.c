@@ -284,7 +284,7 @@ static void sp_shunt(splossy_t *o, const mtl_t *e, double h, char na[][32], cons
 				const int q = (i * n) + k;
 				const double s = (i == j) ? 1 : -1;
 				g += s * e->g[q];
-				c += s * ((e->ncoat > 0) ? e->cd[q] : (e->c[q] * e->tand));
+				c += s * (e->usecd ? e->cd[q] : (e->c[q] * e->tand));
 			}
 			const char *b = (i == j) ? ref : na[j];
 			if (g != 0) fprintf(o->fp, "RG%d_%d_%d %s %s %.16e\n", u, i + 1, j + 1, na[i], b, 1 / (h * g));
@@ -306,7 +306,7 @@ static void sp_lossy(splossy_t *o, const mtl_t *e, int ns)
 	t.len = 0.5 * h;
 	t.c = cinf;
 	for (int q = 0; q < n * n; q++) {
-		cinf[q] = e->c[q] + ((e->fd[0] > 0) ? (diel_hinf(e->fd) * ((e->ncoat > 0) ? e->cd[q] : (e->c[q] * e->tand))) : 0);
+		cinf[q] = e->c[q] + ((e->fd[0] > 0) ? (diel_hinf(e->fd) * (e->usecd ? e->cd[q] : (e->c[q] * e->tand))) : 0);
 	}
 	// 節点 : a = 区間の左、b1 / b2 = Z の両側、c = 区間の右
 	char a[MTL_MAXN][32], b1[MTL_MAXN][32], b2[MTL_MAXN][32], c[MTL_MAXN][32], ra[32], rc[32];

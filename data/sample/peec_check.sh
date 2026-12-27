@@ -765,7 +765,7 @@ run gp2_far.peec
 chk "2 planes far = 1 plane" "$(getL)" "$(awk 'function g(d,   t) {t = 1 / d; return log(t + sqrt((t * t) + 1)) - sqrt(1 + (1 / (t * t))) + (1 / t)} BEGIN {printf "%.12g", 2e-7 * (g(1e-5) - g(0.02))}')" 2e-5
 gpbad=0
 for ed in 's/^groundplane = 0.025/groundplane = 0/' 's/^groundplane = 0.025/&\ngroundplane = 0.05/' 's/^groundplane = 0.025/groundplane = 0.009/' \
-          's/^node = 2 .*/node = 2 1 0 0.02/; s/1 0 0.01 1e-5/1 0 0.02 1e-5/' 's/^title = .*/&\ncapacitance = 1\nretardation = 1/'; do
+          's/^node = 2 .*/node = 2 1 0 0.02/; s/1 0 0.01 1e-5/1 0 0.02 1e-5/' 's/^title = .*/&\ncapacitance = 1\nretardation = 1\nfarfield = 6 8/'; do
 	sed "$ed" "$SRC/stripline_gp.peec" > "$WORK/gp_bad.peec"
 	(cd "$WORK" && "$PEEC" -n 1 gp_bad.peec > gp_bad.out 2>&1) && gpbad=1
 	grep -q '\*\*\*.*ground' "$WORK/gp_bad.out" || gpbad=1
@@ -3257,6 +3257,66 @@ else
 	status=1
 fi
 
+# (cl) 基板の上の配線 (mtl_sub)。mtl_sub.peec の先頭コメント (1) - (4)
+# mtlsub <mtl_bar> <mtl_sub> <mtl_er> <mtl_tand> : C と C tanδ (無ければ 0) を 1 行に
+mtlsub() {
+	printf 'OpenPEEC 1 0\ntitle = strip\nmtl = 1 0 0 1 3 2 4\nmtl_bar = %s\nmtl_ref = plane\n%s\nmtl_er = %s\nmtl_tand = %s\nport = 1 0 50\nport = 2 0 50\nfrequency = 1e6 1e6 0\nend\n' "$1" "$2" "$3" "$4" > "$WORK/mtl_one.peec"
+	[ "$5" = 1 ] && { sed 's/^mtl = .*/mtl = 1 0 0 1 3/; /^port = 2/d' "$WORK/mtl_one.peec" > "$WORK/mtl_one1.peec"; mv "$WORK/mtl_one1.peec" "$WORK/mtl_one.peec"; }
+	run mtl_one.peec
+	awk '$1 == "mtl_c" {c = $0} $1 == "C*tand" {t = $3} END {sub(/.*= /, "", c); printf "%s %s\n", c, t + 0}' "$log"
+}
+{
+	for w in 1e-3 3e-3; do for er in 1 4.4 10; do
+		echo "$w $er 0.01 0.02 $(mtlsub "0 1.000005e-3 $w 1e-8" "mtl_sub = 1e-3 $er 0.02" 1 0.01 1)"
+	done; done
+} > "$WORK/mtl_sub1.txt"
+mtlsub "0 1.1e-3 1e-3 0.2e-3 2e-3 1.4e-3 1e-3 0.2e-3" "mtl_sub = 1e-3 3" 3 0 > "$WORK/mtl_sub2.txt"
+mtlsub "0 1.1e-3 1e-3 0.2e-3 2e-3 1.4e-3 1e-3 0.2e-3" "" 3 0 >> "$WORK/mtl_sub2.txt"
+set -- $(awk '
+	function chk(k, a, b,   e) {e = (a / b) - 1; if (e < 0) e = -e; if (!(e <= mx[k])) mx[k] = e; nn[k]++}
+	# ∫ J_2i J_2j / (x (1 + er coth(2 x h/w))) dx を [0, 60] で求め、その先は漸近形 (±1/(π x²)) で足す
+	function setup(   i, m, k, x0, x1, t) {
+		G[1] = 0.1834346424956498; G[2] = 0.5255324099163290; G[3] = 0.7966664774136267; G[4] = 0.9602898564975363;
+		H[1] = 0.3626837833783620; H[2] = 0.3137066458778873; H[3] = 0.2223810344533745; H[4] = 0.1012285362903763;
+		np = 0; x0 = 0; x1 = 1e-5;
+		while (x0 < LIM) {
+			for (i = 1; i <= 4; i++) for (m = -1; m <= 1; m += 2) {X[++np] = ((x0 + x1) / 2) + (m * G[i] * (x1 - x0) / 2); W[np] = H[i] * (x1 - x0) / 2}
+			x0 = x1; x1 = (x1 < 1) ? (2 * x1) : (x1 + 1); if (x1 > LIM) x1 = LIM
+		}
+		for (i = 1; i <= np; i++) for (m = 0; m < NB; m++) {t = 0; for (k = 0; k < 100; k++) t += cos((2 * m * (k + 0.5) * PI / 100) - (X[i] * sin((k + 0.5) * PI / 100))); J[m,i] = t / 100}
+	}
+	function cap(w, er,   i, j, k, g, a, c, f) {
+		for (i = 0; i < NB; i++) {for (j = 0; j < NB; j++) a[i,j] = ((((i + j) % 2) ? -1 : 1) / (PI * LIM * (1 + er))); a[i,NB] = (i == 0) ? 1 : 0}
+		for (k = 1; k <= np; k++) {
+			g = 4 * X[k] * 1e-3 / w; g = (g > 600) ? 1 : ((1 + exp(-g)) / (1 - exp(-g))); g = W[k] / (X[k] * (1 + (er * g)));
+			for (i = 0; i < NB; i++) for (j = 0; j < NB; j++) a[i,j] += g * J[i,k] * J[j,k]
+		}
+		for (i = NB - 1; i > 0; i--) for (k = 0; k < i; k++) {f = a[k,i] / a[i,i]; for (j = 0; j <= NB; j++) a[k,j] -= f * a[i,j]}
+		return PI * 8.8541878128e-12 * a[0,NB] / a[0,0]
+	}
+	BEGIN {PI = 4 * atan2(1, 1); NB = 4; LIM = 60; setup(); mx[1] = mx[2] = mx[3] = 0}
+	NR == FNR {c = cap($1, $2); d = (cap($1, $2 * 1.001) - cap($1, $2 * 0.999)) / 0.002; chk(1, $5, c); chk(2, $6, ($3 * (c - d)) + ($4 * d)); next}
+	{for (i = 1; i <= 3; i++) if (FNR == 1) v[i] = $i; else chk(3, v[i], $i)}
+	END {printf "%d %.3e %d %.3e %d %.3e\n", nn[1], mx[1], nn[2], mx[2], nn[3], mx[3]}' "$WORK/mtl_sub1.txt" "$WORK/mtl_sub2.txt")
+tlok "microstrip C (spectral)" "$1" 6 "$2" 1e-4
+tlok "microstrip loss weight" "$3" 6 "$4" 2e-4
+tlok "microstrip er = air er" "$5" 3 "$6" 1e-8
+mtlbad=0
+cp "$SRC/mtl_sub.peec" "$WORK/"
+run mtl_sub.peec
+for ed in 's/^mtl_sub = .*/mtl_sub = 1.1e-3 4.4/' 's/^mtl_sub = .*/mtl_sub = 0 4.4/' 's/^mtl_sub = .*/mtl_sub = 1e-3 0.5/' 's/^mtl_sub = .*/mtl_sub = 1e-3/' 's/^mtl_ref = .*/mtl_ref = bar 0 3e-3 1e-3 1e-3/' \
+          's/^mtl_bar = .*/mtl_wire = 0 2e-3 1e-4 1e-3 2e-3 1e-4/'; do
+	sed "$ed" "$SRC/mtl_sub.peec" > "$WORK/mtl_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
+	grep -q '\*\*\*.*mtl' "$WORK/mtl_bad.out" || mtlbad=1
+done
+if [ "$mtlbad" = 0 ]; then
+	printf "%-24s -> OK (6/6 malformed inputs rejected)\n" "microstrip guard"
+else
+	printf "%-24s -> NG\n" "microstrip guard" >&2
+	status=1
+fi
+
 # (ch) シールドの伝達インピーダンスを mtl の行列で (mtl_shield.peec の先頭コメント)
 cp "$SRC/mtl_shield.peec" "$WORK/"
 run mtl_shield.peec
@@ -3268,6 +3328,95 @@ set -- $(mtlnum "$WORK/peec.s2p" | awk '{v[(NR - 1) % 9] = $1} (NR % 9) == 0 {
 	e = sqrt(((x + 0.001) ^ 2) + ((y + (w * 1e-10)) ^ 2)) / sqrt((0.001 ^ 2) + ((w * 1e-10) ^ 2)); if (!(e <= mx)) mx = e; n++
 } END {printf "%d %.3e\n", n, mx}')
 tlok "mtl shield leakage Zt" "$1" 4 "$2" 1e-3
+
+# 平行な 2 枚の地板 + 遅延 (plates_post.peec の先頭コメント (1) - (5))
+cp "$SRC/plates_post.peec" "$WORK/"
+run plates_post.peec
+cp "$WORK/near.csv" "$WORK/plates_near.csv"
+cat > "$WORK/plates.awk" <<'AWK'
+# Bessel 関数は積分表示の中点則 / 台形則で求める (コードの級数・漸近展開とは別)
+function sinh(x) {return (exp(x) - exp(-x)) / 2}
+function bj(n, x,   i, t, s) {s = 0; for (i = 0; i < 400; i++) {t = (i + 0.5) * PI / 400; s += cos((n * t) - (x * sin(t)))} return s / 400}
+function by(n, x,   i, t, s, v, u, w) {
+	s = 0; for (i = 0; i < 4000; i++) {t = (i + 0.5) * PI / 4000; s += sin((x * sin(t)) - (n * t))} s /= 4000;
+	w = 0; for (i = 0; i <= 1100; i++) {v = -6 + (i * 0.01); u = exp(v - exp(-v)); if (u > 30) break; if (x * sinh(u) < 200) w += (exp(n * u) + (((n % 2) ? -1 : 1) * exp(-n * u))) * exp(-x * sinh(u)) * u * (1 + exp(-v))}
+	return s - (w * 0.01 / PI)
+}
+# (ar + j ai) と b (J - jY) の相対誤差
+function rel(ar, ai, br, bi,   e) {return sqrt((((ar - br) ^ 2) + ((ai - bi) ^ 2)) / ((br * br) + (bi * bi)))}
+function upd(k, e) {if (!(e <= mx[k])) mx[k] = e; nn[k]++}
+BEGIN {FS = "[, \t]+"; PI = 4 * atan2(1, 1); C = 299792458; ETA = 4e-7 * PI * C; D = 0.01; A = 1e-4; mx[1] = mx[2] = 0; nn[1] = nn[2] = 0}
+FNR == 1 {nf++}
+(nf == 1) && ($1 ~ /^[0-9]/) {
+	k = 2 * PI * $1 / C; c = k * ETA * D / 4;
+	# 対称な 2 ポート : 偶奇モードの Z = 50 (1 + S)/(1 - S)
+	for (m = 0; m < 2; m++) {q = m ? -1 : 1; sr = $2 + (q * $4); si = $3 + (q * $5); d = ((1 - sr) ^ 2) + (si * si); zr[m] = 50 * (1 - (sr * sr) - (si * si)) / d; zi[m] = 100 * si / d}
+	upd(1, rel((zr[0] + zr[1]) / 2, (zi[0] + zi[1]) / 2, (c * bj(0, k * A)) + (D / (5.8e7 * PI * A * A)), -c * by(0, k * A)));
+	upd(1, rel((zr[0] - zr[1]) / 2, (zi[0] - zi[1]) / 2, c * bj(0, k * 0.03), -c * by(0, k * 0.03)));
+}
+(nf == 2) && ($1 ~ /^[0-9]/) {
+	k = 2 * PI * $1 / C; r = sqrt(5) * 0.01; j1 = bj(1, k * r); y1 = by(1, k * r);
+	upd(2, rel($9, $10, -k * ETA / 4 * bj(0, k * r), k * ETA / 4 * by(0, k * r)));
+	upd(2, rel($11, $12, k / 4 * y1 * 2 / sqrt(5), k / 4 * j1 * 2 / sqrt(5)));
+	upd(2, rel($13, $14, -k / 4 * y1 / sqrt(5), -k / 4 * j1 / sqrt(5)));
+}
+END {printf "%d %.3e %d %.3e\n", nn[1], mx[1], nn[2], mx[2]}
+AWK
+set -- $(awk -f "$WORK/plates.awk" "$WORK/peec.s2p" "$WORK/plates_near.csv")
+tlok "plates post Z (Hankel)" "$1" 10 "$2" 1e-3
+tlok "plates post E H" "$3" 15 "$4" 1e-3
+printf 'OpenPEEC 1 0\ntitle = short wires between plates\nretardation = 1\ngroundplane = 0\ngroundplane = 0.01\nnode = 1 0 0 0.003\nnode = 2 0.002 0 0.003\nnode = 3 0.001 0.002 0.004\nnode = 4 0.003 0.002 0.004\nresistor = 2 0 1e9\nresistor = 4 0 1e9\nwire = 0 0 0.003 0.002 0 0.003 1e-6 5.8e7 2\nwire = 0.001 0.002 0.004 0.003 0.002 0.004 1e-6 5.8e7 2\nport = 1 2 50\nport = 3 4 50\nfrequency = 1e10 2.5e10 1\nend\n' > "$WORK/plates_h.peec"
+run plates_h.peec
+set -- $(awk '
+	BEGIN {PI = 4 * atan2(1, 1); g[1] = 0.0694318442029737; g[2] = 0.3300094782075719; g[3] = 1 - g[2]; g[4] = 1 - g[1]; w[1] = w[4] = 0.1739274225687269; w[2] = w[3] = 0.3260725774312731; N = 3000; L = 0.002; mx = 0; n = 0}
+	$1 ~ /^[0-9]/ {
+		k = 2 * PI * $1 / 299792458; mr = mi = 0;
+		for (a = 1; a <= 4; a++) for (b = 1; b <= 4; b++) {
+			dx = 0.001 + (L * (g[b] - g[a]));
+			for (i = -N; i <= N; i++) {
+				t = ((i < 0) ? -i : i) / N; t = (t < 0.5) ? 1 : (cos(PI * (t - 0.5)) ^ 2);
+				for (q = 1; q >= -1; q -= 2) {r = sqrt((dx * dx) + 4e-6 + ((0.004 - (q * 0.003) - (0.02 * i)) ^ 2)); u = q * t * w[a] * w[b] * L * L / r; mr += u * cos(k * r); mi -= u * sin(k * r)}
+			}
+		}
+		# Z21 = jw 1e-7 (mr + j mi)
+		o = 2e-7 * PI * $1; er = -o * mi; ei = o * mr;
+		# Z21 = 2 z0 S21/((1 - S11)(1 - S22) - S12 S21)
+		ar = 1 - $2; ai = -$3; br = 1 - $8; bi = -$9;
+		dr = (ar * br) - (ai * bi) - (($4 * $6) - ($5 * $7)); di = (ar * bi) + (ai * br) - (($4 * $7) + ($5 * $6)); d = (dr * dr) + (di * di);
+		zr = 100 * (($4 * dr) + ($5 * di)) / d; zi = 100 * (($5 * dr) - ($4 * di)) / d;
+		e = sqrt((((zr - er) ^ 2) + ((zi - ei) ^ 2)) / ((er * er) + (ei * ei))); if (!(e <= mx)) mx = e; n++
+	}
+	END {printf "%d %.3e\n", n, mx}' "$WORK/peec.s2p")
+tlok "plates horizontal Z21" "$1" 2 "$2" 1e-4
+# plres <長さ> <分割数> <f1> <f2> : 1/4 波長共振の周波数と、そこでの |R|
+plres() {
+	printf 'OpenPEEC 1 0\ntitle = open line between plates\ncapacitance = 1\nretardation = 1\ngroundplane = 0\ngroundplane = 0.01\nnode = 1 0 0 0.004\nwire = 0 0 0.004 %s 0 0.004 1e-5 1e30 %d\nport = 1 0 50\nfrequency = %s %s 4\nend\n' "$1" "$2" "$3" "$4" > "$WORK/plates_r.peec"
+	run plates_r.peec
+	awk -F, '$1 == 1 {if ((n > 0) && (x < 0) && ($4 >= 0)) f0 = f - (x * ($2 - f) / ($4 - x)); f = $2; x = $4; r = ($3 < 0) ? -$3 : $3; if (r > rm) rm = r; n++} END {printf "%.12g %.3e\n", f0, rm}' "$csv"
+}
+set -- $(plres 0.1 20 7.47e8 7.51e8) $(plres 0.2 40 3.74e8 3.755e8)
+chk "plates TEM velocity" "$(awk -v a="$1" -v b="$3" 'BEGIN {printf "%.12g", ((b > 0) && (a > 0)) ? (0.4 / ((1 / b) - (1 / a))) : 0}')" 299792458 1e-3
+awk -v a="$2" -v b="$4" 'BEGIN {ok = (a <= 1e-3) && (b <= 1e-3); printf "%-24s |R| at resonance = %s / %s -> %s (<= 1e-3)\n", "plates no radiation", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1}' || status=1
+sed -e 's/ 1e30 40/ 1e30 150/' -e 's/^frequency.*/frequency = 3e8 3e8 0/' "$WORK/plates_r.peec" > "$WORK/plates_d.peec"
+run plates_d.peec
+plx=$(awk -F, 'NR == 2 {print $4}' "$csv")
+sed 's/^title = .*/&\ncompression = 1/' "$WORK/plates_d.peec" > "$WORK/plates_c.peec"
+run plates_c.peec
+chk "plates compress = dense" "$(awk -F, 'NR == 2 {print $4}' "$csv")" "$plx" 1e-5
+# (4) 低周波の遅延あり = 準静的 (L と近傍界)、上の地板の上の接線電界
+for r in 0 1; do
+	sed -e "s/^title = .*/&\ncapacitance = 1\nretardation = $r\nnearfield = 0.3 0.01 0.005 0.3 0.01 0.025 0 0 1/" -e '/^node = 2/d' -e 's/^port = .*/port = 1 0 50/' -e 's/^frequency.*/frequency = 1e5 1e5 0/' "$SRC/stripline_gp.peec" > "$WORK/plates_s$r.peec"
+	run plates_s$r.peec
+	getC > "$WORK/plates_s$r.txt"
+	cp "$WORK/near.csv" "$WORK/plates_s$r.csv"
+done
+set -- $(awk -F, 'function ab(x) {return (x < 0) ? -x : x}
+	FNR == 1 {nf++; next}
+	{for (i = 5; i <= 18; i++) v[nf,FNR,i] = $i}
+	END {mx = 0; for (r = 2; r <= 3; r++) for (i = 17; i <= 18; i++) {e = ab((v[1,r,i] / v[2,r,i]) - 1); if (!(e <= mx)) mx = e}
+		t = sqrt((v[1,3,5] ^ 2) + (v[1,3,6] ^ 2) + (v[1,3,7] ^ 2) + (v[1,3,8] ^ 2)) / v[1,3,17]; u = sqrt((v[2,3,5] ^ 2) + (v[2,3,6] ^ 2) + (v[2,3,7] ^ 2) + (v[2,3,8] ^ 2)) / v[2,3,17]; printf "%.3e %.3e\n", mx, (t > u) ? t : u}' "$WORK/plates_s0.csv" "$WORK/plates_s1.csv")
+tlok "plates low f = static" 4 4 "$1" 1e-4
+tlok "plates E tangential = 0" 2 2 "$2" 1e-4
 
 # (cg) 円筒・円錐台の面導体 (tube)。tube_dc.peec の先頭コメント (1) - (4)
 echo "--- curved surfaces (tube)"

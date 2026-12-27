@@ -157,6 +157,52 @@ static void nf_kernel(const nfq_t *q, int k, const double *pt, double kw,
 	}
 }
 
+// 平行な 2 枚の地板 + 遅延 : 導波モードの補正 (gpmode.c)。面に平行な電流と電荷は gd、垂直な電流は gn の核を使う
+static void nf_modes(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
+	const d_complex_t *cur0, const d_complex_t *chg, const double *pt,
+	double f, double kw, d_complex_t *ev, d_complex_t *hv)
+{
+	const double ca = 2 * PI * f * MU0 / (4 * PI), cq = 1 / (4 * PI * EPS0), ch = 1 / (4 * PI);
+	const int a = p->gpax[p->gppair];
+	d_complex_t gd[4], gn[4];
+	for (int m = 0; m < (1 << p->ngp); m++) {
+		if ((m >> p->gppair) & 1) continue;
+		const double sgn = gp_sign(p, m);
+		for (int k = 0; k < p->nseg; k++) {
+			const seg_t *s = &p->seg[k];
+			double tv[3];
+			for (int c = 0; c < 3; c++) tv[c] = (s->x2[c] - s->x1[c]) / s->len;
+			gp_vec(p, m, tv);
+			for (int i = qi->off[k]; i < qi->off[k + 1]; i++) {
+				gp_corr(p, m, kw, pt, &qi->px[3 * i], gd, gn);
+				const d_complex_t ic = d_rmul(sgn * qi->wt[i] / ((s->wid > 0) ? s->wid : 1), cur0[k]);
+				for (int c = 0; c < 3; c++) {
+					const d_complex_t *g = (c == a) ? gn : gd;
+					const d_complex_t u = d_rmul(ca * tv[c], d_mul(ic, g[0]));
+					ev[c] = d_add(ev[c], d_complex(u.i, -u.r));
+					// H = curl A : 成分 c の電流は c1 に -g[c2]、c2 に +g[c1] (t x (-grad G))
+					const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+					hv[c1] = d_sub(hv[c1], d_rmul(ch * tv[c], d_mul(ic, g[1 + c2])));
+					hv[c2] = d_add(hv[c2], d_rmul(ch * tv[c], d_mul(ic, g[1 + c1])));
+				}
+			}
+		}
+		if ((qc == NULL) || (chg == NULL)) continue;
+		for (int n = 0; n < p->ncell; n++) {
+			if (p->carea[n] <= 0) continue;
+			for (int e = p->csoff[n]; e < p->csoff[n + 1]; e++) {
+				const int h = p->csidx[e];
+				const double wn = (p->chg[h].wid > 0) ? (1 / p->chg[h].wid) : 1;
+				for (int i = qc->off[h]; i < qc->off[h + 1]; i++) {
+					gp_corr(p, m, kw, pt, &qc->px[3 * i], gd, gn);
+					const d_complex_t qs = d_rmul(sgn * cq * wn * qc->wt[i] / p->carea[n], chg[n]);
+					for (int c = 0; c < 3; c++) ev[c] = d_add(ev[c], d_mul(qs, gd[1 + c]));
+				}
+			}
+		}
+	}
+}
+
 // 観測点 1 点の E / H (散乱界)。cur[nseg] は区間電流、chg[ncell] はセル電荷
 // (NULL なら電荷項なし)。port #1 励振と平面波励振で共通。
 static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
@@ -176,6 +222,7 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 	for (int pass = 0; pass <= nimg; pass++) {
 		const int mir = pass;
 		const double sgn = (pass > 0) ? gp_sign(p, pass) : 1.0;
+		const double kwi = ((pass > 0) && (p->gppair >= 0)) ? 0 : kw;   // 平行な 2 面の鏡像は静的、残りは nf_modes()
 
 		// 電流セル : E の -j omega A 項と H
 		for (int k = 0; k < p->nseg; k++) {
@@ -188,12 +235,12 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 			if (mir) {
 				// 鏡像 : 幾何方向の反射 + 電流 (-1)^|m| 倍 (z 面 1 枚なら水平反転・垂直保存)
 				gp_vec(p, mir, tv);
-				if (sgn < 0) cur = d_rmul(-1, cur);
+				if (sgn != 1) cur = d_rmul(sgn, cur);      // 平行な 2 面では求積の重みも入る
 			}
 			// 幅の規格化 (不変条件 4) : 面セルは (1/wid) x 面積分 = 線積分
 			const d_complex_t ic = d_rmul((s->wid > 0) ? (1 / s->wid) : 1, cur);
 			d_complex_t gs, gv[3];
-			nf_kernel(qi, k, pt, kw, p, mir, NULL, 0, &gs, gv);
+			nf_kernel(qi, k, pt, kwi, p, mir, NULL, 0, &gs, gv);
 
 			const d_complex_t w = d_mul(ic, gs);
 			for (int c = 0; c < 3; c++) {
@@ -231,10 +278,10 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 					d_complex_t ic = cn;
 					if (mir) {
 						gp_vec(p, mir, ov);
-						if (sgn < 0) ic = d_rmul(-1, ic);
+						if (sgn != 1) ic = d_rmul(sgn, ic);
 					}
 					d_complex_t gs, gv[3];
-					nf_kernel(qc, h, pt, kw, p, mir, nd, s->len, &gs, gv);
+					nf_kernel(qc, h, pt, kwi, p, mir, nd, s->len, &gs, gv);
 					const d_complex_t w = d_mul(ic, gs);
 					for (int c = 0; c < 3; c++) {
 						const d_complex_t u = d_rmul(ca * ov[c], w);
@@ -253,14 +300,14 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 		for (int i = 0; i < p->ncell; i++) {
 			if (p->carea[i] <= 0) continue;
 			const d_complex_t qcell = chg[i];
-			const double scl = ((sgn < 0) ? -cq : cq) / p->carea[i];
+			const double scl = sgn * cq / p->carea[i];
 			for (int e = p->csoff[i]; e < p->csoff[i + 1]; e++) {
 				const int h = p->csidx[e];
 				const seg_t *s = &p->chg[h];
 				// サブセル電荷 = q_cell x len_h / carea (セル内一様密度)
 				const double wn = (s->wid > 0) ? (1 / s->wid) : 1;
 				d_complex_t gs, gv[3];
-				nf_kernel(qc, h, pt, kw, p, mir, NULL, 0, &gs, gv);
+				nf_kernel(qc, h, pt, kwi, p, mir, NULL, 0, &gs, gv);
 				const d_complex_t qs = d_rmul(scl * wn, qcell);
 				for (int c = 0; c < 3; c++) {
 					ev[c] = d_add(ev[c], d_mul(qs, gv[c]));
@@ -268,6 +315,7 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 			}
 		}
 	}
+	if ((p->gppair >= 0) && (kw > 0)) nf_modes(p, qi, qc, cur0, chg, pt, f, kw, ev, hv);
 }
 
 // 平面波の入射界 (地板があれば反射波も) を ev / hv に加える

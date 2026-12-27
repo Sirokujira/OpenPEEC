@@ -560,7 +560,16 @@ Rs の ∮ js^2 dl は、要素の平均電荷密度の 2 乗だけだと角の�
 
 を掛けて直す (角に接する要素で 4/3、離れると 1)。残る誤差は角の近くの要素から来て、要素数の -5/3 乗
 (寄せ方 5 × 特異性の積分 1/3) で減るので、要素数 ns と ns/2 の結果から補外する。
+
+基板 (mtl_sub、厚さ h、比誘電率 εs、上の媒質は εu) の上の線電荷の電位は、波数領域の反射係数
+
+  R = (K - e^{-2βh})/(1 - K e^{-2βh}) = K - (1 - K^2) Σ_{n>=1} K^{n-1} e^{-2nβh},   K = (εu - εs)/(εu + εs)
+
+の各項を高さ 2h - 2nh - y' の鏡像と読んで足す (係数の和は -1 = 地板で電荷が閉じる)。C だけに効かせ、L と Rs は
+基板の無い断面で解く。誘電損は Cd = tanδu (C - D) + tanδs D、D = εs ∂C/∂εs (C は ε の 1 次同次式)。
 */
+#define BAR_MAXIMG 400          // 基板の鏡像の数の上限
+
 typedef struct {
 	double x1, y1, x2, y2, len;
 	double k;                     // js^2 の補正
@@ -582,8 +591,23 @@ static double bel_pot(const bel_t *b, double x, double y)
 }
 
 // 1 辺 ns 要素で電位の行列 pp と Rs の行列 rs を求める
-static int bar_solve(const mtl_t *e, int ns, double *pp, double *rs)
+// es > 0 なら基板 (比誘電率 es) の上の電位だけを求める (rs は使わない)
+static int bar_solve(const mtl_t *e, int ns, double es, double *pp, double *rs)
 {
+	double kc[BAR_MAXIMG + 1];
+	int nim = 0;
+	if (es > 0) {
+		const double kr = (e->er - es) / (e->er + es);
+		double t = 1 - (kr * kr), rest = 1 + kr;     // rest = 残りの係数の和
+		kc[0] = -kr;
+		while (nim < BAR_MAXIMG) {
+			kc[++nim] = t;
+			rest -= t;
+			t *= kr;
+			if (fabs(rest) < 1e-8) break;
+		}
+		kc[nim] += rest;
+	}
 	const int n = e->n, nc = n + (e->ref == 4), pl = (e->ref == 1);
 	const int nb = 4 * ns * nc, nu = nb + nc;
 	bel_t *b = (bel_t *)malloc((size_t)nb * sizeof(bel_t));
@@ -619,7 +643,22 @@ static int bar_solve(const mtl_t *e, int ns, double *pp, double *rs)
 		double *ai = &a[(size_t)i * nu];
 		for (int j = 0; j < nb; j++) {
 			ai[j] = bel_pot(&b[j], xm, ym) / b[j].len;
-			if (pl) ai[j] -= bel_pot(&b[j], xm, -ym) / b[j].len;
+			if (es > 0) {
+				for (int m = 0; m <= nim; m++) {
+					const double yo = (2 * e->sub[0] * (1 - m)) - ym;
+					const double dy = 0.5 * (b[j].y1 + b[j].y2) - yo;
+					if (kc[m] == 0) continue;
+					if (dy < 8 * b[j].len) ai[j] -= kc[m] * bel_pot(&b[j], xm, yo) / b[j].len;
+					else {
+						// 遠い鏡像は 2 点の Gauss 求積
+						const double g = 0.5 / sqrt(3);
+						const double x1 = ((0.5 - g) * b[j].x1) + ((0.5 + g) * b[j].x2) - xm, y1 = ((0.5 - g) * b[j].y1) + ((0.5 + g) * b[j].y2) - yo;
+						const double x2 = ((0.5 + g) * b[j].x1) + ((0.5 - g) * b[j].x2) - xm, y2 = ((0.5 + g) * b[j].y1) + ((0.5 - g) * b[j].y2) - yo;
+						ai[j] += kc[m] * 0.25 * log(((x1 * x1) + (y1 * y1)) * ((x2 * x2) + (y2 * y2)));
+					}
+				}
+			}
+			else if (pl) ai[j] -= bel_pot(&b[j], xm, -ym) / b[j].len;
 		}
 		ai[nb + b[i].c] = -1;
 		a[((size_t)(nb + b[i].c) * nu) + i] = 1;
@@ -639,7 +678,7 @@ static int bar_solve(const mtl_t *e, int ns, double *pp, double *rs)
 			pp[(i * n) + j] = pp[(j * n) + i] = 0.5 * (pp[(i * n) + j] + pp[(j * n) + i]);
 		}
 	}
-	if (!err && (e->sig > 0)) {
+	if (!err && (rs != NULL) && (e->sig > 0)) {
 		for (int i = 0; i < n; i++) {
 			for (int j = 0; j < n; j++) {
 				double t = 0;
@@ -679,6 +718,7 @@ const char *xs_bars(mtl_t *e)
 		const double *b = &e->bx[4 * c];
 		if (!(b[2] > 0) || !(b[3] > 0)) return "mtl_bar / mtl_ref : width and thickness must be > 0";
 		if (pl && !(b[1] > 0.5 * b[3])) return "mtl_bar : a bar touches the ground plane (y = 0)";
+		if ((e->sub[0] > 0) && (b[1] - (0.5 * b[3]) < e->sub[0] * (1 - 1e-9))) return "mtl_bar : a bar must lie on or above the substrate (mtl_sub)";
 		for (int d = 0; d < c; d++) {
 			const double *a = &e->bx[4 * d];
 			if ((fabs(a[0] - b[0]) < 0.5 * (1 + 1e-9) * (a[2] + b[2])) && (fabs(a[1] - b[1]) < 0.5 * (1 + 1e-9) * (a[3] + b[3]))) return "mtl_bar : bars overlap";
@@ -690,7 +730,7 @@ const char *xs_bars(mtl_t *e)
 	double *pp = (double *)malloc((size_t)3 * n * n * sizeof(double));
 	double *w = &pp[n * n], *rs2 = &pp[2 * n * n];
 	const char *msg = NULL;
-	if (bar_solve(e, ns / 2, w, rs2) || bar_solve(e, ns, pp, e->rs)) msg = "mtl_bar : singular cross-section problem";
+	if (bar_solve(e, ns / 2, 0, w, rs2) || bar_solve(e, ns, 0, pp, e->rs)) msg = "mtl_bar : singular cross-section problem";
 	for (int k = 0; (msg == NULL) && (k < n * n); k++) {
 		e->l[k] = MU0 / (2 * PI) * pp[k];
 		if (e->sig > 0) {
@@ -699,7 +739,23 @@ const char *xs_bars(mtl_t *e)
 			if ((k % (n + 1)) == 0) e->r[k] += 1 / (e->sig * e->bx[(4 * (k / n)) + 2] * e->bx[(4 * (k / n)) + 3]);
 		}
 	}
+	if ((msg == NULL) && (e->sub[0] > 0)) {
+		// 基板込みの C と、εs の中心差分から誘電損の重み
+		const double es = e->sub[1], h = 1e-3;
+		if (bar_solve(e, ns, es, pp, NULL)) msg = "mtl_bar : singular cross-section problem";
+		if ((msg == NULL) && ((e->tand > 0) || (e->sub[2] > 0))) {
+			double *cp = (double *)malloc((size_t)2 * n * n * sizeof(double));
+			for (int m = 0; m < 2; m++) {
+				if (bar_solve(e, ns / 2, es * (m ? (1 + h) : (1 - h)), rs2, NULL) || xs_cap(n, e->er, rs2, w, &cp[m * n * n])) msg = "mtl_bar : singular cross-section problem";
+			}
+			for (int k = 0; k < n * n; k++) e->cd[k] = (e->sub[2] - e->tand) * (cp[(n * n) + k] - cp[k]) / (2 * h);
+			free(cp);
+		}
+	}
 	if ((msg == NULL) && xs_cap(n, e->er, pp, w, e->c)) msg = "mtl_bar : singular cross-section problem";
+	if (e->sub[0] > 0) {
+		for (int k = 0; k < n * n; k++) e->cd[k] += e->tand * e->c[k];
+	}
 	for (int i = 0; (msg == NULL) && (i < n); i++) {
 		for (int j = 0; j < n; j++) {
 			if ((i != j) && (e->c[(i * n) + j] > 0) && (e->c[(i * n) + j] < 1e-6 * e->c[(i * n) + i])) e->c[(i * n) + j] = 0;

@@ -354,8 +354,9 @@ double lp_self(double l, double a)
 1/k^2、遠い鏡像では 1/k^3 で滑らかに減るので、k <= GP_NNEAR は 1 つずつ足し、その先は倍々の区間
 [K + 1/2, 2 (K + 1/2)], ... の積分とみなして 3 点の Gauss 求積にする (k は整数でなくてよい。重みは
 gp_sign が符号に掛ける)。GP_NBLOCK 区間で k は約 3000 まで届く。
-減るのは面に平行な電流と電荷だけ (垂直な電流の鏡像は全部同じ符号で発散する) なので、垂直なセルと
-遅延は受け付けない。
+減るのは面に平行な電流と電荷だけで、垂直な電流の鏡像は全部同じ符号で発散する。遅延があるときは、鏡像は
+静的なまま (kw = 0) 足し、残りの G(k) - G(0) を導波モードの和 (gpmode.c の gp_pair) で足す。垂直な電流の
+発散もそこで H0(2) に置き換わる。静的な極限は無いので、垂直なセルは遅延ありのときだけ受け付ける (wire.c)。
 
 M は等長変換かつ対合なので I(s1, M s2) = I(M s1, s2) が成り立ち、
 t1・(M t2) = (M t1)・t2 とあわせて行列の対称性は保たれる。
@@ -381,6 +382,18 @@ static double gp_shift(int i, double *w)
 int gp_nimg(const peec_t *p)
 {
 	return p->gp ? (((1 << p->ngp) * ((p->gppair >= 0) ? ((2 * GP_NSHIFT) + 1) : 1)) - 1) : 0;
+}
+
+// 求積が Σ_{i<=N} 1/i = ln N + γ として届く高さ Z = 2 D N (gpmode.c の n = 0 の項に使う)
+double gp_zcut(const peec_t *p)
+{
+	double s = 0;
+	for (int i = 1; i <= GP_NSHIFT; i++) {
+		double w;
+		const double k = gp_shift(i, &w);
+		s += w / k;
+	}
+	return 2 * p->gpd * exp(s - 0.57721566490153286);
 }
 
 double gp_sign(const peec_t *p, int m)
@@ -469,6 +482,8 @@ d_complex_t lp_entry(const peec_t *p, int i, int j, double kw)
 	}
 
 	const int nimg = gp_nimg(p);
+	const int mode = (p->gppair >= 0) && (kw > 0);
+	const double kwi = mode ? 0 : kw;               // 鏡像の項の波数
 	if (i == j) {
 		d_complex_t v = neumann_self_k(si, si->aL, kw);
 		for (int m = 1; m <= nimg; m++) {
@@ -478,8 +493,9 @@ d_complex_t lp_entry(const peec_t *p, int i, int j, double kw)
 			double tm[3] = {t1[0], t1[1], t1[2]};
 			gp_vec(p, m, tm);
 			const double tdm = gp_sign(p, m) * dot3(t1, tm);
-			v = d_add(v, d_rmul(tdm, neumann_pair_k(si, &mi, si->aL, si->aL, kw)));
+			v = d_add(v, d_rmul(tdm, neumann_pair_k(si, &mi, si->aL, si->aL, kwi)));
 		}
+		if (mode) v = d_add(v, gp_pair(p, si, si, t1, t1, kw));
 		return d_rmul(coef, v);
 	}
 
@@ -503,8 +519,9 @@ d_complex_t lp_entry(const peec_t *p, int i, int j, double kw)
 		if (tdm == 0) continue;
 		seg_t mj;
 		seg_image(p, sj, m, &mj);
-		v = d_add(v, d_rmul(gp_sign(p, m) * tdm, neumann_pair_k(si, &mj, si->aL, sj->aL, kw)));
+		v = d_add(v, d_rmul(gp_sign(p, m) * tdm, neumann_pair_k(si, &mj, si->aL, sj->aL, kwi)));
 	}
+	if (mode) v = d_add(v, gp_pair(p, si, sj, t1, t2, kw));
 
 	return d_rmul(coef, v);
 }

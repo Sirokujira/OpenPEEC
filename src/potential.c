@@ -124,6 +124,7 @@ pot_fill() の集約と同じ式で、地板の鏡像減算も同じ規約 (不�
 d_complex_t pot_entry(const peec_t *p, int i, int j, double kw)
 {
 	d_complex_t s = d_complex(0, 0);
+	const int mode = (p->gppair >= 0) && (kw > 0);  // 平行な 2 面 + 遅延 (lp_entry と同じ)
 
 	for (int e = p->csoff[i]; e < p->csoff[i + 1]; e++) {
 		const int h1 = p->csidx[e];
@@ -141,8 +142,9 @@ d_complex_t pot_entry(const peec_t *p, int i, int j, double kw)
 				seg_t m2;
 				seg_image(p, &p->chg[b], m, &m2);
 				v = d_add(v, d_rmul(gp_sign(p, m), neumann_pair_k(&p->chg[a], &m2,
-					p->chg[a].aP, p->chg[b].aP, kw)));
+					p->chg[a].aP, p->chg[b].aP, mode ? 0 : kw)));
 			}
+			if (mode) v = d_add(v, gp_pair(p, &p->chg[a], &p->chg[b], NULL, NULL, kw));
 			s = d_add(s, v);
 		}
 	}
@@ -205,6 +207,7 @@ int pot_fill(peec_t *p, double f, FILE *fp_log)
 	const int nh = p->nchg;
 	const int nc = p->ncell;
 	const double kw = p->retardation ? (2 * PI * f / C0) : 0;
+	const int mode = (p->gppair >= 0) && (kw > 0);
 
 	// 電荷セルどうしの幾何二重積分 (対称)
 	d_complex_t *ig = (d_complex_t *)malloc((size_t)nh * nh * sizeof(d_complex_t));
@@ -231,8 +234,9 @@ int pot_fill(peec_t *p, double f, FILE *fp_log)
 				seg_t m2;
 				seg_image(p, &p->chg[h2], m, &m2);
 				v = d_add(v, d_rmul(gp_sign(p, m), neumann_pair_k(&p->chg[h1], &m2,
-					p->chg[h1].aP, p->chg[h2].aP, kw)));
+					p->chg[h1].aP, p->chg[h2].aP, mode ? 0 : kw)));
 			}
+			if (mode) v = d_add(v, gp_pair(p, &p->chg[h1], &p->chg[h2], NULL, NULL, kw));
 			ig[(size_t)h1 * nh + h2] = v;
 		}
 	}

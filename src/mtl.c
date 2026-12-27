@@ -133,14 +133,14 @@ void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp)
 	for (int q = 0; q < nn; q++) {
 		const double s = e->rs[q] * rf;
 		zs[q] = d_rmul(e->len, d_complex(e->r[q] + s, s + (omega * e->l[q])));
-		yp[q] = d_rmul(e->len, d_complex(e->g[q] + ((e->ncoat > 0) ? (omega * e->cd[q]) : (omega * e->c[q] * e->tand)), omega * e->c[q]));
+		yp[q] = d_rmul(e->len, d_complex(e->g[q] + (e->usecd ? (omega * e->cd[q]) : (omega * e->c[q] * e->tand)), omega * e->c[q]));
 	}
 
 	if (e->fd[0] > 0) {
 		// 分散 : G + jω (C + Cd h(f))、Cd = C tanδ (被覆があれば材料ごとの重み付き)
 		const d_complex_t h = diel_shape(omega / (2 * PI), e->fd);
 		for (int q = 0; q < nn; q++) {
-			const double cd = (e->ncoat > 0) ? e->cd[q] : (e->c[q] * e->tand);
+			const double cd = e->usecd ? e->cd[q] : (e->c[q] * e->tand);
 			yp[q] = d_rmul(e->len, d_complex(e->g[q] - (omega * cd * h.i), omega * (e->c[q] + (cd * h.r))));
 		}
 	}
@@ -238,6 +238,8 @@ const char *mtl_check(mtl_t *e)
 		e->nwx = n;
 	}
 	else if (e->ref == 4) return "mtl_ref = bar needs mtl_bar";
+	if ((e->sub[0] > 0) && (!e->bar || (e->ref != 1))) return "mtl_sub needs mtl_bar and mtl_ref = plane";
+	e->usecd = (e->ncoat > 0) || (e->sub[0] > 0);
 	if ((e->nwx > 0) || (e->ref > 0)) {
 		if (e->nwx == 0) return "mtl_ref needs mtl_wire";
 		if (e->ref == 0) return "mtl_wire needs mtl_ref";
@@ -250,6 +252,7 @@ const char *mtl_check(mtl_t *e)
 	else if ((e->er != 1) || (e->sig > 0) || (e->ncoat > 0) || e->skin) return "mtl_er / mtl_sigma / mtl_coat / mtl_skin need mtl_wire";
 	if ((e->ncoat == 0) && (e->tandc != e->tand)) return "mtl_tand : the second value (coating) needs mtl_coat";
 	if ((e->ncoat > 0) && (e->ntandl > e->nlay)) return "mtl_tand : more values than layers of mtl_coat";
+	if (e->sub[2] > e->tandc) e->tandc = e->sub[2];
 	if (!e->setl) return "mtl_l is missing";
 	if (!e->setc) return "mtl_c is missing";
 	for (int i = 0; i < n; i++) {
@@ -264,7 +267,7 @@ const char *mtl_check(mtl_t *e)
 		if (!(e->tand + e->tandc > 0)) return "mtl_diel needs mtl_tand";
 		double ci[MTL_MAXN * MTL_MAXN];
 		const double h = diel_hinf(e->fd);
-		for (int q = 0; q < n * n; q++) ci[q] = e->c[q] + (h * ((e->ncoat > 0) ? e->cd[q] : (e->c[q] * e->tand)));
+		for (int q = 0; q < n * n; q++) ci[q] = e->c[q] + (h * (e->usecd ? e->cd[q] : (e->c[q] * e->tand)));
 		if (!isposdef(n, ci, 1)) return "mtl_diel : tanδ is too large for the band (C is not positive at high frequencies)";
 	}
 	if (!isposdef(n, e->r, 0)) return "mtl_r is not positive semidefinite";

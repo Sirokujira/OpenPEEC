@@ -5,7 +5,7 @@ OpenFDTD の姉妹プロジェクトで、ビルド規約・移植性規則を�
 
 集中定数 MNA + 導体形状からの部分要素抽出 (インダクタンス L / 電位係数 P /
 抵抗 R) → 入力インピーダンス Zin(f)。集中定数には伝送線路 (`tline`、TEM 線路を
-進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線 / 角線の断面の寸法 `mtl_wire` / `mtl_bar`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) と、線路の誘電体の因果的な分散 (`tline_diel` / `mtl_diel`) も含む。
+進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線 / 角線の断面の寸法 `mtl_wire` / `mtl_bar`、基板 `mtl_sub`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) と、線路の誘電体の因果的な分散 (`tline_diel` / `mtl_diel`) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) (どちらも断面分割で表皮・近接効果) / 面導体 (`plate` = 矩形、
 `quad` = 凸四辺形、`disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開。いずれも厚み方向の層分割可)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。ほかに無限 PEC 地板 (`groundplane`、
 鏡像法)、誘電体ブリック (`dielectric`、Ruehli の過剰容量)、
@@ -63,6 +63,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/input_data.c` | `.peec` パーサ (key = value) |
 | `src/wire.c` | 幾何段 : 電流セル (`p->seg`) と電荷セル (`p->chg`) を作る |
 | `src/partial.c` | 幾何二重積分と部分インダクタンス (細線) |
+| `src/gpmode.c` | 平行な 2 枚の地板の間の遅延グリーン関数 (導波モードの和、静的な鏡像との差) |
 | `src/surface.c` | 面セル (リボン) の幾何二重積分 |
 | `src/volume.c` | 体積セル (矩形バー) の Hoer–Love 閉形式 (plate の厚み分割) |
 | `src/polygon.c` | 多角形セル (quad/disk パネル) の幾何二重積分 (多角形閉形式) |

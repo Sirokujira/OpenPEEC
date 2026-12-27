@@ -1048,8 +1048,8 @@ int wire_build(peec_t *p, FILE *fp_log)
 						mz -= lo;
 					}
 				}
-				if (side && (i < p->nseg) && (fabs(s->x2[a] - s->x1[a]) > 1e-9 * s->len)) {
-					printf("*** groundplane : conductors between two parallel planes must run parallel to them (%c)\n", 'x' + a);
+				if (side && !p->retardation && (i < p->nseg) && (fabs(s->x2[a] - s->x1[a]) > 1e-9 * s->len)) {
+					printf("*** groundplane : conductors between two parallel planes must run parallel to them (%c) unless retardation = 1\n", 'x' + a);
 					return 1;
 				}
 				if (side && (mz < gc - p->nodetol)) {

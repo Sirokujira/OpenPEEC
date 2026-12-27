@@ -442,6 +442,16 @@ int input_data(FILE *fp, peec_t *p)
 			for (int i = 0; i < 4 * e->n; i++) e->bx[i] = atof(token[2 + i]);
 			e->bar = 1;
 		}
+		else if (!strcmp(strkey, "mtl_sub")) {
+			// mtl_sub = 厚さ εr [tanδ] (地板の上の基板。mtl_bar の導体は基板の上面以上に置く)
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			if ((e == NULL) || (ntoken < 4) || (ntoken > 5) || !(atof(token[2]) > 0) || !(atof(token[3]) >= 1) ||
+			    ((ntoken == 5) && !(atof(token[4]) >= 0))) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			for (int i = 2; i < ntoken; i++) e->sub[i - 2] = atof(token[i]);
+		}
 		else if (!strcmp(strkey, "mtl_ref")) {
 			// mtl_ref = plane / wire x y r / shield R [厚さ] / bar x y w t (基準導体)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
@@ -1432,13 +1442,12 @@ int input_data(FILE *fp, peec_t *p)
 		printf("%s\n", "*** compression = 1 requires conductor geometry (wire/bar/plate/quad/disk)");
 		return 1;
 	}
-	// 平行な 2 面 : 鏡像の級数が収束するのは準静的な、面に平行な電流だけ (垂直なセルは wire.c が拒否)
+	// 平行な 2 面 : 外へは放射せず、外からの平面波も入らない (垂直なセルは遅延ありのときだけ。wire.c)
 	if (p->gppair >= 0) {
 		const char *why = NULL;
-		if (p->retardation) why = "retardation = 0";
-		else if (p->ffnth > 0) why = "no farfield";
-		else if (p->nnf > 0) why = "no nearfield";
-		else if (p->npw > 0) why = "no planewave";
+		if (p->retardation && p->basis) why = "basis = 0 with retardation = 1";
+		else if (p->ffnth > 0) why = "no farfield (nothing radiates out of the plates)";
+		else if (p->npw > 0) why = "no planewave (the plates shield it)";
 		if (why != NULL) {
 			printf("*** groundplane : two parallel planes require %s\n", why);
 			return 1;

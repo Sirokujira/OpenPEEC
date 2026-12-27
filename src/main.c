@@ -83,7 +83,7 @@ int main(int argc, char *argv[])
 			const char *key[5] = {"mtl_l", "mtl_c", "mtl_r", "mtl_rs", "C*tand"};
 			for (int k = 0; k < 5; k++) {
 				if (((k == 2) || (k == 3)) && !(peec.ml[b].sig > 0)) continue;
-				if ((k == 4) && ((peec.ml[b].ncoat == 0) || !(peec.ml[b].tand + peec.ml[b].tandc > 0))) continue;
+				if ((k == 4) && (!peec.ml[b].usecd || !(peec.ml[b].tand + peec.ml[b].tandc > 0))) continue;
 				int len = snprintf(str, sizeof(str), "  %s =", key[k]);
 				for (int i = 0; i < peec.ml[b].n; i++) {
 					for (int j = 0; j <= i; j++) {

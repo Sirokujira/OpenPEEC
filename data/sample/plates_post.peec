@@ -1,0 +1,28 @@
+# 検証 (ck) : 平行な 2 枚の地板 (間隔 D = 10 mm) の間の垂直な柱 2 本、遅延あり (gpmode.c)
+#   柱の上端は上の地板につながる (resistor 1 nohm で節点 0 へ)。電流が一様なので厳密解は円筒波 :
+#   (1) Zii = (k η0 D/4) H0(2)(k a) + D/(σ π a²)、Z21 = (k η0 D/4) H0(2)(k s) (s = 柱の間隔)
+#       Ez = -(k η0/4) H0(2)(k ρ)、Hφ = -(j k/4) H1(2)(k ρ) (port 1 に 1 A)
+#   (2) 面に平行な 2 本の短い線の相互インピーダンス = 鏡像の直接の和 (遠方を滑らかに切る)。
+#       遮断周波数 c0/2D = 15 GHz の下と上
+#   (3) 間隔 10 mm の間の開放線の 1/4 波長共振 : 長さ 0.1 m と 0.2 m の差から c0 (端の効果は等しい)、
+#       遮断域なので放射せず抵抗は 0
+#   (4) 低周波の遅延あり = 準静的 (stripline_gp.peec)、上の地板の上で接線電界 = 0
+#   (5) 圧縮経路 = 密行列
+OpenPEEC 1 0
+title = two posts between parallel ground planes
+retardation = 1
+groundplane = 0
+groundplane = 0.01
+node = 1 0 0 0
+node = 2 0 0 0.01
+node = 3 0.03 0 0
+node = 4 0.03 0 0.01
+wire = 0 0 0 0 0 0.01 1e-4 5.8e7 4
+wire = 0.03 0 0 0.03 0 0.01 1e-4 5.8e7 4
+resistor = 2 0 1e-9
+resistor = 4 0 1e-9
+port = 1 0 50
+port = 3 0 50
+nearfield = 0.01 0.02 0.003 0.01 0.02 0.003 0 0 0
+frequency = 1e8 1e10 4 log
+end

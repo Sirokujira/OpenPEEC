@@ -1,0 +1,19 @@
+# 検証 (cl) : 基板 (地板の上の誘電体の層) の上の配線 (mtl_bar + mtl_sub)。マイクロストリップ
+#   (1) 厚さ 0 とみなせる帯 (1e-8 m) 1 本の C = スペクトル領域の Galerkin 法 (電荷 = Chebyshev 多項式/√(1-x²))
+#       1/C = 1/(π ε0) ∫ ρ~(β)² / (β (1 + εr coth βh)) dβ (w/h = 1, 3、εr = 1, 4.4, 10)
+#   (2) 誘電損 C tanδ = Σ tanδ_i ε_i ∂C/∂ε_i (同じ積分の εr での差分)
+#   (3) 基板と上の媒質の εr が等しければ mtl_er だけの均質な媒質と一致 (2 導体)
+#   (4) 書き間違いの拒否
+OpenPEEC 1 0
+title = coupled microstrip lines on a substrate
+mtl = 0.05 0 0 1 3 2 4
+mtl_bar = 0 1.0175e-3 1e-3 0.035e-3 2e-3 1.0175e-3 1e-3 0.035e-3
+mtl_ref = plane
+mtl_sub = 1e-3 4.4 0.02
+mtl_sigma = 5.8e7
+port = 1 0 50
+port = 2 0 50
+port = 3 0 50
+port = 4 0 50
+frequency = 1e8 1e9 1
+end
