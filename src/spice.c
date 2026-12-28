@@ -84,7 +84,7 @@ static void sp_fit(splossy_t *o, const peec_t *p, const mtl_t *e, const tline_t 
 	const double dec = log10(fb / fa);
 	int nq = 2 + (int)ceil(SP_PER_DECADE * dec) + 1;
 	if (nq > SP_MAXFIT) nq = SP_MAXFIT;
-	const int nf = 4 * nq, nr = (2 * nf) + nq;             // 実部・虚部 + 正則化の行
+	const int nf = (((e != NULL) && e->bar) ? 2 : 4) * nq, nr = (2 * nf) + nq;             // 実部・虚部 + 正則化の行
 	d_complex_t *z = (d_complex_t *)malloc((size_t)nf * nn * sizeof(d_complex_t));
 	double *a = (double *)malloc((size_t)nr * nq * sizeof(double));
 	double *b = (double *)malloc((size_t)nr * sizeof(double));

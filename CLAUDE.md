@@ -148,7 +148,7 @@ Touchstone 1.1 は 1 個しか記録できないので port#1 の値を書いて
 OpenMP で並列化しているのは `lp_fill` (partial.c)、`pot_fill` (potential.c)、
 `lu_decomp` の残余行列更新 (lu.c)、GMRES の行列ベクトル積 (iterative.c)、
 H 行列のブロック充填と matvec (hmatrix.c)、前処理の葉 LU (precond.c)、
-近傍界の観測点ループ (nearfield.c) の 7 箇所。**いずれも要素・行・ブロック・
+近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c) の 8 箇所。**いずれも要素・行・ブロック・
 観測点ごとに独立で、順序依存の加算 (リダクション) を持たない**
 (GMRES の内積・Gram-Schmidt は直列。H 行列の
 matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化し、区間内の

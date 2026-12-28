@@ -466,6 +466,7 @@ void mtl_modes(const mtl_t *e, double *tv, double *zm, double *td);
 // xsect.c
 const char *xs_matrices(mtl_t *e);
 const char *xs_bars(mtl_t *e);
+const char *xs_barskin(mtl_t *e);
 void xs_zs(const struct xskin_t *k, double f, d_complex_t *zs);
 void xs_free(struct xskin_t *k);
 

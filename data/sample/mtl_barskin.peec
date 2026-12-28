@@ -1,0 +1,17 @@
+OpenPEEC 1 0
+# 角線の厳密な表皮効果・近接効果 (mtl_bar + mtl_skin = 1)
+# 1 mm 角の導体 2 本 (中心間 1.5 mm) の往復線路。先を短絡し、短い (0.1 mm) 線の Zin を単位長さあたりの Zs として読む
+# (1) 低周波 (1 kHz) : R = 2 ρ/A、L = μ0/π (ln GMD - ln 0.447049 a) (電流が一様なときの幾何平均距離)
+# (2) 30 kHz / 100 kHz (δ = 0.38 / 0.21 mm) : 断面を等しい正方形のフィラメントに分けた独立な解 (awk、2 通りの分割から補外)
+# (3) 地板の導電率が有限なとき : 幅も厚さも 1000 倍以上の角線を基準にした値と同じになる (別々の式)
+# (4) spice = 1 の RL 分枝への当てはめ
+title = square go-and-return line, exact skin and proximity effect
+mtl = 1e-4 0 0 1 2
+mtl_bar = 0 0 1e-3 1e-3
+mtl_ref = bar 1.5e-3 0 1e-3 1e-3
+mtl_sigma = 5.8e7
+mtl_skin = 1
+resistor = 2 0 1e-9
+port = 1 0 50
+frequency = 3e4 1e5 1
+end

@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、415 判定)
+# 検証 (解析解・文献値との比較、420 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 415 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 420 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -329,6 +329,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     `mtl_skin = 1` は反射係数を円柱の渦電流の Γ_k(f) = I_{k+1}/I_{k−1} に替え、Zs = jω μ0/2π P(f) +
     孤立した円柱の内部インピーダンスとする (R + Rs√f は足さない)。地板は半無限の導体とし、鏡像の項 1/D^n と
     ln D に Carson 型の積分を足す (空間の複素数と時間の複素数は別なので、時間の実部・虚部で係数行列を分ける)。
+    角線 (`mtl_bar`) は断面を矩形のセルに分けた体積フィラメント (`bs_zs()`)。表皮深さの等倍まで寄せた格子とその 2 等分の
+    2 次の補外で求め、係数行列は複素対称なのでピボット無しの LDLᵀ (行ごとに独立な並列化) で解く。
+    (`bar skin low freq R L` / `bar skin = filaments` / `bar skin plane = slab` / `mtl bar plane = slab` / `bar skin spice S`)
     (`mtl skin Zs (ODE)` / `mtl skin = tline coax` / `mtl skin dc limit` / `mtl skin HF limit` / `mtl skin guard`)
     損失のある線路の SPICE 出力 (`spice = 1 kmin 分割数`) は [Y/2] 線路h/2 [Z] 線路h/2 [Y] ... の対称な並び
     (2 次)。線路の側の C は f → ∞ の値、√s は R‖L、分散は R–C の対数間隔の和で、素子は正。
@@ -444,7 +447,7 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
 OpenMP で並列化しているのは `lp_fill` (partial.c)、`pot_fill` (potential.c)、
 `lu_decomp` の残余行列更新 (lu.c)、GMRES の行列ベクトル積 (iterative.c)、
 H 行列のブロック充填と matvec (hmatrix.c)、前処理の葉 LU (precond.c)、
-近傍界の観測点ループ (nearfield.c) の 7 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
+近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c) の 8 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
 (リダクション) を持たない** (GMRES の内積・Gram-Schmidt は直列。H 行列の
 matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化する。ブロックの
 行区間は木の階層をまたいで重なるので、行クラスタ単位の並列化は競合する —

@@ -3244,7 +3244,7 @@ tlok "mtl bar L C" "$7" 4 "$8" 1e-8
 mtlbad=0
 cp "$SRC/mtl_bar.peec" "$WORK/"
 run mtl_bar.peec
-for ed in 's/^mtl_bar = .*/&\nmtl_wire = 0 1e-3 1e-4 1e-3 1e-3 1e-4/' 's/^mtl_er = .*/mtl_skin = 1/' 's/^mtl_er = .*/mtl_coat = 1e-3 2 1e-3 2/' 's/ 1.5e-3 0.9e-3/ 0.7e-3 0.9e-3/' \
+for ed in 's/^mtl_bar = .*/&\nmtl_wire = 0 1e-3 1e-4 1e-3 1e-3 1e-4/' 's/^mtl_er = .*/mtl_skin = 1/; /^mtl_sigma/d' 's/^mtl_er = .*/mtl_coat = 1e-3 2 1e-3 2/' 's/ 1.5e-3 0.9e-3/ 0.7e-3 0.9e-3/' \
           's/^mtl_bar = 0 0.7e-3/mtl_bar = 0 0.15e-3/' 's/^mtl_ref = .*/mtl_ref = wire 0 -3e-3 1e-3/' 's/^mtl_bar = .*/mtl_wire = 0 1e-3 1e-4 1e-3 1e-3 1e-4/; s/^mtl_ref = .*/mtl_ref = bar 0 -3e-3 1e-3 1e-3/' 's/ 0.8e-3$/ 0/'; do
 	sed "$ed" "$SRC/mtl_bar.peec" > "$WORK/mtl_bad.peec"
 	(cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1) && mtlbad=1
@@ -3337,6 +3337,90 @@ else
 	status=1
 fi
 
+# (ck) 角線の厳密な表皮効果 (mtl_bar + mtl_skin = 1)。mtl_barskin.peec の先頭コメント (1) - (4)
+cp "$SRC/mtl_barskin.peec" "$WORK/"
+run mtl_barskin.peec
+grep -v '^#' "$WORK/zin.csv" > "$WORK/bk_mid.csv"
+sed 's/^frequency = .*/frequency = 1e3 1e3 0/' "$SRC/mtl_barskin.peec" > "$WORK/bk_lo.peec"
+run bk_lo.peec
+set -- $(awk -F, '
+	# 複素対称な N 元の方程式を解き、解の和を返す (sr, si)
+	function csum(n,   i, j, k, d, p, q, t, u) {
+		for (i = 1; i <= n; i++) {br[i] = 1; bi[i] = 0}
+		for (k = 1; k <= n; k++) {
+			d = (ar[k,k] ^ 2) + (ai[k,k] ^ 2);
+			for (i = k + 1; i <= n; i++) {
+				p = ((ar[i,k] * ar[k,k]) + (ai[i,k] * ai[k,k])) / d; q = ((ai[i,k] * ar[k,k]) - (ar[i,k] * ai[k,k])) / d;
+				for (j = k + 1; j <= n; j++) {ar[i,j] -= (p * ar[k,j]) - (q * ai[k,j]); ai[i,j] -= (p * ai[k,j]) + (q * ar[k,j])}
+				br[i] -= (p * br[k]) - (q * bi[k]); bi[i] -= (p * bi[k]) + (q * br[k])
+			}
+		}
+		sr = si = 0;
+		for (k = n; k >= 1; k--) {
+			t = br[k]; u = bi[k];
+			for (j = k + 1; j <= n; j++) {t -= (ar[k,j] * br[j]) - (ai[k,j] * bi[j]); u -= (ar[k,j] * bi[j]) + (ai[k,j] * br[j])}
+			d = (ar[k,k] ^ 2) + (ai[k,k] ^ 2);
+			br[k] = ((t * ar[k,k]) + (u * ai[k,k])) / d; bi[k] = ((u * ar[k,k]) - (t * ai[k,k])) / d;
+			sr += br[k]; si += bi[k]
+		}
+	}
+	# 1 本を m x m の正方形に分ける。上下対称 (上半分だけが未知数) で、もう 1 本の電流は鏡映の逆符号
+	function fila(m, f,   h, n, i, j, x, y, xx, yy, k, l, s, w) {
+		h = 1e-3 / m; n = 0; w = 4e-7 * PI * f;        # ω μ0/2π
+		for (i = 0; i < m; i++) for (j = 0; j < m / 2; j++) {n++; xx[n] = (-0.5e-3) + ((i + 0.5) * h); yy[n] = (j + 0.5) * h}
+		for (k = 1; k <= n; k++) for (l = 1; l <= n; l++) {
+			x = xx[k] - xx[l]; y = yy[k] - yy[l];
+			s = (k == l) ? 2 * log(0.4470491559 * h) : log((x * x) + (y * y));
+			s += log((x * x) + ((yy[k] + yy[l]) ^ 2));
+			x = xx[k] - (1.5e-3 - xx[l]);
+			s -= log((x * x) + (y * y)) + log((x * x) + ((yy[k] + yy[l]) ^ 2));
+			ar[k,l] = (k == l) ? 1 / (5.8e7 * h * h) : 0; ai[k,l] = -w * s / 2
+		}
+		csum(n);
+		# 電流は上下で 2 倍、往復の電圧は 1 本の 2 倍 : Z = 2 / (2 (sr + j si))
+		s = (sr * sr) + (si * si); zr = sr / s; zi = -si / s
+	}
+	function rel(a, b, c, d) {return sqrt((((a - c) ^ 2) + ((b - d) ^ 2)) / ((c * c) + (d * d)))}
+	BEGIN {PI = 4 * atan2(1, 1)}
+	$1 + 0 <= 0 {next}
+	FNR == NR {f[++n] = $2; re[n] = ($3 - 1e-9) / 1e-4; im[n] = $4 / 1e-4; next}
+	{lr = ($3 - 1e-9) / 1e-4; ll = $4 / (1e-4 * 2 * PI * $2)}
+	END {
+		# <ln r> : 1 mm 角どうし、中心間 1.5 mm (20 x 20 点の中点則を差の分布の三角形の重みで)
+		for (i = 1; i < 400; i++) for (j = 1; j < 400; j++) {
+			u = (i / 200) - 1; v = (j / 200) - 1; w = (1 - (u < 0 ? -u : u)) * (1 - (v < 0 ? -v : v));
+			gs += w * 0.5 * log(((1.5 + u) ^ 2) + (v * v)); gw += w
+		}
+		e1 = (lr / (2 / 58)) - 1; e2 = (ll / (4e-7 * (gs / gw - log(0.4470491559)))) - 1;
+		if (e1 < 0) e1 = -e1; if (e2 < 0) e2 = -e2; printf "%d %.3e ", (lr > 0) + (ll > 0), (e1 > e2) ? e1 : e2;
+		for (k = 1; k <= n; k++) {
+			fila(8, f[k]); r1 = zr; i1 = zi; fila(16, f[k]);
+			e = rel(re[k], im[k], (4 * zr - r1) / 3, (4 * zi - i1) / 3); if (!(e <= mx)) mx = e
+		}
+		printf "%d %.3e\n", n, mx
+	}' "$WORK/bk_mid.csv" "$WORK/zin.csv")
+tlok "bar skin low freq R L" "$1" 2 "$2" 1e-3
+tlok "bar skin = filaments" "$3" 2 "$4" 2e-3
+# (3) 有限な導電率の地板 = 幅 60 mm 厚さ 20 mm の角線。mtl_skin = 0 の L と Rs も地板に一致すること
+for r in 'plane' 'bar 0 -10e-3 60e-3 20e-3'; do
+	sed -e 's/^mtl_bar = .*/mtl_bar = 0 0.7e-3 1e-3 0.4e-3/' -e "s/^mtl_ref = .*/mtl_ref = $r/" -e 's/^frequency = .*/frequency = 1e4 1e7 3 log/' "$SRC/mtl_barskin.peec" > "$WORK/bk_pl.peec"
+	run bk_pl.peec
+	grep -v '^#' "$WORK/zin.csv" > "$WORK/bk_$(echo "$r" | cut -c1-3).csv"
+	sed '/^mtl_skin/d' "$WORK/bk_pl.peec" > "$WORK/bk_p0.peec"
+	run bk_p0.peec
+	awk '$1 ~ /^mtl_(l|rs)$/ {print $3}' "$log" > "$WORK/bk_$(echo "$r" | cut -c1-3).txt"
+done
+set -- $(awk -F, '$1 + 0 <= 0 {next} FNR == NR {a[$2] = $3; b[$2] = $4; next} ($2 in a) {
+		n++; e = sqrt(((($3 - a[$2]) ^ 2) + (($4 - b[$2]) ^ 2)) / ((a[$2] ^ 2) + (b[$2] ^ 2))); if (!(e <= m)) m = e
+	} END {printf "%d %.3e\n", n, m}' "$WORK/bk_pla.csv" "$WORK/bk_bar.csv") \
+	$(awk 'FNR == NR {a[FNR] = $1; next} {n++; e = ($1 / a[FNR]) - 1; if (e < 0) e = -e; if (!(e <= m)) m = e} END {printf "%d %.3e\n", n, m}' "$WORK/bk_pla.txt" "$WORK/bk_bar.txt")
+tlok "bar skin plane = slab" "$1" 4 "$2" 5e-4
+tlok "mtl bar plane = slab" "$3" 2 "$4" 5e-4
+# (4) SPICE の RL 分枝
+sed -e 's/^title = /spice = 1 0 2\ntitle = /' -e 's/^mtl = .*/mtl = 0.1 0 0 1 2/' -e 's/^resistor = .*/port = 2 0 50/' -e 's/^frequency = .*/frequency = 2e6 2e7 1/' "$SRC/mtl_barskin.peec" > "$WORK/bk_sp.peec"
+run bk_sp.peec
+set -- $(cirsim "$WORK/peec.cir" "$WORK/peec.s2p")
+tlok "bar skin spice S" "$1" 8 "$2" 1e-3
 # (ch) シールドの伝達インピーダンスを mtl の行列で (mtl_shield.peec の先頭コメント)
 cp "$SRC/mtl_shield.peec" "$WORK/"
 run mtl_shield.peec

@@ -233,7 +233,7 @@ const char *mtl_check(mtl_t *e)
 	const int n = e->n;
 	if (e->bar) {
 		if (e->nwx > 0) return "mtl_bar cannot be combined with mtl_wire";
-		if (e->skin || (e->ncoat > 0)) return "mtl_bar cannot be combined with mtl_skin / mtl_coat";
+		if (e->ncoat > 0) return "mtl_bar cannot be combined with mtl_coat";
 		if ((e->ref != 1) && (e->ref != 4)) return "mtl_bar needs mtl_ref = plane or bar";
 		e->nwx = n;
 	}
@@ -246,6 +246,7 @@ const char *mtl_check(mtl_t *e)
 		if (e->setl || e->setc) return "mtl_wire cannot be combined with mtl_l / mtl_c";
 		if (e->setr && (e->sig > 0)) return "mtl_sigma cannot be combined with mtl_r / mtl_rs";
 		const char *msg = e->bar ? xs_bars(e) : xs_matrices(e);
+		if ((msg == NULL) && e->bar && e->skin) msg = xs_barskin(e);
 		if (msg != NULL) return msg;
 		e->setl = e->setc = 1;
 	}
