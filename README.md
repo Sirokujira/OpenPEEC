@@ -429,7 +429,7 @@ sh data/sample/peec_check.sh bin/peec /tmp/peec-check
 
 # メモリ健全性の検証 (AddressSanitizer + UndefinedBehaviorSanitizer)
 cmake -B build-san -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_C_FLAGS="-g -fsanitize=address,undefined -fno-sanitize-recover=all" \
+  -DCMAKE_C_FLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
   -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
 cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh bin/peec /tmp/peec-san
