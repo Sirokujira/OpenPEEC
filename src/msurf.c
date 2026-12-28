@@ -621,13 +621,342 @@ static int gap_check(const peec_t *p, const seg_t *sp, const int *first)
 	return 0;
 }
 
-// 磁性体の分を p->lp に足す
+/*
+透磁率の分散 (μr が周波数による) : V、N、g、c は形だけで決まるので 1 回だけ作り、周波数ごとに χ_b(f) を入れて (A) を解き直す
+
+- 材料が 1 種類 : V = L L^T、L^-1 N L^-T = Q T Q^T (T = 三重対角) とすると  g_i・(N/χ + V)^-1 g_j = χ y_i・(T + χ I)^-1 y_j、y = Q^T L^-1 g。
+  1 周波数は三重対角の連立方程式だけなので、点数を増やしても時間はほとんど変わらない
+- 材料が 2 種類以上 : 周波数ごとに N/χ + V を LU 分解する
+
+【受動】 極の和の μ は μ'' ≥ 0 なので Im(1/χ) ≥ 0。Lorentz 極の共振より上では μ' < 1 (χ' < 0) になり、M の実部は正定値と限らないが、
+M^-1 の虚部 = -M^-H Mi M^-1 は半負定値のままなので ΔL'' ≥ 0 (損失が負にならない) は成り立つ。T + χ I は枢軸選択つきで解く。
+*/
+struct msurf_t {
+	int    nu, nb, one;           // 未知数 (磁荷)、物体の数、1 = 材料が 1 種類
+	int    *own;                  // [nu] 未知数の物体の番号
+	double *v, *n;                // [nu x nu] 材料が 2 種類以上 : V と N (物体ごとのブロック対角)
+	double *td, *te;              // [nu] 材料が 1 種類 : T の対角と副対角 (te[k] = T(k, k + 1))
+	double *g, *c, *qh;           // [ns x nu] g (材料が 1 種類なら y)、[nb x ns] 循環、[nb] Q (中実なら 0)
+	d_complex_t *lp0;             // [ns x ns] 磁性体が無いときの Lp
+	d_complex_t *lu, *gam;        // 作業域
+	int    *piv;
+};
+
+void msurf_free(struct msurf_t *m)
+{
+	if (m == NULL) return;
+	free(m->own);
+	free(m->v);
+	free(m->n);
+	free(m->td);
+	free(m->te);
+	free(m->g);
+	free(m->c);
+	free(m->qh);
+	free(m->lp0);
+	free(m->lu);
+	free(m->gam);
+	free(m->piv);
+	free(m);
+}
+
+// 磁性体のどれかが分散を持つ
+int msurf_disp(const peec_t *p)
+{
+	for (int o = 0; o < p->nmbody; o++) {
+		if (p->mbody[o].mat.npole > 0) return 1;
+	}
+	return 0;
+}
+
+static int same_mat(const diel_t *a, const diel_t *b)
+{
+	if ((a->epsr != b->epsr) || (a->tand != b->tand) || (a->npole != b->npole)) return 0;
+	if ((a->npole > 0) && (a->epsinf != b->epsinf)) return 0;
+	for (int k = 0; k < a->npole; k++) {
+		if ((a->pkind[k] != b->pkind[k]) || (a->pf[k] != b->pf[k]) || (a->pde[k] != b->pde[k]) || (a->pg[k] != b->pg[k])) return 0;
+	}
+	return 1;
+}
+
+// 円に沿う界 h のエネルギー Q = 2π l ln(ro/ri)。中実なら 0
+static double hole_q(const dbody_t *e)
+{
+	double l = 0;
+	if (e->ri <= 0) return 0;
+	for (int k = 0; k < 3; k++) l += (e->c2[k] - e->c1[k]) * (e->c2[k] - e->c1[k]);
+	return 2 * PI * sqrt(l) * log(e->r / e->ri);
+}
+
+// Lp = lp0 + μ0 (g・τ + Σ χ Q c c)。gam = NULL なら g の内積 (実の χ、g は L^-1 g)。st は g の行の間隔
+static void lp_add(peec_t *p, const d_complex_t *lp0, int nu, int st, const double *g, const d_complex_t *gam, const double *c, const double *qh, const d_complex_t *chi)
+{
+	const int ns = p->nseg, nb = p->nmbody;
+	int j;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+	for (j = 0; j < ns; j++) {
+		const double *gj = &g[(size_t)j * st];
+		for (int q = 0; q <= j; q++) {
+			const double *gq = &g[(size_t)q * st];
+			d_complex_t s = d_complex(0, 0);
+			if (gam == NULL) s.r = dotn(nu, gj, gq);
+			for (int k = 0; (gam != NULL) && (k < nu); k++) {
+				s = d_add(s, d_rmul(0.5, d_add(d_rmul(gj[k], gam[((size_t)q * nu) + k]), d_rmul(gq[k], gam[((size_t)j * nu) + k]))));
+			}
+			for (int o = 0; o < nb; o++) {
+				if (qh[o] > 0) s = d_add(s, d_rmul(qh[o] * c[((size_t)o * ns) + j] * c[((size_t)o * ns) + q], chi[o]));
+			}
+			p->lp[((size_t)j * ns) + q] = d_add(lp0[((size_t)j * ns) + q], d_rmul(MU0, s));
+			if (q != j) p->lp[((size_t)q * ns) + j] = p->lp[((size_t)j * ns) + q];
+		}
+	}
+}
+
+// 対称行列 a [n x n] = Q T Q^T (Householder)。T の対角 d と副対角 e、g の各行 (間隔 st) に Q^T を掛ける。wk [2 n]
+static void tridiag(int n, double *a, double *d, double *e, int ns, double *g, int st, double *wk)
+{
+	double *u = wk, *w = &wk[n];
+	int i;
+	for (int k = 0; k < n - 1; k++) {
+		const int m = n - k - 1;
+		double s = 0;
+		d[k] = a[((size_t)k * n) + k];
+		for (int q = 0; q < m; q++) {
+			u[q] = a[((size_t)k * n) + k + 1 + q];
+			if (q > 0) s = fmax(s, fabs(u[q]));
+		}
+		e[k] = u[0];
+		if (s == 0) continue;
+		s = fmax(s, fabs(u[0]));
+		for (int q = 0; q < m; q++) u[q] /= s;
+		const double al = (u[0] > 0) ? -sqrt(dotn(m, u, u)) : sqrt(dotn(m, u, u));
+		const double be = 1 / (al * (al - u[0]));
+		e[k] = al * s;
+		u[0] -= al;
+		// A <- H A H、H = I - β u u^T : w = β A u - (β²/2)(u・A u) u、A -= u w^T + w u^T
+#ifdef _OPENMP
+#pragma omp parallel for if (m > 128)
+#endif
+		for (i = 0; i < m; i++) w[i] = be * dotn(m, &a[((size_t)(k + 1 + i) * n) + k + 1], u);
+		const double t = 0.5 * be * dotn(m, u, w);
+		for (int q = 0; q < m; q++) w[q] -= t * u[q];
+#ifdef _OPENMP
+#pragma omp parallel for if (m > 128)
+#endif
+		for (i = 0; i < m; i++) {
+			double *ai = &a[((size_t)(k + 1 + i) * n) + k + 1];
+			const double ui = u[i], wi = w[i];
+			for (int q = 0; q < m; q++) ai[q] -= (ui * w[q]) + (wi * u[q]);
+		}
+#ifdef _OPENMP
+#pragma omp parallel for if (((double)m * ns) > 16384)
+#endif
+		for (i = 0; i < ns; i++) {
+			double *gi = &g[((size_t)i * st) + k + 1];
+			const double x = be * dotn(m, gi, u);
+			for (int q = 0; q < m; q++) gi[q] -= x * u[q];
+		}
+	}
+	d[n - 1] = a[((size_t)n * n) - 1];
+	e[n - 1] = 0;
+}
+
+/*
+(T + χ I) x = y を全部の枝について解く (枢軸選択つきの三重対角 LU)。f [4 n] : 対角の逆数、上の副対角 2 本、乗数。sw [n] : 行の交換
+0 = 正常、1 = 特異
+*/
+static int tri_solve(int n, const double *d, const double *e, d_complex_t chi, int ns, const double *y, d_complex_t *x, d_complex_t *f, int *sw)
+{
+	d_complex_t *di = f, *u1 = &f[n], *u2 = &f[2 * n], *ml = &f[3 * n];
+	d_complex_t a = d_complex(d[0] + chi.r, chi.i), b = d_complex(e[0], 0);     // 消去の途中の行 k : a x_k + b x_k+1
+	int j;
+	for (int k = 0; k < n; k++) {
+		u2[k] = d_complex(0, 0);
+		sw[k] = 0;
+		if (k < n - 1) {
+			const d_complex_t c = d_complex(e[k], 0), a1 = d_complex(d[k + 1] + chi.r, chi.i), b1 = d_complex((k < n - 2) ? e[k + 1] : 0, 0);
+			if (fabs(c.r) > d_abs(a)) {
+				// 行 k と k + 1 を交換
+				sw[k] = 1;
+				ml[k] = d_div(a, c);
+				di[k] = d_inv(c);
+				u1[k] = a1;
+				u2[k] = b1;
+				a = d_sub(b, d_mul(ml[k], a1));
+				b = d_rmul(-1, d_mul(ml[k], b1));
+				continue;
+			}
+			if (!(d_abs(a) > 0)) return 1;
+			ml[k] = d_div(c, a);
+			di[k] = d_inv(a);
+			u1[k] = b;
+			a = d_sub(a1, d_mul(ml[k], b));
+			b = b1;
+			continue;
+		}
+		if (!(d_abs(a) > 0)) return 1;
+		di[k] = d_inv(a);
+		u1[k] = d_complex(0, 0);
+	}
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+	for (j = 0; j < ns; j++) {
+		const double *yj = &y[(size_t)j * n];
+		d_complex_t *xj = &x[(size_t)j * n];
+		for (int k = 0; k < n; k++) xj[k] = d_complex(yj[k], 0);
+		for (int k = 0; k < n - 1; k++) {
+			if (sw[k]) {
+				const d_complex_t t = xj[k];
+				xj[k] = xj[k + 1];
+				xj[k + 1] = t;
+			}
+			xj[k + 1] = d_sub(xj[k + 1], d_mul(ml[k], xj[k]));
+		}
+		for (int k = n - 1; k >= 0; k--) {
+			d_complex_t s = xj[k];
+			if (k < n - 1) s = d_sub(s, d_mul(u1[k], xj[k + 1]));
+			if (k < n - 2) s = d_sub(s, d_mul(u2[k], xj[k + 2]));
+			xj[k] = d_mul(s, di[k]);
+		}
+	}
+	return 0;
+}
+
+// 分散を持つ磁性体 : 周波数 f の p->lp を作る
+int msurf_freq(peec_t *p, double f)
+{
+	struct msurf_t *m = p->msf;
+	const int nu = m->nu, ns = p->nseg;
+	int j;
+	d_complex_t *chi = (d_complex_t *)malloc((size_t)m->nb * sizeof(d_complex_t));
+	if (chi == NULL) {
+		printf("%s\n", "*** mball / mrod : malloc");
+		return 1;
+	}
+	for (int o = 0; o < m->nb; o++) {
+		chi[o] = diel_eps(&p->mbody[o].mat, f);
+		chi[o].r -= 1;
+		// 高い周波数で μr -> 1 : 1/χ があふれないように (この χ の ΔLp は丸めより小さい)
+		if (d_abs(chi[o]) < 1e-12) chi[o] = d_complex(1e-12, 0);
+	}
+	int bad = 0;
+	if (m->one) {
+		// g・(N/χ + V)^-1 g = χ y・(T + χ I)^-1 y
+		bad = tri_solve(nu, m->td, m->te, chi[0], ns, m->g, m->gam, m->lu, m->piv);
+		for (size_t k = 0; !bad && (k < (size_t)ns * nu); k++) m->gam[k] = d_mul(chi[0], m->gam[k]);
+	}
+	else {
+		for (int k = 0; k < nu; k++) {
+			const d_complex_t xi = d_inv(chi[m->own[k]]);
+			for (int q = 0; q < nu; q++) {
+				const size_t z = ((size_t)k * nu) + q;
+				m->lu[z] = d_complex(m->v[z] + (xi.r * m->n[z]), xi.i * m->n[z]);
+			}
+		}
+		bad = lu_decomp(nu, m->lu, m->piv) >= 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic) if (!bad)
+#endif
+		for (j = 0; j < ns; j++) {
+			d_complex_t *x = &m->gam[(size_t)j * nu];
+			if (bad) continue;
+			for (int k = 0; k < nu; k++) x[k] = d_complex(m->g[((size_t)j * nu) + k], 0);
+			lu_solve(nu, m->lu, m->piv, x);
+		}
+	}
+	if (bad) printf("*** mball / mrod : the surface matrix is singular at %g Hz\n", f);
+	else lp_add(p, m->lp0, nu, nu, m->g, m->gam, m->c, m->qh, chi);
+	free(chi);
+	return bad;
+}
+
+// 分散を持つ磁性体の準備 : v = V、n = N、g (間隔 st)、c はここが引き取る (呼ぶ側は NULL にする)。0 = 正常、1 = メモリ不足、2 = 正定値でない
+static int disp_setup(peec_t *p, int nu, int st, const int *first, double *v, double *nn, double *g, double *c)
+{
+	const int ns = p->nseg, nb = p->nmbody;
+	int i, one = 1;
+	for (int o = 1; o < nb; o++) one = one && same_mat(&p->mbody[0].mat, &p->mbody[o].mat);
+	struct msurf_t *m = (struct msurf_t *)calloc(1, sizeof(struct msurf_t));
+	if (m == NULL) {
+		free(v);
+		free(nn);
+		free(g);
+		free(c);
+		return 1;
+	}
+	p->msf = m;
+	m->nu = nu;
+	m->nb = nb;
+	m->one = one;
+	m->v = v;
+	m->n = nn;
+	m->g = g;
+	m->c = c;
+	m->own = (int *)malloc((size_t)nu * sizeof(int));
+	m->piv = (int *)malloc((size_t)nu * sizeof(int));
+	m->qh = (double *)malloc((size_t)nb * sizeof(double));
+	m->lp0 = (d_complex_t *)malloc((size_t)ns * ns * sizeof(d_complex_t));
+	m->gam = (d_complex_t *)malloc((size_t)ns * nu * sizeof(d_complex_t));
+	m->lu = (d_complex_t *)malloc((size_t)(one ? 4 : nu) * nu * sizeof(d_complex_t));
+	if ((m->own == NULL) || (m->piv == NULL) || (m->qh == NULL) || (m->lp0 == NULL) || (m->gam == NULL) || (m->lu == NULL)) return 1;
+	memcpy(m->lp0, p->lp, (size_t)ns * ns * sizeof(d_complex_t));
+	for (int o = 0; o < nb; o++) {
+		m->qh[o] = hole_q(&p->mbody[o]);
+		// 物体ごとに 1 自由度を落とした後の番号
+		for (int k = first[o] - o; k < first[o + 1] - o - 1; k++) m->own[k] = o;
+	}
+	for (int k = 1; k < ns; k++) memmove(&g[(size_t)k * nu], &g[(size_t)k * st], (size_t)nu * sizeof(double));
+	if (!one) return 0;
+
+	m->td = (double *)malloc((size_t)nu * sizeof(double));
+	m->te = (double *)malloc((size_t)nu * sizeof(double));
+	double *wk = (double *)malloc((size_t)2 * nu * sizeof(double));
+	if ((m->td == NULL) || (m->te == NULL) || (wk == NULL)) {
+		free(wk);
+		return 1;
+	}
+	if (chol(nu, v)) {
+		free(wk);
+		return 2;
+	}
+	// n <- L^-1 N L^-T : 行を L で解いて転置、を 2 回 (N は対称)
+	for (int t = 0; t < 2; t++) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 16)
+#endif
+		for (i = 0; i < nu; i++) fsub(nu, v, &nn[(size_t)i * nu]);
+		for (int k = 0; k < nu; k++) {
+			for (int q = 0; q < k; q++) {
+				double *a = &nn[((size_t)k * nu) + q], *b = &nn[((size_t)q * nu) + k];
+				const double x = *a;
+				*a = (t == 0) ? *b : (0.5 * (*a + *b));
+				*b = (t == 0) ? x : *a;
+			}
+		}
+	}
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+	for (i = 0; i < ns; i++) fsub(nu, v, &g[(size_t)i * nu]);
+	tridiag(nu, nn, m->td, m->te, ns, g, nu, wk);
+	free(wk);
+	free(m->v);
+	free(m->n);
+	m->v = m->n = NULL;
+	return 0;
+}
+
+// 磁性体の分を p->lp に足す (分散を持つ物体があるときは準備だけで、周波数ごとに msurf_freq() が足す)
 int msurf_lp(peec_t *p, FILE *fp_log)
 {
 	const int nb = p->nmbody, ns = p->nseg;
 	int ret = 1, lossy = 0, near = 0, nearb = 0, coarse = 0, nr[5];
 	const int *first;
-	double *v = NULL, *vi = NULL, *w = NULL, *b = NULL, *r = NULL, *u = NULL, *nn = NULL, *g = NULL, *c = NULL, *hh = NULL;
+	const int disp = msurf_disp(p);
+	double *v = NULL, *vi = NULL, *w = NULL, *b = NULL, *r = NULL, *u = NULL, *nn = NULL, *g = NULL, *c = NULL, *hh = NULL, *qh = NULL;
 	double (*rule)[4] = NULL;
 	mpan_t *pan = NULL;
 	d_complex_t *chi = NULL, *lu = NULL, *gam = NULL;
@@ -672,7 +1001,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 		const int one = (e->kind == DBODY_ROD) && (e->n[0] == 1) && (l > 0.0625 * e->r * e->r);
 		if ((el > 1.5 * e->r) || (el > MS_THIN * dm) || one) coarse++;
 		chi[o] = d_complex(e->mat.epsr - 1, -e->mat.epsr * e->mat.tand);
-		if (e->mat.tand > 0) lossy = 1;
+		if (disp || (e->mat.tand > 0)) lossy = 1;
 	}
 	for (int k = 0; k < 3; k++) {
 		static const char *const fmt[3] = {
@@ -789,8 +1118,9 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 			for (int q = 0; q < np; q++) vk[q] /= sqrt(pan[k].area * pan[q].area);
 			for (int q = p0; q < p0 + n; q++) {
 				const double x = 0.5 * (nn[((size_t)(k - p0) * n) + q - p0] + nn[((size_t)(q - p0) * n) + k - p0]);
-				vk[q] += xi.r * x;
-				if (lossy) vi[((size_t)k * np) + q] = xi.i * x;
+				// 分散があるときは V と N を分けたまま持つ (v = V、vi = N)
+				if (!disp) vk[q] += xi.r * x;
+				if (lossy) vi[((size_t)k * np) + q] = disp ? x : (xi.i * x);
 			}
 		}
 		free(b);
@@ -845,6 +1175,14 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 		}
 	}
 
+	if (disp) {
+		const int err = disp_setup(p, nu, np, first, v, vi, g, c);
+		v = vi = g = c = NULL;
+		if (err == 1) goto nomem;
+		if (err) goto singular;
+		goto report;
+	}
+
 	// (N/χ + V) τ = g。実の χ は L^-1 g の内積、複素の χ は LU
 	if (!lossy) {
 		if (chol(nu, v)) goto singular;
@@ -871,32 +1209,16 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	}
 
 	// ΔLp = μ0 (g・τ + Σ χ Q c c)
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic)
-#endif
-	for (j = 0; j < ns; j++) {
-		const double *gj = &g[(size_t)j * np];
-		for (int q = 0; q <= j; q++) {
-			const double *gq = &g[(size_t)q * np];
-			d_complex_t s = d_complex(0, 0);
-			if (!lossy) s.r = dotn(nu, gj, gq);
-			for (int k = 0; lossy && (k < nu); k++) {
-				s = d_add(s, d_rmul(0.5, d_add(d_rmul(gj[k], gam[((size_t)q * nu) + k]), d_rmul(gq[k], gam[((size_t)j * nu) + k]))));
-			}
-			for (int o = 0; o < nb; o++) {
-				const dbody_t *e = &p->mbody[o];
-				if (e->ri <= 0) continue;
-				double l = 0;
-				for (int k = 0; k < 3; k++) l += (e->c2[k] - e->c1[k]) * (e->c2[k] - e->c1[k]);
-				const double qh = 2 * PI * sqrt(l) * log(e->r / e->ri);
-				s = d_add(s, d_rmul(qh * c[((size_t)o * ns) + j] * c[((size_t)o * ns) + q], chi[o]));
-			}
-			p->lp[((size_t)j * ns) + q] = d_add(p->lp[((size_t)j * ns) + q], d_rmul(MU0, s));
-			if (q != j) p->lp[((size_t)q * ns) + j] = p->lp[((size_t)j * ns) + q];
-		}
-	}
+	qh = (double *)malloc((size_t)nb * sizeof(double));
+	if (qh == NULL) goto nomem;
+	for (int o = 0; o < nb; o++) qh[o] = hole_q(&p->mbody[o]);
+	lp_add(p, p->lp, nu, np, g, gam, c, qh, chi);
+report:
 	printf("magnetic surfaces = %d bodies, %d panels\n", nb, np);
 	fprintf(fp_log, "magnetic surfaces = %d bodies, %d panels\n", nb, np);
+	if (disp) {
+		fprintf(fp_log, "magnetic dispersion : %s\n", p->msf->one ? "one material, tridiagonal system per frequency" : "several materials, LU per frequency");
+	}
 	ret = 0;
 	goto done;
 singular:
@@ -916,6 +1238,7 @@ done:
 	free(g);
 	free(c);
 	free(hh);
+	free(qh);
 	free(pan);
 	free(chi);
 	free(lu);

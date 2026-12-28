@@ -1043,8 +1043,8 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			p->ndbody++;
 		}
 		else if (!strcmp(strkey, "mball") || !strcmp(strkey, "mrod")) {
-			// mball = cx cy cz 半径 分割  μr [tanδμ]
-			// mrod  = x1 y1 z1 x2 y2 z2 半径 内半径 分割(軸 周 端面)  μr [tanδμ]   (内半径 > 0 = 環状の芯)
+			// mball = cx cy cz 半径 分割  μr [tanδμ [μ_inf 分散]]   (分散の書式は dielectric と同じ。Debye と Lorentz だけ)
+			// mrod  = x1 y1 z1 x2 y2 z2 半径 内半径 分割(軸 周 端面)  μr [tanδμ [μ_inf 分散]]   (内半径 > 0 = 環状の芯)
 			const int ball = !strcmp(strkey, "mball");
 			const int it = ball ? 7 : 13;          // μr の位置
 			APPEND(p->mbody, p->nmbody, cmb, dbody_t);
@@ -1067,9 +1067,14 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				if ((b->n[0] < 1) || (b->n[0] > 1000)) err = 1;
 				if (!ball && ((b->n[1] < 6) || (b->n[1] > 1000) || (b->n[2] < 1) || (b->n[2] > 1000)
 				 || ((b->c1[0] == b->c2[0]) && (b->c1[1] == b->c2[1]) && (b->c1[2] == b->c2[2])))) err = 1;
-				if (!err && (ntoken > it + 2)) {
-					printf("*** %s : frequency dispersion is not supported (constant mu_r and tan(delta) only)\n", strkey);
-					return 1;
+				if (ntoken == it + 3) err = 1;         // μ_inf だけで極が無い
+				if (!err && (ntoken > it + 3)) {
+					if (diel_poles(token, ntoken, it + 2, strkey, &b->mat, &err)) return 1;
+					for (int k = 0; !err && (k < b->mat.npole); k++) {
+						if ((b->mat.pkind[k] == POLE_DEBYE) || (b->mat.pkind[k] == POLE_LORENTZ)) continue;
+						printf("*** %s : only Debye and Lorentz terms describe a permeability (no drude / sigma)\n", strkey);
+						return 1;
+					}
 				}
 			}
 			if (err) {
@@ -1729,7 +1734,7 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		else if ((p->ndiel > 0) || (p->ndbody > 0)) why = "no dielectric / dball / drod";
 		else if ((p->nwire + p->nplate + p->npanel) <= 0) why = "conductor geometry (wire/bar/plate/quad/disk)";
 		for (int b = 0; (why == NULL) && p->spice && (b < p->nmbody); b++) {
-			if (p->mbody[b].mat.tand > 0) why = "tan(delta) = 0 with spice = 1";
+			if ((p->mbody[b].mat.tand > 0) || (p->mbody[b].mat.npole > 0)) why = "tan(delta) = 0 and no dispersion with spice = 1";
 		}
 		if (why != NULL) {
 			printf("*** mball / mrod requires %s\n", why);
@@ -1822,6 +1827,7 @@ void peec_free(peec_t *p)
 	free(p->dbody);
 	dsurf_free(p->dsf);
 	free(p->mbody);
+	msurf_free(p->msf);
 	free(p->res);
 	free(p->cap);
 	free(p->ind);

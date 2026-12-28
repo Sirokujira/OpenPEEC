@@ -124,7 +124,8 @@ int main(int argc, char *argv[])
 			exit(1);
 		}
 		lp_fill(&peec, 0, fp_log);
-		// 磁性体 (mball / mrod) の分を Lp に足す (準静的で周波数によらないので 1 回だけ)
+		// 磁性体 (mball / mrod) の分を Lp に足す (準静的。μr が一定ならここで 1 回だけ。
+		// 分散があるときは準備だけで、solve() が周波数ごとに msurf_freq() で足す)
 		if ((peec.nmbody > 0) && msurf_lp(&peec, fp_log)) {
 			peec_free(&peec);
 			fclose(fp_log);

@@ -1003,7 +1003,7 @@ Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default
 ## (29) 磁性体の ΔLp はエネルギーの形と厳密な循環で組む (mball / mrod)
 
 msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_iᵀ (N/χ + V)⁻¹ g_j + Σ_b χ_b Q_b c_i c_j] を `lp_fill()` の後に
-1 回だけ足す (準静的なので周波数によらない。`lp_fill()` を周波数ごとに呼ぶ経路 = 遅延では消えるので、入力検査で拒否している)。
+1 回だけ足す (準静的で、μr が一定なら周波数によらない。`lp_fill()` を周波数ごとに呼ぶ経路 = 遅延では消えるので、入力検査で拒否している)。
 導出と記号は msurf.c の先頭。
 
 - **対称・半正定値 (受動) は離散化した式の形で保証する** : F^T M⁻¹ F の形で、V と S = W + Bᵀ V⁻¹ B は Cholesky 分解して使う (分解できなければ
@@ -1033,7 +1033,14 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
 - **狭いすき間で向かい合う端面** : g を物体ごとの面で解く誤差 δ が δ²/すき間 で ΔL に効き、軸の分割が粗いと何倍にもなる (受動性は保たれるので
   気づけない)。`gap_check()` が軸の分割の下限とすき間の下限で止める。外さないこと。番人は `mrod short, high mu` の 3 番目と `mball guard`。
 
-**番人**: `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
+- **透磁率の分散は幾何の行列を使い回し、p->lp を毎回置き換える** : V・N・g・c は形だけで決まるので `disp_setup()` が 1 回だけ作る。
+  `msurf_freq()` は「磁性体なしの Lp (lp0) + ΔLp(f)」を代入する。p->lp に足し込むと周波数ごとに積み上がる。物体ごとの χ は `own[]` で引く
+  (1 自由度を落とした後の番号)。材料が 1 種類なら χ y_i・(T + χI)⁻¹ y_j (T = 三重対角)、2 種類以上なら周波数ごとの LU で、両者は一致する。
+  Lorentz 極の共振より上では μ' < 1 で M の実部が正定値でなくなるので Cholesky は使えない (LU と枢軸選択)。受動性は Im(1/χ) ≥ 0 から
+  ΔL'' ≥ 0 だけが残る (ΔL' は負になり得る)。drude / sigma は透磁率の式ではないので拒否する。
+
+**番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
+`mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
 `mrod N turns, 2 windings` / `mrod linked cores` / `mrod open wire` / `mball bar/plate/quad` / `mrod subdivided turn` /
 `mrod passive (coarse)` / `mrod short, high mu` / `mrod thin disc` / `mball spice reimport` / `mball noop / threads` / `mball guard`
 

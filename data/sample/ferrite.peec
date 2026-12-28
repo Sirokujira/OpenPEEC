@@ -1,0 +1,19 @@
+OpenPEEC 1 0
+# 透磁率の分散を持つ磁性体 (フェライトの環状の芯 2 個を電線に通したコモンモードチョーク)
+# 芯 #1 : MnZn 相当 (μi = 2300、共振型の Lorentz 極 + Debye 極)、芯 #2 : NiZn 相当 (μi = 125、Debye 2 極)
+#     μr(f) = μ_inf + Σ Δμ_k/(1 + j f/f_k) + Σ Δμ_k f_k^2/(f_k^2 - f^2 + j f g_k)
+# まっすぐな電線を通した環状の芯のインダクタンスは厳密に ΔL(f) = Σ_芯 μ0 (μr(f) - 1) h ln(ro/ri)/2π なので
+# (帰りの線は 4 m 先に置いて、軸対称からのずれを無視できるようにする)、芯の有無の差 ΔZ = jω ΔL(f) を、低周波から μ' < 0 になる共振の上まで比べる。許容 1e-4 (peec_check.sh の "ferrite cores (exact)")
+# 球 (級数) と受動性の判定は mball.peec から組む ("mball dispersion (series)" / "mrod passive (mu' < 0)")
+title = two dispersive ferrite cores on a wire
+node = 1 0 0 -4
+node = 2 1e-4 0 -4
+wire = 0 0 -4  0 0 4  1e-4 5.8e7 1
+wire = 0 0 4  4 0 4  1e-4 5.8e7 1
+wire = 4 0 4  4 0 -4  1e-4 5.8e7 1
+wire = 4 0 -4  1e-4 0 -4  1e-4 5.8e7 1
+mrod = 0 0 -0.012  0 0 -0.002  0.02 0.01  2 24 2  2300 0  1  lorentz 2.5e6 1500 2e6  8e5 799
+mrod = 0 0 0.002  0 0 0.008  0.015 0.008  2 24 2  125 0  5  2e7 90  3e8 30
+port = 1 2 50
+frequency = 1e4 1e9 20 log
+end

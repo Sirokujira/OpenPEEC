@@ -321,6 +321,8 @@ int solve(peec_t *p, FILE *fp_log)
 			// 曲面の誘電体の損失・分散 : 電位係数が周波数による
 			if (pot_fill(p, f, fp_log)) goto done;
 		}
+		// 磁性体の透磁率の分散 : 部分インダクタンスが周波数による
+		if ((p->msf != NULL) && msurf_freq(p, f)) goto done;
 
 		if (qexp && (p->ndbody > 0) && dsurf_lowrank(p, f)) goto done;
 		if (comp) {

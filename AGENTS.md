@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、510 判定)
+# 検証 (解析解・文献値との比較、515 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 510 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 515 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -473,9 +473,12 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     ((μ' − 1) ではない)。磁荷の総和は物体ごとに 0。磁性体の mrod の軸・端面の分割は縁に寄せる (`rod_pos()`、誘電体は等間隔のまま)。
     c は枝ごとの Gauss の積分 (立体角) を節点から節点までの折れ線で取り、閉じた回路の和を厳密に整数にする
     (μr が大きいほど ΔLp はこの項で決まる)。端の開いた枝では rot H ≠ 0 なので、c は芯の断面で平均し、h と直交する残りは捨てる。
-    ΔLp は lp_fill の後に 1 回だけ足す (`main.c`)。
+    ΔLp は lp_fill の後に 1 回だけ足す (`main.c`)。透磁率の分散 (`msurf_disp()`) があれば V・N・g・c を 1 回だけ作って `p->msf` に持ち、
+    `solve()` が周波数ごとに `msurf_freq()` で p->lp = 磁性体なしの Lp + ΔLp(f) に置き換える (足し込まない)。材料が 1 種類なら三重対角、
+    2 種類以上なら LU。μ' < 1 では M の実部は正定値と限らないが Im(1/χ) ≥ 0 なので ΔL'' ≥ 0 は保たれる。
     (`mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
     `mrod N turns, 2 windings` / `mrod linked cores` / `mrod open wire` / `mball bar/plate/quad` / `mrod subdivided turn` /
+    `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
     `mrod passive (coarse)` / `mrod short, high mu` / `mrod thin disc` / `mball spice reimport` / `mball noop / threads` / `mball guard`)
 
 ## メモリ
@@ -609,8 +612,8 @@ Touchstone 2.0 の `peec.ts` も書き、全ポートの基準抵抗を `[Refere
   面の手前の半空間を φ の台形則 (面上は重み 1/2) で積分するので、φ 分割数は
   4 の倍数にして面上を格子点に載せる。
 - 曲面の誘電体 (`dball` / `drod`) は準静的で、遅延と併用できず、ブリックと重ねられない。近傍界の H は導体の電流の分だけ。
-- 磁性体 (`mball` / `mrod`) は線形・準静的・分散なし。導体・ほかの物体と接触できず、遅延・圧縮・basis・地板・平面波・遠方界・近傍界・誘電体とは
-  併用できない。SPICE は tanδμ = 0 だけ。芯の中を通る変位電流は入らない。
+- 磁性体 (`mball` / `mrod`) は線形・準静的。μr は一定か Debye / Lorentz 極 (drude / sigma は拒否)。導体・ほかの物体と接触できず、遅延・圧縮・basis・地板・平面波・遠方界・近傍界・誘電体とは
+  併用できない。SPICE は tanδμ = 0 かつ分散なしだけ。芯の中を通る変位電流は入らない。
 - 分散のあるブリックの過剰容量は SPICE では R / L / C の枝で厳密に書く (`src/spice.c` の `sp_excess()`、`spice reimport (disp.)`)。
   分散の無い tanδ は因果的でないので拒否する。
 - 誘電体 (`dielectric`) の単位は直交直方体。ほかの形は格子を揃えたブリックを並べる (`dielectric dC (L shape)` /
