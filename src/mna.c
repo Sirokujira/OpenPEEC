@@ -541,6 +541,7 @@ static void assemble(const peec_t *p, double f, sink_t *s, int skiplp)
 				if (skiplp) continue;
 				for (int j = 0; j < p->ncell; j++) {
 					stamp(s, ri, p->offQ + j, pot_entry(p, i, j, kw));
+					if (p->ndbody > 0) stamp(s, ri, p->offQ + j, dsurf_entry(p, i, j));
 				}
 			}
 			/*
@@ -644,6 +645,8 @@ void mna_apply(const peec_t *p, const mna_sparse_t *sp,
 			y[blk[b].off + k] = d_add(y[blk[b].off + k], d_mul(blk[b].scale, work[k]));
 		}
 	}
+	// 曲面の誘電体の束縛電荷 (低ランク項)
+	if (p->ndbody > 0) dsurf_apply(p, &x[p->offQ], &y[p->offQ]);
 }
 
 // ポート励振 : n1 に +1A 注入、n2 から -1A (Zin = V(n1) - V(n2))
@@ -786,9 +789,15 @@ void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 	}
 	if (p->ndbody > 0) {
 		// 曲面の誘電体 : 分極が導体に作る電位 φ。電荷は q = C (V - φ) なので右辺に jω C φ
+		// (電荷が未知数なら電荷行 P q - V = -φ)
 		d_complex_t *v = (d_complex_t *)malloc((size_t)p->ncell * sizeof(d_complex_t));
 		if ((v != NULL) && !dsurf_vinc(p, f, w, nw, kw, v)) {
+			const int qexp = (p->offQ < p->nunknown);
 			for (int i = 0; i < p->ncell; i++) {
+				if (qexp) {
+					b[p->offQ + i] = d_sub(b[p->offQ + i], v[i]);
+					continue;
+				}
 				const int m = p->nodemap[p->cellid[i]];
 				for (int j = 0; (m >= 0) && (j < p->ncell); j++) {
 					b[m] = d_add(b[m], d_mul(d_complex(0, 2 * PI * f), d_mul(p->cmat[((size_t)i * p->ncell) + j], v[j])));

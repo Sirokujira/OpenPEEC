@@ -1494,10 +1494,6 @@ int input_data(FILE *fp, peec_t *p)
 		const char *why = NULL;
 		if (!p->capacitance) why = "capacitance = 1";
 		else if (p->retardation) why = "retardation = 0 (use dielectric bricks for full wave)";
-		else if (p->compress) why = "compression = 0";
-		else if (p->basis) why = "basis = 0";
-		else if (p->ndiel > 0) why = "no dielectric brick";
-		else if (p->gppair >= 0) why = "no parallel ground planes";
 		else if (p->spice && dsurf_lossy(p)) why = "lossless non-dispersive dielectric with spice = 1";
 		if (why != NULL) {
 			printf("*** dball / drod requires %s\n", why);

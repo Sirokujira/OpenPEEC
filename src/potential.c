@@ -145,6 +145,8 @@ d_complex_t pot_entry(const peec_t *p, int i, int j, double kw)
 					p->chg[a].aP, p->chg[b].aP, mode ? 0 : kw)));
 			}
 			if (mode) v = d_add(v, gp_pair(p, &p->chg[a], &p->chg[b], NULL, NULL, kw));
+			// 曲面の誘電体に埋めたセル : 周囲の媒質の 1/ε (対称化した値。表面の束縛電荷は dsurf_lowrank)
+			if (p->ndbody > 0) v = d_mul(v, d_rmul(0.5, d_add(dsurf_invenv(p, a), dsurf_invenv(p, b))));
 			s = d_add(s, v);
 		}
 	}
@@ -201,7 +203,7 @@ int pot_fill(peec_t *p, double f, FILE *fp_log)
 				p->ncell);
 			fflush(fp_log);
 		}
-		return 0;
+		return (p->ndbody > 0) && (p->dsf == NULL) && dsurf_build(p, fp_log);
 	}
 
 	const int nh = p->nchg;

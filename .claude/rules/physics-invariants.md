@@ -933,12 +933,17 @@ Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default
   最初の周波数の材料を使う。
 - **平面波の φ は右辺と電荷の取り出しの両方に入れる** : 分極が導体に作る電位 φ があると q = C (V − φ)。右辺に jω C φ、
   `cell_charges()` でも φ を引く。近傍界・遠方界は `dsurf_bound()` の束縛電荷 (導体に接する q (1/ε − 1) とパネル) を足す。
+- **電荷を未知数にする経路 (圧縮 / basis = 1) は P' = P_env + (UV + VᵀUᵀ)/2** : `pot_entry()` がサブセルの対ごとに 1/ε の平均を掛け、
+  `dsurf_lowrank()` の低ランク項を密行列では要素で、圧縮では `mna_apply()` で足す。どちらを落としても値が静かにずれる。
+  平面波の φ は電荷行の右辺 (−φ) に入れる。損失があれば P の H 行列も周波数ごとに作り直す。
+- ブリックの電荷セルは空気中の電荷として扱うので、ブリックは物体の外に置く (`brick_overlap()`)。
 - 分極電流は回路に無いので、遅延とは併用させない (`input_data.c` が拒否する)。遠方界は物体ごとの双極子 (最低次)。
 
 **番人**: `dball inside (series)` / `dball outside (series)` / `dball loss (series)` / `dball nested (exact)` /
 `dball over gp = mirror` / `drod in coax (exact)` / `drod tube in coax` / `dball spice S` / `dball guard` /
 `dball near E (Gauss)` / `dball in plane wave E` / `dball Voc 3/(e+2)` / `dball far field 3/(e+2)` / `dball Rayleigh scatter` /
-`dball gp E tang = 0` / `dball gp near = mirror` / `dball floating wire q = 0`
+`dball gp E tang = 0` / `dball gp near = mirror` / `dball floating wire q = 0` /
+`dball compression = dense` / `dball basis = dense` / `dball + brick coupling` / `dball parallel planes`
 
 ## 並列化
 

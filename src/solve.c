@@ -176,7 +176,7 @@ static void cell_charges(const peec_t *p, int comp, double fpw, const d_complex_
 {
 	// 平面波 (fpw > 0) + 曲面の誘電体 : 分極が作る電位 φ を引く (q = C (V - φ))
 	d_complex_t *phi = NULL;
-	if ((fpw > 0) && (p->ndbody > 0)) {
+	if (!comp && (fpw > 0) && (p->ndbody > 0)) {
 		pw_wave_t w[PW_WMAX];
 		const double kw = 2 * PI * fpw / C0;
 		const int nw = pw_waves(p, kw, w);
@@ -296,6 +296,7 @@ int solve(peec_t *p, FILE *fp_log)
 			if (pot_fill(p, f, fp_log)) goto done;
 		}
 
+		if (qexp && (p->ndbody > 0) && dsurf_lowrank(p, f)) goto done;
 		if (comp) {
 			// H 行列は静的なら初回だけ、遅延ありなら周波数ごとに作る
 			// (遅延ありではカーネルが周波数依存になる)
@@ -316,7 +317,7 @@ int solve(peec_t *p, FILE *fp_log)
 			cp.nblk++;
 			// 容量性 PEEC : 電荷ブロック (カーネル P、係数 1)
 			if (p->capacitance && (p->ncell > 0)) {
-				if ((cp.hpot == NULL) || p->retardation) {
+				if ((cp.hpot == NULL) || p->retardation || dsurf_lossy(p)) {
 					hmat_free(cp.hpot);
 					cp.hpot = hmat_build_pot(p, f, fp_log);
 					if (cp.hpot == NULL) {

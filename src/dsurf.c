@@ -42,6 +42,8 @@ struct dsurf_t {
 	d_complex_t *lu, *er;         // 周波数 flu で分解した係数行列と、媒質の比誘電率 (er[0] = 空気)
 	int    *piv;
 	double flu;
+	d_complex_t *ub, *vb;         // 束縛電荷の低ランク項 : 導体のセルの電位 U [ncell x np] と、セルの電荷 -> パネルの電荷 V [np x ncell]
+	double fvb;
 };
 
 static void cross(const double *a, const double *b, double *c)
@@ -290,6 +292,8 @@ void dsurf_free(struct dsurf_t *d)
 	free(d->pcd);
 	free(d->nv);
 	free(d->lu);
+	free(d->ub);
+	free(d->vb);
 	free(d->er);
 	free(d->piv);
 	free(d);
@@ -325,6 +329,33 @@ static int above_planes(const peec_t *p, const double *x)
 		if (dot(n, x) < n[3] - p->nodetol) return 0;
 	}
 	return 1;
+}
+
+// ブリックは物体の外に置く (外にあればブリックの電荷セルは空気中の電荷と同じに扱える)
+static int brick_overlap(const peec_t *p, const struct dsurf_t *d)
+{
+	for (int k = 0; k < p->nseg; k++) {
+		const seg_t *s = &p->seg[k];
+		if (!s->diel) continue;
+		for (int q = 1; q < 4; q++) {
+			double x[3];
+			for (int c = 0; c < 3; c++) x[c] = s->x1[c] + (0.25 * q * (s->x2[c] - s->x1[c]));
+			if (body_at(p, x, -1) >= 0) return 1;
+		}
+	}
+	for (int k = 0; k < p->ndiel; k++) {
+		const diel_t *b = &p->diel[k];
+		double n[3];
+		cross(b->ea, b->eb, n);
+		const double nn = sqrt(dot(n, n));
+		for (int i = 0; i < d->np; i++) {
+			double r[3];
+			for (int c = 0; c < 3; c++) r[c] = d->pan[i].papex[c] - b->org[c];
+			const double a = dot(r, b->ea) / dot(b->ea, b->ea), e = dot(r, b->eb) / dot(b->eb, b->eb), h = dot(r, n) / (nn * b->thick);
+			if ((a > 1e-9) && (a < 1 - 1e-9) && (e > 1e-9) && (e < 1 - 1e-9) && (h > 1e-9) && (h < 1 - 1e-9)) return 1;
+		}
+	}
+	return 0;
 }
 
 int dsurf_build(peec_t *p, FILE *fp_log)
@@ -366,6 +397,10 @@ int dsurf_build(peec_t *p, FILE *fp_log)
 		}
 	}
 	const int np = d->np;
+	if (brick_overlap(p, d)) {
+		printf("%s\n", "*** dball / drod overlaps a dielectric brick");
+		return 1;
+	}
 	d->nv = (double *)calloc((size_t)3 * np, sizeof(double));
 	if (d->nv == NULL) return 1;
 	for (int i = 0; i < np; i++) {
@@ -444,6 +479,92 @@ static int dsurf_factor(const peec_t *p, double f)
 		printf("%s\n", "*** singular dielectric surface matrix");
 		return 1;
 	}
+	return 0;
+}
+
+// 電荷セル h の周囲の媒質の 1/ε (pot_entry の重み)
+d_complex_t dsurf_invenv(const peec_t *p, int h)
+{
+	return d_inv(p->dsf->er[p->dsf->env[h] + 1]);
+}
+
+/*
+電荷を未知数にする経路 (compression = 1 / basis = 1) の電位係数
+
+  P' = P_env + (U V + V^T U^T)/2
+
+P_env は pot_entry() (サブセルの対ごとに (1/ε_g + 1/ε_h)/2 を掛けた真空の値)、
+U = P_cd (セル平均)、V = K diag(1/ε_c)。密経路の dsurf_pot() を対称化した行列と同じ式になる。
+*/
+int dsurf_lowrank(const peec_t *p, double f)
+{
+	struct dsurf_t *d = p->dsf;
+	const int np = d->np, nh = p->nchg, nc = p->ncell;
+	if (dsurf_factor(p, f)) return 1;
+	if ((d->vb != NULL) && (d->fvb == d->flu)) return 0;
+	if (d->vb == NULL) {
+		d->ub = (d_complex_t *)calloc((size_t)nc * np, sizeof(d_complex_t));
+		d->vb = (d_complex_t *)malloc((size_t)np * nc * sizeof(d_complex_t));
+		if ((d->ub == NULL) || (d->vb == NULL)) return 1;
+		for (int h = 0; h < nh; h++) {
+			const int c = p->cellof[h];
+			for (int i = 0; i < np; i++) d->ub[((size_t)c * np) + i].r += p->chg[h].len / p->carea[c] * d->pcd[((size_t)h * np) + i];
+		}
+	}
+	d->fvb = d->flu;
+	d_complex_t *x = (d_complex_t *)malloc((size_t)np * sizeof(d_complex_t));
+	if (x == NULL) return 1;
+	for (int j = 0; j < nc; j++) {
+		for (int i = 0; i < np; i++) x[i] = d_complex(0, 0);
+		for (int e = p->csoff[j]; e < p->csoff[j + 1]; e++) {
+			const int h = p->csidx[e];
+			const d_complex_t w = d_rmul(p->chg[h].len / p->carea[j], dsurf_invenv(p, h));
+			for (int i = 0; i < np; i++) x[i] = d_add(x[i], d_rmul(d->odc[((size_t)i * nh) + h], w));
+		}
+		for (int i = 0; i < np; i++) x[i] = d_mul(x[i], d_sub(d->er[d->in[i] + 1], d->er[d->out[i] + 1]));
+		lu_solve(np, d->lu, d->piv, x);
+		for (int i = 0; i < np; i++) d->vb[((size_t)i * nc) + j] = x[i];
+	}
+	free(x);
+	return 0;
+}
+
+// 低ランク項の要素 (i, j)
+d_complex_t dsurf_entry(const peec_t *p, int i, int j)
+{
+	const struct dsurf_t *d = p->dsf;
+	const int np = d->np, nc = p->ncell;
+	d_complex_t s = d_complex(0, 0);
+	for (int k = 0; k < np; k++) {
+		s = d_add(s, d_rmul(d->ub[((size_t)i * np) + k].r, d->vb[((size_t)k * nc) + j]));
+		s = d_add(s, d_rmul(d->ub[((size_t)j * np) + k].r, d->vb[((size_t)k * nc) + i]));
+	}
+	return d_rmul(0.5, s);
+}
+
+// 低ランク項と x の積を y に足す (直列 : スレッド数に依らない)
+int dsurf_apply(const peec_t *p, const d_complex_t *x, d_complex_t *y)
+{
+	const struct dsurf_t *d = p->dsf;
+	const int np = d->np, nc = p->ncell;
+	d_complex_t *u = (d_complex_t *)calloc((size_t)2 * np, sizeof(d_complex_t));
+	if (u == NULL) return 1;
+	d_complex_t *t = &u[np];
+	for (int k = 0; k < np; k++) {
+		for (int j = 0; j < nc; j++) u[k] = d_add(u[k], d_mul(d->vb[((size_t)k * nc) + j], x[j]));
+	}
+	for (int j = 0; j < nc; j++) {
+		for (int k = 0; k < np; k++) t[k] = d_add(t[k], d_rmul(d->ub[((size_t)j * np) + k].r, x[j]));
+	}
+	for (int i = 0; i < nc; i++) {
+		d_complex_t s = d_complex(0, 0);
+		for (int k = 0; k < np; k++) s = d_add(s, d_rmul(d->ub[((size_t)i * np) + k].r, u[k]));
+		y[i] = d_add(y[i], d_rmul(0.5, s));
+	}
+	for (int k = 0; k < np; k++) {
+		for (int i = 0; i < nc; i++) y[i] = d_add(y[i], d_rmul(0.5, d_mul(d->vb[((size_t)k * nc) + i], t[k])));
+	}
+	free(u);
 	return 0;
 }
 

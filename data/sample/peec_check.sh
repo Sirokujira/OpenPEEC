@@ -3760,11 +3760,50 @@ run db_sp.peec
 grep -v '^K' "$WORK/peec.cir" > "$WORK/db_sp.cir"
 set -- $(cirsim "$WORK/db_sp.cir" "$WORK/peec.s1p")
 tlok "dball spice S" "$1" 2 "$2" 1e-6
-# 使えない指定 : 分割 0、εr < 1、交差、地板の下、内半径 > 外半径、eps_inf だけ、遅延、容量なし、ブリック・圧縮との併用、分散 + spice
+# (7) 電荷を未知数にする経路 (圧縮 / basis = 1) と密行列が、送信・平面波の両方で一致 (Debye 分散の球 + 埋め込みの芯)
+for c in 0 compression basis; do
+	printf 'OpenPEEC 1 0\ntitle = wires on a ball\ncapacitance = 1\n%s\nnode = 1 0 0 0.6\nnode = 2 0 0.3 0.6\nwire = 0 0 0.6 0 0 1.6 1e-3 5.8e7 8\nwire = 0 0.3 0.6 0 0.3 1.6 1e-3 5.8e7 8\ndball = 0 0 0 1 4 4 0 2 3e5 2\ndball = 0 0 0 0.5 3 2\nport = 1 2 50\nplanewave = 60 20 1 1\nnearfield = 1.5 0 0 2.5 0 0 2 0 0\nfrequency = 1e5 1e6 1\nend\n' "$([ $c = 0 ] || echo "$c = 1")" > "$WORK/db_q.peec"
+	run db_q.peec
+	awk -F, '$1 + 0 > 0 {if (FILENAME ~ /zin/) print $3, $4; else if (FILENAME ~ /pw.csv$/ && FILENAME !~ /near/) print $3, $4; else for (i = 5; i <= 10; i++) print $i, 0}' "$WORK/zin.csv" "$WORK/pw.csv" "$WORK/near.csv" "$WORK/nearpw.csv" > "$WORK/db_q$c.txt"
+done
+for c in compression basis; do
+	# 行の並び : Zin 2 行、平面波の電圧 2 行、近傍界 (送信 / 平面波) 36 行ずつ
+	set -- $(awk 'FNR == NR {x[FNR] = $1; y[FNR] = $2; next}
+		{g = (FNR <= 2) ? 1 : (FNR <= 4) ? 2 : (FNR <= 40) ? 3 : 4; a[g] += (($1 - x[FNR]) ^ 2) + (($2 - y[FNR]) ^ 2); b[g] += (x[FNR] ^ 2) + (y[FNR] ^ 2); n++}
+		END {for (g = 1; g <= 4; g++) {e = sqrt(a[g] / b[g]); if (!(e <= m)) m = e}; printf "%d %.3e\n", n, m}' "$WORK/db_q0.txt" "$WORK/db_q$c.txt")
+	tlok "dball $c = dense" "$1" 76 "$2" "$([ $c = basis ] && echo 1e-3 || echo 1e-6)"
+done
+# (8) ブリックの立方体と球 : 1 個ずつの分極率 b、q から、軸方向に並べた 2 つの双極子の結合 (c = 2/d³) の式
+for c in b q t; do
+	{
+		printf 'OpenPEEC 1 0\ntitle = brick and ball\ncapacitance = 1\nnode = 1 30 0 0\nwire = 30 0 0 30 0 0.01 1e-5 5.8e7 1\nport = 1 0 50\n'
+		if [ $c != q ]; then echo 'dielectric = -0.8 -0.8 3.2 1.6 0 0 0 1.6 0 1.6 4 4 4 4'; fi
+		if [ $c != b ]; then echo 'dball = 0 0 0 1 6 4'; fi
+		printf 'planewave = 90 0 1 1\nfarfield = 2 4\nfrequency = 1e5 1e5 0\nend\n'
+	} > "$WORK/db_b$c.peec"
+	run db_b$c.peec
+	awk -F, -v c=$c '$1 + 0 > 0 && $2 + 0 == 90 && $3 + 0 == 0 {print c, $4 / ((8 * atan2(1, 1) * 1e5 / 299792458) ^ 2)}' "$WORK/farpw.csv"
+done > "$WORK/db_b.txt"
+set -- $(awk '{v[$1] = $2; n++} END {s = v["b"] + v["q"]; u = v["b"] * v["q"]; c = 2 / 64; e = (v["t"] - s) / (((s + (2 * c * u)) / (1 - (c * c * u))) - s) - 1; if (e < 0) e = -e; printf "%d %.3e\n", n, e}' "$WORK/db_b.txt")
+tlok "dball + brick coupling" "$1" 3 "$2" 5e-2
+# (9) 平行な地板の間 : 両面で接線電界 0、上の面を遠ざけると 1 枚の地板の値
+for c in 1 40 0; do
+	{
+		printf 'OpenPEEC 1 0\ntitle = ball between planes\ncapacitance = 1\ngroundplane = 0\n'
+		if [ $c != 0 ]; then echo "groundplane = $c"; fi
+		printf 'node = 1 -0.3 0 0.85\nwire = -0.3 0 0.85 0.3 0 0.85 1e-3 5.8e7 6\ndball = 0 0 0.45 0.3 2 6\nport = 1 0 50\nnearfield = 0.1 0.2 0 0.1 0.2 1 0 0 1\nfrequency = 1e5 1e5 0\nend\n'
+	} > "$WORK/db_p.peec"
+	run db_p.peec
+	awk -F, -v c=$c '$1 + 0 > 0 {print "z" c, $4}' "$csv"
+	if [ $c = 1 ]; then awk -F, '$1 + 0 > 0 {print "e", sqrt((($5 ^ 2) + ($6 ^ 2) + ($7 ^ 2) + ($8 ^ 2)) / (($9 ^ 2) + ($10 ^ 2)))}' "$WORK/near.csv"; fi
+done > "$WORK/db_p.txt"
+set -- $(awk '{n++} $1 == "e" {if (!($2 <= m)) m = $2; next} {z[$1] = $2} END {e = (z["z40"] / z["z0"]) - 1; if (e < 0) e = -e; if (!(e <= m)) m = e; if (!(z["z1"] / z["z0"] < 0.95)) m = 1; printf "%d %.3e\n", n, m}' "$WORK/db_p.txt")
+tlok "dball parallel planes" "$1" 5 "$2" 5e-6
+# 使えない指定 : 分割 0、εr < 1、交差、地板の下、内半径 > 外半径、eps_inf だけ、遅延、容量なし、ブリックとの重なり (一部 / 全部)、分散 + spice
 dbbad=0
 n=0
 for ed in 's/ 1 6 4$/ 1 0 4/' 's/ 1 6 4$/ 1 6 0.5/' 's/^dball = .*/&\ndball = 0.8 0 0 0.5 3 2/' 's/^dball = .*/&\ngroundplane = -0.5/' 's/^dball = .*/drod = 0 0 -1 0 0 1 0.4 0.5 4 8 2 3/' \
-          's/ 1 6 4$/ 1 6 4 0 2/' 's/^capacitance = 1/&\nretardation = 1/' 's/^capacitance = 1/capacitance = 0/' 's/^dball = .*/&\ndielectric = 3 0 0 1 0 0 0 1 0 0.1 2 1 1 1/' 's/^capacitance = 1/&\ncompression = 1/' \
+          's/ 1 6 4$/ 1 6 4 0 2/' 's/^capacitance = 1/&\nretardation = 1/' 's/^capacitance = 1/capacitance = 0/' 's/^dball = .*/&\ndielectric = 0.5 0 0 1 0 0 0 1 0 0.1 2 1 1 1/' 's/^dball = .*/&\ndielectric = -2 -2 -2 4 0 0 0 4 0 4 2 1 1 1/' \
           's/ 1 6 4$/ 1 6 4 0 2 1e3/; s/^capacitance = 1/&\nspice = 1/'; do
 	sed "$ed" "$SRC/dball.peec" > "$WORK/db_bad.peec"
 	n=$((n + 1))
