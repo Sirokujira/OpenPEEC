@@ -7,28 +7,75 @@ input_data.c
 
 #include "peec.h"
 #include <ctype.h>
+#include <limits.h>
 
 #define MAXTOKEN 100
+#define MAXLINE 8192      // 1 行の上限 (BUFSIZ は MSVC で 512 しか無く、8 本の mtl_l が入らない)
 
 // 動的配列の伸長 (C99 VLA は MSVC 非対応のため malloc/realloc + フラット配列を使う)
 #define APPEND(ptr, num, cap, type) \
 	do { \
 		if ((num) >= (cap)) { \
-			(cap) = (cap) ? (2 * (cap)) : 16; \
-			(ptr) = (type *)realloc((ptr), (size_t)(cap) * sizeof(type)); \
+			const int newcap = (cap) ? (2 * (cap)) : 16; \
+			type *q = ((cap) > INT_MAX / 8) ? NULL : (type *)realloc((ptr), (size_t)newcap * sizeof(type)); \
+			if (q == NULL) { \
+				printf("%s\n", "*** memory allocation error (input data)"); \
+				return 1; \
+			} \
+			(ptr) = q; \
+			(cap) = newcap; \
 		} \
 	} while (0)
 
-// 非負整数のノード id
-static int nodeid(const char *str, int *err)
+// 分割数など個数の上限 (積は wire.c / 下の検査で double で調べる)
+#define MAXCOUNT 1000000
+
+// 実数の語 : 語全体が有限の数でなければ *err = 1 (メッセージは 1 行につき最初の 1 個)
+static double num(const char *key, const char *str, int *err)
 {
-	char *endp = NULL;
-	const long v = strtol(str, &endp, 10);
-	if ((endp == str) || (*endp != '\0') || (v < 0) || (v > 100000000)) {
+	double v = 0;
+	if (!str_real(str, &v)) {
+		if (!*err) printf("*** %s : '%s' is not a finite number\n", key, str);
 		*err = 1;
 		return 0;
 	}
-	return (int)v;
+	return v;
+}
+
+// lo 以上 hi 以下の整数の語 (1e3 のように値が整数なら指数形でもよい)
+static int inum(const char *key, const char *str, int lo, int hi, int *err)
+{
+	int v = 0;
+	if (!str_int(str, &v) || (v < lo) || (v > hi)) {
+		if (!*err) printf("*** %s : '%s' is not an integer between %d and %d\n", key, str, lo, hi);
+		*err = 1;
+		return lo;
+	}
+	return v;
+}
+
+// 個数 (下限は各キーが調べる)
+static int count(const char *key, const char *str, int *err)
+{
+	return inum(key, str, 0, MAXCOUNT, err);
+}
+
+// 非負整数のノード id
+static int nodeid(const char *key, const char *str, int *err)
+{
+	return inum(key, str, 0, 100000000, err);
+}
+
+// ncid の容量 cap に合わせて座標配列を伸ばす
+static int grow_xyz(peec_t *p, int cap)
+{
+	double *q = (double *)realloc(p->ncxyz, (size_t)cap * 3 * sizeof(double));
+	if (q == NULL) {
+		printf("%s\n", "*** memory allocation error (input data)");
+		return 1;
+	}
+	p->ncxyz = q;
+	return 0;
 }
 
 static void updatemax(peec_t *p, int id)
@@ -74,6 +121,7 @@ static int helix_expand(peec_t *p, helix_t *h, double a, double sigma, int ndiv,
 	e2[2] = (h->ax[0] * e1[1]) - (h->ax[1] * e1[0]);
 
 	const double nseg = ceil((ndiv * h->turns) - 1e-9);
+	if (!(nseg <= MAXCOUNT)) return 1;
 	h->nseg = (nseg < 1) ? 1 : (int)nseg;
 	h->iwire = p->nwire;
 	h->len = 0;
@@ -114,7 +162,7 @@ static int helix_expand(peec_t *p, helix_t *h, double a, double sigma, int ndiv,
 		const double *x = end ? h->e : h->s;
 		if (id < 0) continue;
 		APPEND(p->ncid, p->nnodexyz, *cnode, int);
-		p->ncxyz = (double *)realloc(p->ncxyz, (size_t)(*cnode) * 3 * sizeof(double));
+		if (grow_xyz(p, *cnode)) return 1;
 		p->ncid[p->nnodexyz] = id;
 		for (int k = 0; k < 3; k++) p->ncxyz[3 * p->nnodexyz + k] = x[k];
 		updatemax(p, id);
@@ -127,12 +175,12 @@ static int helix_expand(peec_t *p, helix_t *h, double a, double sigma, int ndiv,
 // 書式の誤りは *err = 1、メッセージを出したときは 1 を返す
 static int diel_poles(char **token, int ntoken, int it0, const char *key, diel_t *e, int *err)
 {
-	e->epsinf = atof(token[it0]);
+	e->epsinf = num(key, token[it0], err);
 	const int nrest = ntoken - it0 - 1;   // eps_inf の後ろの語数
 	if (nrest == 1) {
 		// 単極 (従来の書き方) : 強度は epsr - eps_inf
 		e->npole = 1;
-		e->pf[0] = atof(token[it0 + 1]);
+		e->pf[0] = num(key, token[it0 + 1], err);
 		e->pde[0] = e->epsr - e->epsinf;
 	}
 	else {
@@ -158,16 +206,16 @@ static int diel_poles(char **token, int ntoken, int it0, const char *key, diel_t
 			const int k = e->npole;
 			e->pkind[k] = kind;
 			if (kind == POLE_SIGMA) {
-				e->pde[k] = atof(token[it]);
+				e->pde[k] = num(key, token[it], err);
 			}
 			else if (kind == POLE_DRUDE) {
-				e->pf[k] = atof(token[it]);
-				e->pg[k] = atof(token[it + 1]);
+				e->pf[k] = num(key, token[it], err);
+				e->pg[k] = num(key, token[it + 1], err);
 			}
 			else {
-				e->pf[k] = atof(token[it]);
-				e->pde[k] = atof(token[it + 1]);
-				if (kind == POLE_LORENTZ) e->pg[k] = atof(token[it + 2]);
+				e->pf[k] = num(key, token[it], err);
+				e->pde[k] = num(key, token[it + 1], err);
+				if (kind == POLE_LORENTZ) e->pg[k] = num(key, token[it + 2], err);
 			}
 			e->npole++;
 			it += nw;
@@ -200,11 +248,90 @@ static int diel_poles(char **token, int ntoken, int it0, const char *key, diel_t
 	return 0;
 }
 
-int input_data(FILE *fp, peec_t *p)
+// 結合したインダクタの結合係数の行列 K (対角 1) が半正定値か (負のインダクタンスを
+// 作らないか) を K + eps I の Cholesky 分解で調べる。|k| = 1 (最小固有値 0) は通す。
+// 桁を丸めて書いた k も通すため eps は 1e-6。半正定値でなければ (メモリ不足も) 1
+static int mutual_indefinite(const peec_t *p)
+{
+	const char errmem[] = "*** memory allocation error (mutual)";
+	int *idx = (int *)malloc((size_t)(p->nind + 1) * sizeof(int));
+	if (idx == NULL) {
+		printf("%s\n", errmem);
+		return 1;
+	}
+	for (int j = 0; j < p->nind; j++) idx[j] = -1;
+	int n = 0;
+	for (int i = 0; i < p->nmut; i++) {
+		if (idx[p->mut[i].l1] < 0) idx[p->mut[i].l1] = n++;
+		if (idx[p->mut[i].l2] < 0) idx[p->mut[i].l2] = n++;
+	}
+	double *a = (double *)calloc((size_t)n * n + 1, sizeof(double));
+	if (a == NULL) {
+		printf("%s\n", errmem);
+		free(idx);
+		return 1;
+	}
+	for (int j = 0; j < n; j++) a[((size_t)j * n) + j] = 1 + 1e-6;
+	int bad = 0;
+	for (int i = 0; i < p->nmut; i++) {
+		const int q = idx[p->mut[i].l1], r = idx[p->mut[i].l2];
+		a[((size_t)q * n) + r] = a[((size_t)r * n) + q] = p->mut[i].k;
+	}
+	for (int j = 0; !bad && (j < n); j++) {
+		double *aj = &a[(size_t)j * n];
+		for (int i = 0; i <= j; i++) {
+			const double *ai = &a[(size_t)i * n];
+			double t = aj[i];
+			for (int k = 0; k < i; k++) t -= ai[k] * aj[k];
+			if (i < j) aj[i] = t / ai[i];
+			else if (!(t > 0)) bad = 1;
+			else aj[i] = sqrt(t);
+		}
+	}
+	free(a);
+	free(idx);
+	if (bad) printf("%s\n", "*** mutual : the coupling matrix is not positive semidefinite (negative inductance)");
+	return bad;
+}
+
+static int cmp_pair(const void *a, const void *b)
+{
+	const int *u = (const int *)a, *v = (const int *)b;
+	if (u[0] != v[0]) return (u[0] < v[0]) ? -1 : 1;
+	return (u[1] < v[1]) ? -1 : (u[1] > v[1]);
+}
+
+// 同じ対への mutual が 2 行あれば (メモリ不足も) 1
+static int mutual_repeated(const peec_t *p)
+{
+	int *q = (int *)malloc((size_t)2 * p->nmut * sizeof(int));
+	if (q == NULL) {
+		printf("%s\n", "*** memory allocation error (mutual)");
+		return 1;
+	}
+	for (int i = 0; i < p->nmut; i++) {
+		const int a = p->mut[i].l1, b = p->mut[i].l2;
+		q[2 * (size_t)i] = (a < b) ? a : b;
+		q[(2 * (size_t)i) + 1] = (a < b) ? b : a;
+	}
+	qsort(q, (size_t)p->nmut, 2 * sizeof(int), cmp_pair);
+	int dup = 0;
+	for (size_t i = 1; !dup && (i < (size_t)p->nmut); i++) {
+		if (!cmp_pair(&q[2 * i], &q[2 * (i - 1)])) {
+			dup = 1;
+			printf("*** mutual : more than one line for the pair %s %s\n", p->ind[q[2 * i]].name, p->ind[q[(2 * i) + 1]].name);
+		}
+	}
+	free(q);
+	return dup;
+}
+
+int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 {
 	int    nline = 0;
-	char   strline[BUFSIZ], strkey[BUFSIZ], strsave[BUFSIZ];
-	char   *token[MAXTOKEN];
+	char   strline[MAXLINE], strkey[MAXLINE], strsave[MAXLINE];
+	char   *token[MAXTOKEN + 1];
+	char   eqstr[] = "=", nostr[] = "";
 	const char sep[] = " \t";
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
@@ -222,11 +349,16 @@ int input_data(FILE *fp, peec_t *p)
 
 	// read
 	while (fgets(strline, sizeof(strline), fp) != NULL) {
-		// skip a empty line
-		if (strlen(strline) <= 1) continue;
+		// バッファより長い行 : 残りを次の行と読み違えない (注釈と title は切り捨て、データは誤り)
+		int toolong = 0;
+		if ((strlen(strline) == sizeof(strline) - 1) && (strline[sizeof(strline) - 2] != '\n')) {
+			int c;
+			while (((c = fgetc(fp)) != EOF) && (c != '\n')) toolong = 1;
+		}
 
-		// skip a comment line
-		if (strline[0] == '#') continue;
+		// skip a blank or comment line
+		const char *head = strline + strspn(strline, " \t\r\n");
+		if ((*head == '\0') || (*head == '#')) continue;
 
 		// delete "\n"
 		if (strstr(strline, "\r\n") != NULL) {
@@ -242,16 +374,34 @@ int input_data(FILE *fp, peec_t *p)
 		// save "strline"
 		strcpy(strsave, strline);
 
-		// token ("strline" is destroyed)
-		const int ntoken = tokenize(strline, sep, token, MAXTOKEN);
-
-		// check number of data and "=" (exclude header)
-		if ((nline > 0) && ((ntoken < 3) || strcmp(token[1], "="))) continue;
+		// token ("strline" is destroyed) : 最初の "=" で分ける (前後の空白は要らない)。
+		// token[0] = キー、token[1] = "="、token[2] 以降 = 値
+		char *eq = (nline > 0) ? strchr(strline, '=') : NULL;
+		int ntoken, err = 0;
+		if (nline == 0) {
+			ntoken = tokenize(strline, sep, token, MAXTOKEN);
+		}
+		else {
+			if (eq != NULL) *eq = '\0';
+			if ((eq == NULL) || (tokenize(strline, sep, token, MAXTOKEN) != 1)) {
+				printf("*** warning : not a \"key = value\" line, ignored : %s\n", strsave);
+				fprintf(fp_log, "*** warning : not a \"key = value\" line, ignored : %s\n", strsave);
+				continue;
+			}
+			token[1] = eqstr;
+			ntoken = 2 + tokenize(eq + 1, sep, &token[2], MAXTOKEN - 1);
+			// '#' で始まる語から後ろは注釈 (名前の位置は除く)
+			const int name = !strcmp(token[0], "mutual") ? 2 : (!strcmp(token[0], "inductor") || !strcmp(token[0], "sparam")) ? 1 : 0;
+			int nt = 2 + name;
+			while ((nt < ntoken) && (token[nt][0] != '#')) nt++;
+			// 値が多すぎる、または行が長すぎるデータは切り捨てずに誤りにする
+			if ((nt >= ntoken) && (toolong || (ntoken > MAXTOKEN))) err = 1;
+			if (nt < ntoken) ntoken = nt;
+			if (ntoken == 2) token[2] = nostr;
+		}
 
 		// keyword
 		strcpy(strkey, token[0]);
-
-		int err = 0;
 
 		if      (nline == 0) {
 			if (strcmp(strkey, "OpenPEEC")) {
@@ -262,16 +412,17 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "title")) {
 			const char *s = strchr(strsave, '=') + 1;
 			while (*s == ' ' || *s == '\t') s++;
-			strcpy(p->title, s);
+			strncpy(p->title, s, sizeof(p->title) - 1);
+			err = 0;               // 語の数・長さの制限を受けない
 		}
 		else if (!strcmp(strkey, "resistor")) {
 			if (ntoken < 5) err = 1;
 			else {
 				APPEND(p->res, p->nres, cres, rc_t);
 				rc_t *e = &p->res[p->nres];
-				e->n1 = nodeid(token[2], &err);
-				e->n2 = nodeid(token[3], &err);
-				e->val = atof(token[4]);
+				e->n1 = nodeid(strkey, token[2], &err);
+				e->n2 = nodeid(strkey, token[3], &err);
+				e->val = num(strkey, token[4], &err);
 				if (e->val <= 0) err = 1;
 				updatemax(p, e->n1);
 				updatemax(p, e->n2);
@@ -287,9 +438,9 @@ int input_data(FILE *fp, peec_t *p)
 			else {
 				APPEND(p->cap, p->ncap, ccap, rc_t);
 				rc_t *e = &p->cap[p->ncap];
-				e->n1 = nodeid(token[2], &err);
-				e->n2 = nodeid(token[3], &err);
-				e->val = atof(token[4]);
+				e->n1 = nodeid(strkey, token[2], &err);
+				e->n2 = nodeid(strkey, token[3], &err);
+				e->val = num(strkey, token[4], &err);
 				// 負の容量も受け付ける (C = P^-1 を枝に分けた PEEC の等価回路では同じ
 				// 導体のセル間の枝が負になることがある : spice 出力の読み戻し)。0 は拒否
 				if (e->val == 0) err = 1;
@@ -309,9 +460,9 @@ int input_data(FILE *fp, peec_t *p)
 				ind_t *e = &p->ind[p->nind];
 				strncpy(e->name, token[2], NAMELEN - 1);
 				e->name[NAMELEN - 1] = '\0';
-				e->n1 = nodeid(token[3], &err);
-				e->n2 = nodeid(token[4], &err);
-				e->val = atof(token[5]);
+				e->n1 = nodeid(strkey, token[3], &err);
+				e->n2 = nodeid(strkey, token[4], &err);
+				e->val = num(strkey, token[5], &err);
 				if (e->val <= 0) err = 1;
 				updatemax(p, e->n1);
 				updatemax(p, e->n2);
@@ -328,9 +479,9 @@ int input_data(FILE *fp, peec_t *p)
 			else {
 				APPEND(p->exc, p->nexc, cexcit, exc_t);
 				exc_t *e = &p->exc[p->nexc];
-				e->port = nodeid(token[2], &err) - 1;
-				e->amp = atof(token[3]);
-				e->phase = (ntoken > 4) ? atof(token[4]) : 0;
+				e->port = nodeid(strkey, token[2], &err) - 1;
+				e->amp = num(strkey, token[3], &err);
+				e->phase = (ntoken > 4) ? num(strkey, token[4], &err) : 0;
 				if (e->port < 0) err = 1;
 				if (!err) p->nexc++;
 			}
@@ -350,7 +501,7 @@ int input_data(FILE *fp, peec_t *p)
 				e->np = (ntoken - 3) / 2;
 				e->node = (int *)malloc((size_t)(2 * e->np) * sizeof(int));
 				for (int i = 0; i < 2 * e->np; i++) {
-					e->node[i] = nodeid(token[3 + i], &err);
+					e->node[i] = nodeid(strkey, token[3 + i], &err);
 					updatemax(p, e->node[i]);
 				}
 				for (int i = 0; !err && (i < e->np); i++) {
@@ -379,22 +530,22 @@ int input_data(FILE *fp, peec_t *p)
 				APPEND(p->tl, p->ntl, ctl, tline_t);
 				tline_t *e = &p->tl[p->ntl];
 				memset(e, 0, sizeof(tline_t));
-				e->n1 = nodeid(token[2], &err);
-				e->n2 = nodeid(token[3], &err);
-				e->n3 = nodeid(token[4], &err);
-				e->n4 = nodeid(token[5], &err);
+				e->n1 = nodeid(strkey, token[2], &err);
+				e->n2 = nodeid(strkey, token[3], &err);
+				e->n3 = nodeid(strkey, token[4], &err);
+				e->n4 = nodeid(strkey, token[5], &err);
 				if (!strcmp(token[6], "rlgc")) {
 					if (ntoken < 12) err = 1;
 					else {
 						e->rlgc = 1;
-						e->len = atof(token[7]);
-						e->r = atof(token[8]);
-						e->l = atof(token[9]);
-						e->g = atof(token[10]);
-						e->c = atof(token[11]);
-						e->rs = (ntoken >= 13) ? atof(token[12]) : 0;
-						e->tand = (ntoken >= 14) ? atof(token[13]) : 0;
-						e->rsx = (ntoken >= 15) ? atoi(token[14]) : 0;
+						e->len = num(strkey, token[7], &err);
+						e->r = num(strkey, token[8], &err);
+						e->l = num(strkey, token[9], &err);
+						e->g = num(strkey, token[10], &err);
+						e->c = num(strkey, token[11], &err);
+						e->rs = (ntoken >= 13) ? num(strkey, token[12], &err) : 0;
+						e->tand = (ntoken >= 14) ? num(strkey, token[13], &err) : 0;
+						e->rsx = (ntoken >= 15) ? inum(strkey, token[14], 0, 1, &err) : 0;
 						if ((e->rsx < 0) || (e->rsx > 1)) err = 1;
 						if ((e->len <= 0) || (e->l <= 0) || (e->c <= 0) || (e->r < 0) ||
 						    (e->g < 0) || (e->rs < 0) || (e->tand < 0)) err = 1;
@@ -410,14 +561,14 @@ int input_data(FILE *fp, peec_t *p)
 					if (ntoken < 12) err = 1;
 					else {
 						e->rlgc = 2;
-						e->len = atof(token[7]);
-						e->ra = atof(token[8]);
-						e->rb = atof(token[9]);
-						e->rc = atof(token[10]);
-						e->sigma = atof(token[11]);
-						const double epsr = (ntoken >= 13) ? atof(token[12]) : 1;
-						e->tand = (ntoken >= 14) ? atof(token[13]) : 0;
-						e->sigs = (ntoken >= 15) ? atof(token[14]) : e->sigma;
+						e->len = num(strkey, token[7], &err);
+						e->ra = num(strkey, token[8], &err);
+						e->rb = num(strkey, token[9], &err);
+						e->rc = num(strkey, token[10], &err);
+						e->sigma = num(strkey, token[11], &err);
+						const double epsr = (ntoken >= 13) ? num(strkey, token[12], &err) : 1;
+						e->tand = (ntoken >= 14) ? num(strkey, token[13], &err) : 0;
+						e->sigs = (ntoken >= 15) ? num(strkey, token[14], &err) : e->sigma;
 						if ((e->len <= 0) || (e->ra <= 0) || (e->rb <= e->ra) || (e->rc <= e->rb) ||
 						    (e->sigma <= 0) || (e->sigs <= 0) || (epsr < 1) || (e->tand < 0)) err = 1;
 						if (!err) {
@@ -431,9 +582,9 @@ int input_data(FILE *fp, peec_t *p)
 					}
 				}
 				else {
-					e->z0 = atof(token[6]);
-					e->td = atof(token[7]);
-					const double db = (ntoken >= 9) ? atof(token[8]) : 0;
+					e->z0 = num(strkey, token[6], &err);
+					e->td = num(strkey, token[7], &err);
+					const double db = (ntoken >= 9) ? num(strkey, token[8], &err) : 0;
 					if ((e->z0 <= 0) || (e->td <= 0) || (db < 0)) err = 1;
 					e->att = pow(10, -db / 20);
 				}
@@ -459,7 +610,7 @@ int input_data(FILE *fp, peec_t *p)
 				memset(e, 0, sizeof(mtl_t));
 				e->n = n;
 				e->er = 1;
-				e->len = atof(token[2]);
+				e->len = num(strkey, token[2], &err);
 				if (e->len <= 0) err = 1;
 				e->node = (int *)malloc((size_t)((2 * n) + 2) * sizeof(int));
 				e->l = (double *)calloc((size_t)6 * n * n, sizeof(double));
@@ -469,7 +620,7 @@ int input_data(FILE *fp, peec_t *p)
 				e->g = &e->l[4 * n * n];
 				e->cd = &e->l[5 * n * n];
 				for (int i = 0; i < (2 * n) + 2; i++) {
-					e->node[i] = nodeid(token[(i < 2 * n) ? (5 + i) : (3 + i - (2 * n))], &err);
+					e->node[i] = nodeid(strkey, token[(i < 2 * n) ? (5 + i) : (3 + i - (2 * n))], &err);
 					updatemax(p, e->node[i]);
 				}
 				for (int i = 0; i < 2 * n; i++) {
@@ -493,7 +644,7 @@ int input_data(FILE *fp, peec_t *p)
 			double *a = !strcmp(strkey, "mtl_l") ? e->l : !strcmp(strkey, "mtl_c") ? e->c :
 			            !strcmp(strkey, "mtl_r") ? e->r : !strcmp(strkey, "mtl_rs") ? e->rs : e->g;
 			for (int i = 0, k = 2; i < e->n; i++) {
-				for (int j = 0; j <= i; j++, k++) a[(i * e->n) + j] = a[(j * e->n) + i] = atof(token[k]);
+				for (int j = 0; j <= i; j++, k++) a[(i * e->n) + j] = a[(j * e->n) + i] = num(strkey, token[k], &err);
 			}
 			if (a == e->l) e->setl = 1;
 			if (a == e->c) e->setc = 1;
@@ -506,7 +657,7 @@ int input_data(FILE *fp, peec_t *p)
 				printf(errfmt2, strkey);
 				return 1;
 			}
-			for (int i = 0; i < 3 * e->n; i++) e->wx[i] = atof(token[2 + i]);
+			for (int i = 0; i < 3 * e->n; i++) e->wx[i] = num(strkey, token[2 + i], &err);
 			e->nwx = e->n;
 		}
 		else if (!strcmp(strkey, "mtl_bar")) {
@@ -516,18 +667,18 @@ int input_data(FILE *fp, peec_t *p)
 				printf(errfmt2, strkey);
 				return 1;
 			}
-			for (int i = 0; i < 4 * e->n; i++) e->bx[i] = atof(token[2 + i]);
+			for (int i = 0; i < 4 * e->n; i++) e->bx[i] = num(strkey, token[2 + i], &err);
 			e->bar = 1;
 		}
 		else if (!strcmp(strkey, "mtl_sub")) {
 			// mtl_sub = 厚さ εr [tanδ] (地板の上の誘電体の層。繰り返すと上へ重なる)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
-			if ((e == NULL) || (e->nsub >= MTL_MAXSUB) || (ntoken < 4) || (ntoken > 5) || !(atof(token[2]) > 0) || !(atof(token[3]) >= 1) ||
-			    ((ntoken == 5) && !(atof(token[4]) >= 0))) {
+			if ((e == NULL) || (e->nsub >= MTL_MAXSUB) || (ntoken < 4) || (ntoken > 5) || !(num(strkey, token[2], &err) > 0) || !(num(strkey, token[3], &err) >= 1) ||
+			    ((ntoken == 5) && !(num(strkey, token[4], &err) >= 0))) {
 				printf(errfmt2, strkey);
 				return 1;
 			}
-			for (int i = 2; i < ntoken; i++) e->sub[e->nsub][i - 2] = atof(token[i]);
+			for (int i = 2; i < ntoken; i++) e->sub[e->nsub][i - 2] = num(strkey, token[i], &err);
 			e->nsub++;
 		}
 		else if (!strcmp(strkey, "mtl_ref")) {
@@ -535,7 +686,7 @@ int input_data(FILE *fp, peec_t *p)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
 			const int ref = (!strcmp(token[2], "plane") && (ntoken == 3)) ? 1 :
 			                (!strcmp(token[2], "wire") && (ntoken == 6)) ? 2 :
-			                (!strcmp(token[2], "shield") && ((ntoken == 4) || ((ntoken == 5) && (atof(token[4]) > 0)))) ? 3 :
+			                (!strcmp(token[2], "shield") && ((ntoken == 4) || ((ntoken == 5) && (num(strkey, token[4], &err) > 0)))) ? 3 :
 			                (!strcmp(token[2], "bar") && (ntoken == 7)) ? 4 : 0;
 			if ((e == NULL) || (ref == 0)) {
 				printf(errfmt2, strkey);
@@ -543,15 +694,15 @@ int input_data(FILE *fp, peec_t *p)
 			}
 			e->ref = ref;
 			for (int i = 3; i < ntoken; i++) {
-				if (ref == 4) e->bx[(4 * e->n) + i - 3] = atof(token[i]);
-				else e->refp[i - 3] = atof(token[i]);
+				if (ref == 4) e->bx[(4 * e->n) + i - 3] = num(strkey, token[i], &err);
+				else e->refp[i - 3] = num(strkey, token[i], &err);
 			}
 		}
 		else if (!strcmp(strkey, "mtl_er") || !strcmp(strkey, "mtl_sigma")) {
 			// mtl_er = εr / mtl_sigma = σ [σ基準]
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
 			const int iser = !strcmp(strkey, "mtl_er");
-			const double v1 = atof(token[2]), v2 = (ntoken > 3) ? atof(token[3]) : v1;
+			const double v1 = num(strkey, token[2], &err), v2 = (ntoken > 3) ? num(strkey, token[3], &err) : v1;
 			if ((e == NULL) || (ntoken > (iser ? 3 : 4)) || !(v1 > 0) || !(v2 > 0) || (iser && (v1 < 1))) {
 				printf(errfmt2, strkey);
 				return 1;
@@ -566,8 +717,8 @@ int input_data(FILE *fp, peec_t *p)
 			// tline_diel / mtl_diel = f0 [f1 f2] (直前の線路の tanδ を因果的な広帯域 Debye 分散にする)
 			const int ist = !strcmp(strkey, "tline_diel");
 			double *fd = ist ? ((p->ntl > 0) ? p->tl[p->ntl - 1].fd : NULL) : ((p->nml > 0) ? p->ml[p->nml - 1].fd : NULL);
-			const double f1 = (ntoken > 3) ? atof(token[3]) : 1e3, f2 = (ntoken > 4) ? atof(token[4]) : 1e12;
-			const double f0 = atof(token[2]);
+			const double f1 = (ntoken > 3) ? num(strkey, token[3], &err) : 1e3, f2 = (ntoken > 4) ? num(strkey, token[4], &err) : 1e12;
+			const double f0 = num(strkey, token[2], &err);
 			int bad = (fd == NULL) || ((ntoken != 3) && (ntoken != 5)) || !(f1 > 0) || !(f0 > f1) || !(f2 > f0);
 			if (!bad) {
 				fd[0] = f0;
@@ -588,7 +739,7 @@ int input_data(FILE *fp, peec_t *p)
 				printf(errfmt2, strkey);
 				return 1;
 			}
-			p->ml[p->nml - 1].skin = atoi(token[2]);
+			p->ml[p->nml - 1].skin = inum(strkey, token[2], 0, 1, &err);
 		}
 		else if (!strcmp(strkey, "mtl_coat")) {
 			// mtl_coat = b1 εr1 [b2 εr2 ...] (絶縁被覆の外半径と比誘電率。n + 1 組なら最後は基準の丸線)
@@ -600,7 +751,7 @@ int input_data(FILE *fp, peec_t *p)
 				return 1;
 			}
 			e->ncoat = (ntoken - 2) / 2;
-			for (int i = 0; i < 2 * e->ncoat; i++) e->coat[e->nlay][i] = atof(token[2 + i]);
+			for (int i = 0; i < 2 * e->ncoat; i++) e->coat[e->nlay][i] = num(strkey, token[2 + i], &err);
 			e->nlay++;
 		}
 		else if (!strcmp(strkey, "mtl_tand")) {
@@ -608,10 +759,10 @@ int input_data(FILE *fp, peec_t *p)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
 			int bad = (e == NULL) || (ntoken > 3 + MTL_MAXLAY);
 			if (!bad) {
-				e->tand = e->tandc = atof(token[2]);
+				e->tand = e->tandc = num(strkey, token[2], &err);
 				if (e->tand < 0) bad = 1;
 				for (int l = 0; l < MTL_MAXLAY; l++) {
-					e->tandl[l] = (ntoken > 3 + l) ? atof(token[3 + l]) : ((l > 0) ? e->tandl[l - 1] : e->tand);
+					e->tandl[l] = (ntoken > 3 + l) ? num(strkey, token[3 + l], &err) : ((l > 0) ? e->tandl[l - 1] : e->tand);
 					if (e->tandl[l] < 0) bad = 1;
 					if (e->tandl[l] != e->tand) e->tandc = e->tandl[l];
 				}
@@ -631,7 +782,7 @@ int input_data(FILE *fp, peec_t *p)
 				e->name1[NAMELEN - 1] = '\0';
 				strncpy(e->name2, token[3], NAMELEN - 1);
 				e->name2[NAMELEN - 1] = '\0';
-				e->k = atof(token[4]);
+				e->k = num(strkey, token[4], &err);
 				e->l1 = e->l2 = -1;
 				// 0 < |k| <= 1 (負の k はドットの向きの反転 = 逆向きの結合。
 				// PEEC の部分相互インダクタンスは区間の向きで負になる : spice 出力の読み戻し)
@@ -649,10 +800,10 @@ int input_data(FILE *fp, peec_t *p)
 				APPEND(p->src, p->nsrc, csrc, src_t);
 				src_t *e = &p->src[p->nsrc];
 				e->isvsrc = !strcmp(strkey, "vsource");
-				e->n1 = nodeid(token[2], &err);
-				e->n2 = nodeid(token[3], &err);
-				e->amp = atof(token[4]);
-				e->phase = (ntoken > 5) ? atof(token[5]) : 0;
+				e->n1 = nodeid(strkey, token[2], &err);
+				e->n2 = nodeid(strkey, token[3], &err);
+				e->amp = num(strkey, token[4], &err);
+				e->phase = (ntoken > 5) ? num(strkey, token[5], &err) : 0;
 				e->ibr = -1;
 				updatemax(p, e->n1);
 				updatemax(p, e->n2);
@@ -668,10 +819,10 @@ int input_data(FILE *fp, peec_t *p)
 			else {
 				APPEND(p->ncid, p->nnodexyz, cnode, int);
 				// 座標配列は id 配列と同じ個数だけ伸ばす
-				p->ncxyz = (double *)realloc(p->ncxyz, (size_t)cnode * 3 * sizeof(double));
-				p->ncid[p->nnodexyz] = nodeid(token[2], &err);
+				if (grow_xyz(p, cnode)) return 1;
+				p->ncid[p->nnodexyz] = nodeid(strkey, token[2], &err);
 				for (int k = 0; k < 3; k++) {
-					p->ncxyz[3 * p->nnodexyz + k] = atof(token[3 + k]);
+					p->ncxyz[3 * p->nnodexyz + k] = num(strkey, token[3 + k], &err);
 				}
 				updatemax(p, p->ncid[p->nnodexyz]);
 				if (!err) p->nnodexyz++;
@@ -691,26 +842,26 @@ int input_data(FILE *fp, peec_t *p)
 				wire_t *e = &p->wire[p->nwire];
 				memset(e, 0, sizeof(wire_t));
 				for (int k = 0; k < 3; k++) {
-					e->x1[k] = atof(token[2 + k]);
-					e->x2[k] = atof(token[5 + k]);
+					e->x1[k] = num(strkey, token[2 + k], &err);
+					e->x2[k] = num(strkey, token[5 + k], &err);
 				}
 				if (isbar) {
 					e->shape = SHAPE_BAR;
-					e->width = atof(token[8]);
-					e->thick = atof(token[9]);
-					e->sigma = atof(token[10]);
-					e->ndiv = atoi(token[11]);
-					e->ndivw = (ntoken >= 13) ? atoi(token[12]) : 1;
-					e->ndivt = (ntoken >= 14) ? atoi(token[13]) : 1;
+					e->width = num(strkey, token[8], &err);
+					e->thick = num(strkey, token[9], &err);
+					e->sigma = num(strkey, token[10], &err);
+					e->ndiv = count(strkey, token[11], &err);
+					e->ndivw = (ntoken >= 13) ? count(strkey, token[12], &err) : 1;
+					e->ndivt = (ntoken >= 14) ? count(strkey, token[13], &err) : 1;
 					if ((e->width <= 0) || (e->thick <= 0) || (e->ndivw < 1) || (e->ndivt < 1)) err = 1;
 				}
 				else {
 					e->shape = SHAPE_ROUND;
-					e->radius = atof(token[8]);
-					e->sigma = atof(token[9]);
-					e->ndiv = atoi(token[10]);
+					e->radius = num(strkey, token[8], &err);
+					e->sigma = num(strkey, token[9], &err);
+					e->ndiv = count(strkey, token[10], &err);
 					// 断面分割 (n x n 格子のうち円内のセル。1 = 分割しない)
-					e->ndivw = (ntoken >= 12) ? atoi(token[11]) : 1;
+					e->ndivw = (ntoken >= 12) ? count(strkey, token[11], &err) : 1;
 					if ((e->radius <= 0) || (e->ndivw < 1)) err = 1;
 				}
 				const double dx = e->x2[0] - e->x1[0];
@@ -737,17 +888,17 @@ int input_data(FILE *fp, peec_t *p)
 				helix_t *h = &p->helix[p->nhelix];
 				memset(h, 0, sizeof(helix_t));
 				for (int k = 0; k < 3; k++) {
-					h->c[k] = atof(token[2 + k]);
-					h->ax[k] = atof(token[5 + k]);
-					h->s[k] = atof(token[8 + k]);
+					h->c[k] = num(strkey, token[2 + k], &err);
+					h->ax[k] = num(strkey, token[5 + k], &err);
+					h->s[k] = num(strkey, token[8 + k], &err);
 				}
-				h->pitch = atof(token[11]);
-				h->turns = atof(token[12]);
-				const double a = atof(token[13]);
-				const double sigma = atof(token[14]);
-				const int ndiv = atoi(token[15]);
-				h->nstart = (ntoken >= 17) ? nodeid(token[16], &err) : -1;
-				h->nend = (ntoken >= 18) ? nodeid(token[17], &err) : -1;
+				h->pitch = num(strkey, token[11], &err);
+				h->turns = num(strkey, token[12], &err);
+				const double a = num(strkey, token[13], &err);
+				const double sigma = num(strkey, token[14], &err);
+				const int ndiv = count(strkey, token[15], &err);
+				h->nstart = (ntoken >= 17) ? nodeid(strkey, token[16], &err) : -1;
+				h->nend = (ntoken >= 18) ? nodeid(strkey, token[17], &err) : -1;
 				if ((h->turns <= 0) || (a <= 0) || (sigma < 0) || (ndiv < 1)) err = 1;
 				if (!err) err = helix_expand(p, h, a, sigma, ndiv, &cwire, &cnode);
 				if (!err) p->nhelix++;
@@ -766,15 +917,15 @@ int input_data(FILE *fp, peec_t *p)
 				plate_t *e = &p->plate[p->nplate];
 				memset(e, 0, sizeof(plate_t));
 				for (int k = 0; k < 3; k++) {
-					e->org[k] = atof(token[2 + k]);
-					e->ea[k] = atof(token[5 + k]);
-					e->eb[k] = atof(token[8 + k]);
+					e->org[k] = num(strkey, token[2 + k], &err);
+					e->ea[k] = num(strkey, token[5 + k], &err);
+					e->eb[k] = num(strkey, token[8 + k], &err);
 				}
-				e->thick = atof(token[11]);
-				e->sigma = atof(token[12]);
-				e->ndiva = atoi(token[13]);
-				e->ndivb = atoi(token[14]);
-				e->ndivt = (ntoken >= 16) ? atoi(token[15]) : 1;
+				e->thick = num(strkey, token[11], &err);
+				e->sigma = num(strkey, token[12], &err);
+				e->ndiva = count(strkey, token[13], &err);
+				e->ndivb = count(strkey, token[14], &err);
+				e->ndivt = (ntoken >= 16) ? count(strkey, token[15], &err) : 1;
 				const double la = sqrt((e->ea[0] * e->ea[0]) + (e->ea[1] * e->ea[1]) + (e->ea[2] * e->ea[2]));
 				const double lb = sqrt((e->eb[0] * e->eb[0]) + (e->eb[1] * e->eb[1]) + (e->eb[2] * e->eb[2]));
 				const double ab = (e->ea[0] * e->eb[0]) + (e->ea[1] * e->eb[1]) + (e->ea[2] * e->eb[2]);
@@ -824,16 +975,16 @@ int input_data(FILE *fp, peec_t *p)
 				diel_t *e = &p->diel[p->ndiel];
 				memset(e, 0, sizeof(diel_t));
 				for (int k = 0; k < 3; k++) {
-					e->org[k] = atof(token[2 + k]);
-					e->ea[k] = atof(token[5 + k]);
-					e->eb[k] = atof(token[8 + k]);
+					e->org[k] = num(strkey, token[2 + k], &err);
+					e->ea[k] = num(strkey, token[5 + k], &err);
+					e->eb[k] = num(strkey, token[8 + k], &err);
 				}
-				e->thick = atof(token[11]);
-				e->epsr = atof(token[12]);
-				e->ndiva = atoi(token[13]);
-				e->ndivb = atoi(token[14]);
-				e->ndivt = atoi(token[15]);
-				e->tand = (ntoken >= 17) ? atof(token[16]) : 0;
+				e->thick = num(strkey, token[11], &err);
+				e->epsr = num(strkey, token[12], &err);
+				e->ndiva = count(strkey, token[13], &err);
+				e->ndivb = count(strkey, token[14], &err);
+				e->ndivt = count(strkey, token[15], &err);
+				e->tand = (ntoken >= 17) ? num(strkey, token[16], &err) : 0;
 				if (e->tand < 0) err = 1;
 				if ((ntoken >= 19) && diel_poles(token, ntoken, 17, "dielectric", e, &err)) return 1;
 				const double la = sqrt((e->ea[0] * e->ea[0]) + (e->ea[1] * e->ea[1]) + (e->ea[2] * e->ea[2]));
@@ -870,14 +1021,14 @@ int input_data(FILE *fp, peec_t *p)
 			else {
 				b->kind = ball ? DBODY_BALL : DBODY_ROD;
 				for (int k = 0; k < 3; k++) {
-					b->c1[k] = atof(token[2 + k]);
-					if (!ball) b->c2[k] = atof(token[5 + k]);
+					b->c1[k] = num(strkey, token[2 + k], &err);
+					if (!ball) b->c2[k] = num(strkey, token[5 + k], &err);
 				}
-				b->r = atof(token[ball ? 5 : 8]);
-				if (!ball) b->ri = atof(token[9]);
-				for (int k = 0; k < (ball ? 1 : 3); k++) b->n[k] = atoi(token[(ball ? 6 : 10) + k]);
-				b->mat.epsr = atof(token[it]);
-				b->mat.tand = (ntoken > it + 1) ? atof(token[it + 1]) : 0;
+				b->r = num(strkey, token[ball ? 5 : 8], &err);
+				if (!ball) b->ri = num(strkey, token[9], &err);
+				for (int k = 0; k < (ball ? 1 : 3); k++) b->n[k] = count(strkey, token[(ball ? 6 : 10) + k], &err);
+				b->mat.epsr = num(strkey, token[it], &err);
+				b->mat.tand = (ntoken > it + 1) ? num(strkey, token[it + 1], &err) : 0;
 				if ((b->r <= 0) || (b->ri < 0) || (b->ri >= b->r) || (b->mat.epsr < 1) || (b->mat.tand < 0)) err = 1;
 				if ((b->n[0] < 1) || (b->n[0] > 1000)) err = 1;
 				if (!ball && ((b->n[1] < 3) || (b->n[1] > 1000) || (b->n[2] < 1) || (b->n[2] > 1000)
@@ -902,13 +1053,13 @@ int input_data(FILE *fp, peec_t *p)
 				memset(e, 0, sizeof(panel_t));
 				e->kind = PANEL_QUAD;
 				for (int k = 0; k < 12; k++) {
-					e->v[k] = atof(token[2 + k]);
+					e->v[k] = num(strkey, token[2 + k], &err);
 				}
-				e->thick = atof(token[14]);
-				e->sigma = atof(token[15]);
-				e->ndiva = atoi(token[16]);
-				e->ndivb = atoi(token[17]);
-				e->ndivt = (ntoken >= 19) ? atoi(token[18]) : 1;
+				e->thick = num(strkey, token[14], &err);
+				e->sigma = num(strkey, token[15], &err);
+				e->ndiva = count(strkey, token[16], &err);
+				e->ndivb = count(strkey, token[17], &err);
+				e->ndivt = (ntoken >= 19) ? count(strkey, token[18], &err) : 1;
 				if ((e->thick <= 0) || (e->sigma < 0)
 				 || (e->ndiva < 1) || (e->ndivb < 1) || (e->ndivt < 1)) err = 1;
 				// 平面性と凸性 (双一次格子と双対セルの前提)
@@ -963,19 +1114,19 @@ int input_data(FILE *fp, peec_t *p)
 			// tube = cx cy cz  ax ay az  sx sy sz  厚さ 導電率 面数 分割z [分割c [半径比]]
 			// 円筒・円錐台の側面を平面の quad に展開する (頂点が円の上)。軸は c から a (長さも a)、
 			// s = 端の縁の始点 (半径 = s と軸の距離、+a に対して右ねじに回る)。もう一方の端の半径は 半径比 倍
-			const int nf = (ntoken >= 15) ? atoi(token[13]) : 0;
+			const int nf = (ntoken >= 15) ? count(strkey, token[13], &err) : 0;
 			double c[3], a[3], u[3], v[3];
 			if (ntoken < 15) err = 1;
 			else {
 				double al = 0, us = 0, ul = 0;
 				for (int k = 0; k < 3; k++) {
-					c[k] = atof(token[2 + k]);
-					a[k] = atof(token[5 + k]);
-					u[k] = atof(token[8 + k]) - c[k];
+					c[k] = num(strkey, token[2 + k], &err);
+					a[k] = num(strkey, token[5 + k], &err);
+					u[k] = num(strkey, token[8 + k], &err) - c[k];
 					al += a[k] * a[k];
 					us += u[k] * a[k];
 				}
-				const double ratio = (ntoken >= 17) ? atof(token[16]) : 1;
+				const double ratio = (ntoken >= 17) ? num(strkey, token[16], &err) : 1;
 				if (!(al > 0) || !(ratio > 0) || (nf < 3)) err = 1;
 				for (int k = 0; !err && (k < 3); k++) {
 					u[k] -= us / al * a[k];
@@ -999,10 +1150,10 @@ int input_data(FILE *fp, peec_t *p)
 						const double cs = cos(2 * PI * j / nf), sn = sin(2 * PI * j / nf);
 						for (int k = 0; k < 3; k++) e->v[(3 * q) + k] = c[k] + (w * a[k]) + (r * ((cs * u[k]) + (sn * v[k])));
 					}
-					e->thick = atof(token[11]);
-					e->sigma = atof(token[12]);
-					e->ndiva = (ntoken >= 16) ? atoi(token[15]) : 1;
-					e->ndivb = atoi(token[14]);
+					e->thick = num(strkey, token[11], &err);
+					e->sigma = num(strkey, token[12], &err);
+					e->ndiva = (ntoken >= 16) ? count(strkey, token[15], &err) : 1;
+					e->ndivb = count(strkey, token[14], &err);
 					e->ndivt = 1;
 					if ((e->thick <= 0) || (e->sigma < 0) || (e->ndiva < 1) || (e->ndivb < 1)) err = 1;
 					else p->npanel++;
@@ -1023,15 +1174,15 @@ int input_data(FILE *fp, peec_t *p)
 				memset(e, 0, sizeof(panel_t));
 				e->kind = PANEL_DISK;
 				for (int k = 0; k < 3; k++) {
-					e->org[k] = atof(token[2 + k]);
-					e->nrm[k] = atof(token[5 + k]);
+					e->org[k] = num(strkey, token[2 + k], &err);
+					e->nrm[k] = num(strkey, token[5 + k], &err);
 				}
-				e->radius = atof(token[8]);
-				e->thick = atof(token[9]);
-				e->sigma = atof(token[10]);
-				e->ndiva = atoi(token[11]);       // nring
-				e->ndivb = atoi(token[12]);       // nsec
-				e->ndivt = (ntoken >= 14) ? atoi(token[13]) : 1;
+				e->radius = num(strkey, token[8], &err);
+				e->thick = num(strkey, token[9], &err);
+				e->sigma = num(strkey, token[10], &err);
+				e->ndiva = count(strkey, token[11], &err);       // nring
+				e->ndivb = count(strkey, token[12], &err);       // nsec
+				e->ndivt = (ntoken >= 14) ? count(strkey, token[13], &err) : 1;
 				if (e->ndivt < 1) err = 1;
 				const double nl = sqrt((e->nrm[0] * e->nrm[0])
 					+ (e->nrm[1] * e->nrm[1]) + (e->nrm[2] * e->nrm[2]));
@@ -1050,10 +1201,10 @@ int input_data(FILE *fp, peec_t *p)
 			else {
 				APPEND(p->port, p->nport, cport, port_t);
 				port_t *e = &p->port[p->nport];
-				e->n1 = nodeid(token[2], &err);
-				e->n2 = nodeid(token[3], &err);
-				e->z0 = atof(token[4]);
-				if (e->n1 == e->n2) err = 1;
+				e->n1 = nodeid(strkey, token[2], &err);
+				e->n2 = nodeid(strkey, token[3], &err);
+				e->z0 = num(strkey, token[4], &err);
+				if ((e->n1 == e->n2) || !(e->z0 > 0)) err = 1;
 				updatemax(p, e->n1);
 				updatemax(p, e->n2);
 				if (!err) p->nport++;
@@ -1072,7 +1223,7 @@ int input_data(FILE *fp, peec_t *p)
 			if ((nw < 2) || ((nw % 2) != 0) || (nw > 2 * MM_MAXPAIR)) err = 1;
 			else {
 				p->nmm = nw / 2;
-				for (int k = 0; k < nw; k++) p->mmport[k] = atoi(token[2 + k]) - 1;
+				for (int k = 0; k < nw; k++) p->mmport[k] = count(strkey, token[2 + k], &err) - 1;
 			}
 			if (err) {
 				printf(errfmt2, "mixedmode");
@@ -1082,12 +1233,13 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "frequency")) {
 			if (ntoken < 5) err = 1;
 			else {
-				p->f0 = atof(token[2]);
-				p->f1 = atof(token[3]);
-				const int ndiv = atoi(token[4]);
+				p->f0 = num(strkey, token[2], &err);
+				p->f1 = num(strkey, token[3], &err);
+				const int ndiv = inum(strkey, token[4], 0, 10000000, &err);
 				p->nfreq = ndiv + 1;
 				// 第 4 引数 "log" で等比 (対数) 掃引 (省略時は従来どおり線形)
-				if ((ntoken > 5) && !strcmp(token[5], "log")) p->flog = 1;
+				p->flog = (ntoken > 5) && !strcmp(token[5], "log");
+				if ((ntoken > 6) || ((ntoken > 5) && !p->flog)) err = 1;
 				if ((p->f0 <= 0) || (p->f1 < p->f0) || (ndiv < 0)) err = 1;
 			}
 			if (err) {
@@ -1096,31 +1248,31 @@ int input_data(FILE *fp, peec_t *p)
 			}
 		}
 		else if (!strcmp(strkey, "nodetol")) {
-			p->nodetol = atof(token[2]);
+			p->nodetol = num(strkey, token[2], &err);
 			if (p->nodetol <= 0) {
 				printf(errfmt2, "nodetol");
 				return 1;
 			}
 		}
 		else if (!strcmp(strkey, "skineffect")) {
-			p->skin = atoi(token[2]);
+			p->skin = inum(strkey, token[2], 0, 1, &err);
 		}
 		else if (!strcmp(strkey, "capacitance")) {
-			p->capacitance = atoi(token[2]);
+			p->capacitance = inum(strkey, token[2], 0, 1, &err);
 		}
 		else if (!strcmp(strkey, "distribution")) {
-			p->dist = atoi(token[2]);
+			p->dist = inum(strkey, token[2], 0, 1, &err);
 		}
 		else if (!strcmp(strkey, "retardation")) {
-			p->retardation = atoi(token[2]);
+			p->retardation = inum(strkey, token[2], 0, 1, &err);
 		}
 		else if (!strcmp(strkey, "acceleration")) {
-			p->accel = atoi(token[2]);
+			p->accel = inum(strkey, token[2], 0, 1, &err);
 		}
 		else if (!strcmp(strkey, "transient")) {
 			// transient = 1 [帯域端の減衰dB] : 掃引の逆フーリエ変換で時間波形
-			p->tran = atoi(token[2]);
-			if (ntoken >= 4) p->tranatt = atof(token[3]);
+			p->tran = inum(strkey, token[2], 0, 1, &err);
+			if (ntoken >= 4) p->tranatt = num(strkey, token[3], &err);
 			if (p->tranatt <= 0) {
 				printf(errfmt2, "transient");
 				return 1;
@@ -1134,11 +1286,11 @@ int input_data(FILE *fp, peec_t *p)
 			if ((ntoken < 6) || (p->npw >= PW_MAX)) err = 1;
 			else {
 				const int k = p->npw;
-				p->pwi_th[k] = atof(token[2]);
-				p->pwi_ph[k] = atof(token[3]);
-				p->pwi_pol[k] = atoi(token[4]);
-				p->pwi_amp[k] = atof(token[5]);
-				p->pwi_phase[k] = (ntoken >= 7) ? atof(token[6]) : 0;
+				p->pwi_th[k] = num(strkey, token[2], &err);
+				p->pwi_ph[k] = num(strkey, token[3], &err);
+				p->pwi_pol[k] = count(strkey, token[4], &err);
+				p->pwi_amp[k] = num(strkey, token[5], &err);
+				p->pwi_phase[k] = (ntoken >= 7) ? num(strkey, token[6], &err) : 0;
 				if ((p->pwi_pol[k] != 1) && (p->pwi_pol[k] != 2)) err = 1;
 				if (p->pwi_amp[k] <= 0) err = 1;
 				if (!err) {
@@ -1161,9 +1313,9 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "farfield")) {
 			if (ntoken < 4) err = 1;
 			else {
-				p->ffnth = atoi(token[2]);
-				p->ffnph = atoi(token[3]);
-				if ((p->ffnth < 2) || (p->ffnph < 2)) err = 1;
+				p->ffnth = count(strkey, token[2], &err);
+				p->ffnph = count(strkey, token[3], &err);
+				if ((p->ffnth < 2) || (p->ffnph < 2) || ((p->ffnth + 1.0) * p->ffnph > MAXCELL)) err = 1;
 			}
 			if (err) {
 				printf(errfmt2, "farfield");
@@ -1179,11 +1331,12 @@ int input_data(FILE *fp, peec_t *p)
 				nf_t *e = &p->nf[p->nnf];
 				memset(e, 0, sizeof(nf_t));
 				for (int k = 0; k < 3; k++) {
-					e->p1[k] = atof(token[2 + k]);
-					e->p2[k] = atof(token[5 + k]);
-					e->n[k] = atoi(token[8 + k]);
+					e->p1[k] = num(strkey, token[2 + k], &err);
+					e->p2[k] = num(strkey, token[5 + k], &err);
+					e->n[k] = count(strkey, token[8 + k], &err);
 					if (e->n[k] < 0) err = 1;
 				}
+				if ((e->n[0] + 1.0) * (e->n[1] + 1.0) * (e->n[2] + 1.0) > MAXCELL) err = 1;
 				if (!err) p->nnf++;
 			}
 			if (err) {
@@ -1192,11 +1345,11 @@ int input_data(FILE *fp, peec_t *p)
 			}
 		}
 		else if (!strcmp(strkey, "grading")) {
-			p->grading = atoi(token[2]);
+			p->grading = inum(strkey, token[2], 0, 1, &err);
 		}
 		else if (!strcmp(strkey, "passivity")) {
 			// passivity = 1 : S の最大特異値 (受動性) と max|S - S^T| (相反性) を出す
-			p->passchk = atoi(token[2]);
+			p->passchk = inum(strkey, token[2], 0, 1, &err);
 			if ((p->passchk != 0) && (p->passchk != 1)) {
 				printf(errfmt2, "passivity");
 				return 1;
@@ -1206,11 +1359,11 @@ int input_data(FILE *fp, peec_t *p)
 			// vftran = tstop samples tr [width [tf]] : 有理モデルの時間応答 (width 省略でステップ)
 			int bad = (ntoken < 5);
 			if (!bad) {
-				p->vftstop = atof(token[2]);
-				p->vftran = atoi(token[3]);
-				p->vftr = atof(token[4]);
-				p->vftw = (ntoken > 5) ? atof(token[5]) : -1;
-				p->vftf = (ntoken > 6) ? atof(token[6]) : p->vftr;
+				p->vftstop = num(strkey, token[2], &err);
+				p->vftran = count(strkey, token[3], &err);
+				p->vftr = num(strkey, token[4], &err);
+				p->vftw = (ntoken > 5) ? num(strkey, token[5], &err) : -1;
+				p->vftf = (ntoken > 6) ? num(strkey, token[6], &err) : p->vftr;
 				bad = !(p->vftstop > 0) || (p->vftran < 1) || (p->vftran > 1000000) || !(p->vftr > 0) ||
 					((ntoken > 5) && !(p->vftw >= 0)) || !(p->vftf > 0);
 			}
@@ -1221,7 +1374,7 @@ int input_data(FILE *fp, peec_t *p)
 		}
 		else if (!strcmp(strkey, "vfweight")) {
 			// vfweight = 1 : 要素・周波数ごとの重み 1/|H| (相対誤差の最小二乗)、0 : 一様 (既定)
-			p->vfweight = atoi(token[2]);
+			p->vfweight = inum(strkey, token[2], 0, 1, &err);
 			if (strcmp(token[2], "0") && strcmp(token[2], "1")) {
 				printf(errfmt2, "vfweight");
 				return 1;
@@ -1229,7 +1382,7 @@ int input_data(FILE *fp, peec_t *p)
 		}
 		else if (!strcmp(strkey, "vfpassive")) {
 			// vfpassive = 1 : vectfit = N S / N Y / N Z のモデルの受動性を検査、2 : 受動化もする
-			p->vfpassive = atoi(token[2]);
+			p->vfpassive = inum(strkey, token[2], 0, 2, &err);
 			if ((p->vfpassive < 0) || (p->vfpassive > 2)) {
 				printf(errfmt2, "vfpassive");
 				return 1;
@@ -1237,7 +1390,7 @@ int input_data(FILE *fp, peec_t *p)
 		}
 		else if (!strcmp(strkey, "vfspice")) {
 			// vfspice = 1 : vectfit = N Y の有理モデルを R / L / C のサブサーキットに書く
-			p->vfspice = atoi(token[2]);
+			p->vfspice = inum(strkey, token[2], 0, 1, &err);
 			if ((p->vfspice != 0) && (p->vfspice != 1)) {
 				printf(errfmt2, "vfspice");
 				return 1;
@@ -1246,7 +1399,7 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "vectfit")) {
 			// vectfit = npoles [S|Y|Z|V] [iterations] : 掃引した S / Y / Z、または平面波の
 			// 誘起端子電圧 V を共通の極の有理関数に当てはめる (vfit.csv)
-			p->vfnp = atoi(token[2]);
+			p->vfnp = count(strkey, token[2], &err);
 			p->vfpar = 'S';
 			p->vfiter = 10;
 			int bad = (p->vfnp < 1) || (p->vfnp > VF_MAXPOLE);
@@ -1256,7 +1409,7 @@ int input_data(FILE *fp, peec_t *p)
 				p->vfpar = c;
 			}
 			if (ntoken >= 5) {
-				p->vfiter = atoi(token[4]);
+				p->vfiter = count(strkey, token[4], &err);
 				if ((p->vfiter < 1) || (p->vfiter > 1000)) bad = 1;
 			}
 			if (bad) {
@@ -1266,7 +1419,7 @@ int input_data(FILE *fp, peec_t *p)
 		}
 		else if (!strcmp(strkey, "touchstone")) {
 			// touchstone = 1 (peec.sNp のみ、既定) | 2 (Touchstone 2.0 の peec.ts も書く)
-			p->tsver = atoi(token[2]);
+			p->tsver = inum(strkey, token[2], 1, 2, &err);
 			if ((p->tsver != 1) && (p->tsver != 2)) {
 				printf(errfmt2, "touchstone");
 				return 1;
@@ -1275,9 +1428,9 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "spice")) {
 			// spice = 1 [kmin [分割数]] : 準静的な等価回路を peec.cir に書く (|k| <= kmin の結合は省く。
 			// 分割数は損失のある線路の区間の数)
-			p->spice = atoi(token[2]);
-			p->spkmin = (ntoken >= 4) ? atof(token[3]) : 0;
-			p->spsect = (ntoken >= 5) ? atoi(token[4]) : 0;
+			p->spice = inum(strkey, token[2], 0, 1, &err);
+			p->spkmin = (ntoken >= 4) ? num(strkey, token[3], &err) : 0;
+			p->spsect = (ntoken >= 5) ? count(strkey, token[4], &err) : 0;
 			if (((p->spice != 0) && (p->spice != 1)) || (p->spkmin < 0) || (p->spkmin >= 1) ||
 			    ((ntoken >= 5) && ((p->spsect < 1) || (p->spsect > 1000)))) {
 				printf(errfmt2, "spice");
@@ -1286,7 +1439,7 @@ int input_data(FILE *fp, peec_t *p)
 		}
 		else if (!strcmp(strkey, "basis")) {
 			// basis = 0 (区間ごとに一定の電流、既定) | 1 (区分線形の電流、細線のみ)
-			p->basis = atoi(token[2]);
+			p->basis = inum(strkey, token[2], 0, 1, &err);
 			if ((p->basis != 0) && (p->basis != 1)) {
 				printf(errfmt2, "basis");
 				return 1;
@@ -1294,8 +1447,8 @@ int input_data(FILE *fp, peec_t *p)
 		}
 		else if (!strcmp(strkey, "compression")) {
 			// compression = 1 [tol] : 部分インダクタンスを H 行列で圧縮
-			p->compress = atoi(token[2]);
-			if (ntoken >= 4) p->ctol = atof(token[3]);
+			p->compress = inum(strkey, token[2], 0, 1, &err);
+			if (ntoken >= 4) p->ctol = num(strkey, token[3], &err);
 			if (p->ctol <= 0) {
 				printf(errfmt2, "compression");
 				return 1;
@@ -1306,7 +1459,7 @@ int input_data(FILE *fp, peec_t *p)
 			// groundplane = x|y|z c       (軸に垂直な面。互いに直交する 3 枚まで)
 			// groundplane = normal nx ny nz d   (斜めの面 n・r = d、導体は n・r >= d の側)
 			if (!strcmp(token[2], "normal")) {
-				const double nx = (ntoken == 7) ? atof(token[3]) : 0, ny = (ntoken == 7) ? atof(token[4]) : 0, nz = (ntoken == 7) ? atof(token[5]) : 0;
+				const double nx = (ntoken == 7) ? num(strkey, token[3], &err) : 0, ny = (ntoken == 7) ? num(strkey, token[4], &err) : 0, nz = (ntoken == 7) ? num(strkey, token[5], &err) : 0;
 				const double r = sqrt((nx * nx) + (ny * ny) + (nz * nz));
 				if (!(r > 0) || (p->ngo >= 3)) {
 					printf(errfmt2, "groundplane");
@@ -1315,7 +1468,11 @@ int input_data(FILE *fp, peec_t *p)
 				p->gon[p->ngo][0] = nx / r;
 				p->gon[p->ngo][1] = ny / r;
 				p->gon[p->ngo][2] = nz / r;
-				p->gon[p->ngo][3] = atof(token[6]) / r;
+				p->gon[p->ngo][3] = num(strkey, token[6], &err) / r;
+				if (err) {
+					printf(errfmt2, "groundplane");
+					return 1;
+				}
 				p->ngo++;
 				p->gp = 1;
 				continue;
@@ -1325,10 +1482,10 @@ int input_data(FILE *fp, peec_t *p)
 			if (!strcmp(token[2], "x") || !strcmp(token[2], "y") || !strcmp(token[2], "z")) {
 				ax = token[2][0] - 'x';
 				if (ntoken < 4) err = 1;
-				c = (ntoken >= 4) ? atof(token[3]) : 0;
+				c = (ntoken >= 4) ? num(strkey, token[3], &err) : 0;
 			}
 			else {
-				c = atof(token[2]);
+				c = num(strkey, token[2], &err);
 			}
 			// 同じ軸の 2 枚目は平行な 2 面 (1 組だけ)。小さい方を gpc、間隔を gpd に入れる
 			int pair = -1;
@@ -1336,7 +1493,7 @@ int input_data(FILE *fp, peec_t *p)
 				if (p->gpax[k] == ax) pair = k;
 			}
 			if (pair >= 0) {
-				if ((p->gppair >= 0) || (c == p->gpc[pair])) err = 1;
+				if (err || (p->gppair >= 0) || (c == p->gpc[pair])) err = 1;
 				else {
 					p->gppair = pair;
 					p->gpd = fabs(c - p->gpc[pair]);
@@ -1355,13 +1512,22 @@ int input_data(FILE *fp, peec_t *p)
 			p->gp = 1;
 		}
 		else if (!strcmp(strkey, "gmin")) {
-			p->gmin = atof(token[2]);
+			p->gmin = num(strkey, token[2], &err);
 			if (p->gmin < 0) {
 				printf(errfmt2, "gmin");
 				return 1;
 			}
 		}
-		// 未知キーは無視する (前方互換)
+		else {
+			// 未知キーは無視する (前方互換)
+			err = 0;
+			fprintf(fp_log, "note : unknown key '%s' is ignored\n", strkey);
+		}
+		// ここまで残った誤り (数でない語など。err を自分で調べない分岐の分)
+		if (err) {
+			printf(errfmt2, strkey);
+			return 1;
+		}
 
 		nline++;
 	}
@@ -1369,15 +1535,28 @@ int input_data(FILE *fp, peec_t *p)
 	// mutual の名前を inductor index に解決
 	for (int i = 0; i < p->nmut; i++) {
 		mut_t *e = &p->mut[i];
+		int n1 = 0, n2 = 0;
 		for (int j = 0; j < p->nind; j++) {
-			if (!strcmp(e->name1, p->ind[j].name)) e->l1 = j;
-			if (!strcmp(e->name2, p->ind[j].name)) e->l2 = j;
+			if (!strcmp(e->name1, p->ind[j].name)) {
+				e->l1 = j;
+				n1++;
+			}
+			if (!strcmp(e->name2, p->ind[j].name)) {
+				e->l2 = j;
+				n2++;
+			}
+		}
+		if ((n1 > 1) || (n2 > 1)) {
+			printf("*** mutual : more than one inductor is named %s\n", (n1 > 1) ? e->name1 : e->name2);
+			return 1;
 		}
 		if ((e->l1 < 0) || (e->l2 < 0) || (e->l1 == e->l2)) {
 			printf("*** mutual : unknown or same inductor : %s %s\n", e->name1, e->name2);
 			return 1;
 		}
 	}
+
+	if ((p->nmut > 0) && (mutual_repeated(p) || mutual_indefinite(p))) return 1;
 
 	// 必須キーの確認
 	if (p->nport <= 0) {
@@ -1612,6 +1791,7 @@ void peec_free(peec_t *p)
 	free(p->chg);
 	free(p->chgnode);
 	free(p->gid);
+	free(p->guse);
 	free(p->gxyz);
 
 	// 部分要素 (partial.c / potential.c / hmatrix.c)

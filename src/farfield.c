@@ -10,6 +10,7 @@ excitation の行があればポート解を重み w_j で重ね合わせた電�
   N(r^) = sum_m I_m len_m t^_m sinc(k len_m (r^・t^_m)/2) exp(+j k r^・r_cm)
 
 を求める (区間内は一定電流なので、線形位相の区間積分は厳密に sinc になる)。
+幅のあるセルは幅方向の sinc も掛ける (平面波の右辺 pw_emf() と同じ因子 : 相反)。
 遠方界は横成分だけが残り
 
   r E = -j (omega mu0 / 4 pi) [N - (N・r^) r^]   … exp(-jkr)/r を除いた値 [V]
@@ -54,21 +55,25 @@ static void ff_nvec(const peec_t *p, const d_complex_t *cur, double kw,
 	for (int pass = 0; pass <= nimg; pass++) {
 		for (int m = 0; m < p->nseg; m++) {
 			const seg_t *s = &p->seg[m];
-			double tv[3], rc[3];
+			double tv[3], rc[3], wv[3];
 			for (int c = 0; c < 3; c++) {
 				tv[c] = (s->x2[c] - s->x1[c]) / s->len;
 				rc[c] = 0.5 * (s->x1[c] + s->x2[c]);
+				wv[c] = s->wv[c];
 			}
 			double sgn = 1;
 			if (pass > 0) {
 				// 鏡像 : 幾何鏡像 + 電流 (-1)^|m| 倍 (z 面 1 枚なら水平反転・垂直保存)
 				gp_vec(p, pass, tv);
+				gp_vec(p, pass, wv);
 				gp_pt(p, pass, rc);
 				sgn = gp_sign(p, pass);
 			}
 			const double rt = (rh[0] * tv[0]) + (rh[1] * tv[1]) + (rh[2] * tv[2]);
 			const double rr = (rh[0] * rc[0]) + (rh[1] * rc[1]) + (rh[2] * rc[2]);
-			const double amp = sgn * s->len * sinc(0.5 * kw * s->len * rt);
+			double amp = sgn * s->len * sinc(0.5 * kw * s->len * rt);
+			// 幅方向の平均 (wv は単位ベクトル。多角形セルは wv = 0 で 1 倍)
+			if (s->wid > 0) amp *= sinc(0.5 * kw * s->wid * ((rh[0] * wv[0]) + (rh[1] * wv[1]) + (rh[2] * wv[2])));
 			const d_complex_t ph = d_complex(cos(kw * rr), sin(kw * rr));
 			const d_complex_t w = d_rmul(amp, d_mul(cur[m], ph));
 			for (int c = 0; c < 3; c++) {
@@ -423,6 +428,7 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 		const double dv[3] = {-w[0].rh[0], -w[0].rh[1], -w[0].rh[2]};
 		d_complex_t nv[3];
 		ff_nvec(p, cur, kw, dv, nv);
+		basis_ff_add(p, qcur, 2 * PI * f, kw, dv, nv);
 		dsurf_ff_add(p, mom, 2 * PI * f, kw, dv, nv);
 		d_complex_t en = d_complex(0, 0);              // e^・N(d)
 		for (int c = 0; c < 3; c++) {

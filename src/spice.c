@@ -76,15 +76,24 @@ static d_complex_t fit_base(const splossy_t *o, int q, double w)
 	return d_complex(w * w / d, w * x / d);
 }
 
+// 当てはめに使う周波数 fa (fb/fa)^(k/(nf-1)) の範囲と数 nf。戻り値 = 枝の数
+static int sp_band(const peec_t *p, int bar, double *fa, double *fb, int *nf)
+{
+	*fa = 0.01 * freq_at(p, 0);
+	*fb = 10 * freq_at(p, p->nfreq - 1);
+	int nq = 2 + (int)ceil(SP_PER_DECADE * log10(*fb / *fa)) + 1;
+	if (nq > SP_MAXFIT) nq = SP_MAXFIT;
+	*nf = (bar ? 2 : 4) * nq;
+	return nq;
+}
+
 // 内部インピーダンス Zi(f) = Zs - jωL を当てはめる。t != NULL なら同軸 (n = 1)
 static void sp_fit(splossy_t *o, const peec_t *p, const mtl_t *e, const tline_t *t)
 {
 	const int n = e->n, nn = n * n;
-	const double fa = 0.01 * freq_at(p, 0), fb = 10 * freq_at(p, p->nfreq - 1);
-	const double dec = log10(fb / fa);
-	int nq = 2 + (int)ceil(SP_PER_DECADE * dec) + 1;
-	if (nq > SP_MAXFIT) nq = SP_MAXFIT;
-	const int nf = (((e != NULL) && e->bar) ? 2 : 4) * nq, nr = (2 * nf) + nq;             // 実部・虚部 + 正則化の行
+	double fa, fb;
+	int nf;
+	const int nq = sp_band(p, (e != NULL) && e->bar, &fa, &fb, &nf), nr = (2 * nf) + nq;     // 実部・虚部 + 正則化の行
 	d_complex_t *z = (d_complex_t *)malloc((size_t)nf * nn * sizeof(d_complex_t));
 	double *a = (double *)malloc((size_t)nr * nq * sizeof(double));
 	double *b = (double *)malloc((size_t)nr * sizeof(double));
@@ -402,9 +411,41 @@ static int sp_excess(FILE *fp, const diel_t *dl, double c0, int k, const char *a
 	return nx;
 }
 
+// 書き出す結合係数の行列 (|k| <= kmin は 0) が正定値か (Cholesky 分解。負の固有値があると SPICE の過渡解析が発散する)
+static int k_posdef(const peec_t *p)
+{
+	const int n = p->nseg;
+	double *a = (double *)malloc((size_t)n * n * sizeof(double));
+	int ok = (a != NULL);
+	for (int i = 0; ok && (i < n); i++) {
+		double *ai = &a[(size_t)i * n];
+		for (int j = 0; ok && (j <= i); j++) {
+			const double *aj = &a[(size_t)j * n];
+			double v = p->lp[((size_t)j * n) + i].r / sqrt(p->lp[((size_t)i * n) + i].r * p->lp[((size_t)j * n) + j].r);
+			if ((i != j) && (fabs(v) <= p->spkmin)) v = 0;
+			for (int k = 0; k < j; k++) v -= ai[k] * aj[k];
+			if (i != j) ai[j] = v / aj[j];
+			else if (v > 0) ai[i] = sqrt(v);
+			else ok = 0;
+		}
+	}
+	free(a);
+	return ok;
+}
+
 int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 {
 	if (!p->spice) return 0;
+
+	// 厳密な内部インピーダンスの当てはめ (sp_fit) に使う周波数を全部調べる (セルの数は周波数に単調でない)
+	for (int i = 0; i < p->nml; i++) {
+		double fa, fb;
+		int nf;
+		sp_band(p, 1, &fa, &fb, &nf);
+		for (int k = 0; p->ml[i].bar && (k < nf); k++) {
+			if (xs_toobig(&p->ml[i], fa * pow(fb / fa, (double)k / (nf - 1)))) return 1;
+		}
+	}
 
 	FILE *fp = fopen(fn, "w");
 	if (fp == NULL) {
@@ -516,11 +557,11 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 	for (int i = 0; i < p->nind; i++) {
 		nodename(p->ind[i].n1, a, sizeof(a));
 		nodename(p->ind[i].n2, b, sizeof(b));
-		fprintf(fp, "LU_%s %s %s %.16e\n", p->ind[i].name, a, b, p->ind[i].val);
+		// 入力の名前は SPICE では使えないことがある (大文字と小文字、「,」「;」「=」、重複) ので番号で書く
+		fprintf(fp, "* LU%d = %s\nLU%d %s %s %.16e\n", i + 1, p->ind[i].name, i + 1, a, b, p->ind[i].val);
 	}
 	for (int i = 0; i < p->nmut; i++) {
-		fprintf(fp, "KU%d LU_%s LU_%s %.16e\n", i + 1,
-			p->ind[p->mut[i].l1].name, p->ind[p->mut[i].l2].name, p->mut[i].k);
+		fprintf(fp, "KU%d LU%d LU%d %.16e\n", i + 1, p->mut[i].l1 + 1, p->mut[i].l2 + 1, p->mut[i].k);
 	}
 	for (int i = 0; i < p->nsrc; i++) {
 		nodename(p->src[i].n1, a, sizeof(a));
@@ -610,6 +651,11 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 
 	fprintf(fp_log, "spice : %s (%d cells, %d couplings, %d dropped with |k| <= %g, %d capacitors)\n",
 		fn, ns, nk, ndrop, p->spkmin, ncap);
+	if ((ns > 0) && !k_posdef(p)) {
+		for (int k = 0; k < 2; k++) {
+			fprintf(k ? fp_log : stdout, "%s\n", "*** warning : the partial inductance matrix in the spice netlist is not positive definite (.tran may diverge); reduce kmin or refine the cells");
+		}
+	}
 	if (p->retardation || p->skin) {
 		fprintf(fp_log, "*** warning : spice netlist holds quasi-static DC elements (retardation / skin effect not represented)\n");
 	}

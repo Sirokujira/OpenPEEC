@@ -401,7 +401,10 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		npt += (size_t)(p->nf[ig].n[0] + 1) * (size_t)(p->nf[ig].n[1] + 1)
 		     * (size_t)(p->nf[ig].n[2] + 1);
 	}
-	if ((npt == 0) || (npt > (size_t)INT_MAX)) return 0;
+	if (npt > (size_t)INT_MAX) {
+		printf("%s\n", "*** nearfield : too many observation points");
+		return 1;
+	}
 
 	double *pts = (double *)malloc(npt * 3 * sizeof(double));
 	d_complex_t *ev = (d_complex_t *)malloc(npt * 3 * sizeof(d_complex_t));

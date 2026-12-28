@@ -1068,6 +1068,279 @@ END {
 	exit ok ? 0 : 1
 }' "$WORK/nearpw.csv" || status=1
 
+echo "--- close skew wires, cell order, reciprocity of wide cells, bodies on the ground plane"
+# 以前の版では計算が止まる / NaN になる入力を含むので、前の結果を消してから走らせる
+grun() {
+	rm -f "$csv" "$WORK/pw.csv" "$WORK/far.csv" "$WORK/near.csv" "$WORK/peec.cir" "$log"
+	if ! run "$1" 2> /dev/null; then
+		echo "*** $1 : no result" >&2
+		status=1
+		: > "$csv"
+	fi
+}
+# zsame <label> <zin.csv A> <zin.csv B> <倍率> <tol> <点数> : Z_A = 倍率 x Z_B
+zsame() {
+	awk -F, -v lb="$1" -v fac="$4" -v tol="$5" -v np="$6" '
+	FNR == 1 {next}
+	!(($3 $4) ~ /^[-+.0-9e]+$/) {bad = 1}               # nan / inf (mawk は比較をすり抜ける)
+	NR == FNR {r[FNR] = $3 + 0; x[FNR] = $4 + 0; next}
+	(FNR in r) {
+		n++; a = fac * $3; b = fac * $4;
+		e = sqrt(((r[FNR] - a) * (r[FNR] - a)) + ((x[FNR] - b) * (x[FNR] - b))) / sqrt((a * a) + (b * b));
+		if (!(e <= mx)) mx = e
+	}
+	END {
+		ok = (n == np) && !bad && (mx <= tol);
+		printf "%-24s points=%d max rel.diff=%.3e -> %s (<= %g)\n", lb, n, mx, ok ? "OK" : "NG", tol;
+		exit ok ? 0 : 1
+	}' "$2" "$3" || status=1
+}
+
+# (1) セルの順序 : 断面分割した bar と分割しない wire を入れ替えても Zin は同じ
+#     (以前は分割した導体を先に書くと 0/0 = NaN)
+for ret in 0 1; do
+	for ord in 1 2; do
+		awk -v o="$ord" -v ret="$ret" 'BEGIN {
+			a = "bar = 0 0 0 0.2 0 0 0.004 1e-3 5.8e7 8 2 2"; b = "wire = 0 0 0.01 0.2 0 0.01 5e-4 5.8e7 8";
+			print "OpenPEEC 1 0"; print (o == 1) ? a : b; print (o == 1) ? b : a;
+			print "node = 1 0 0 0\nnode = 2 0.2 0 0\nnode = 3 0 0 0.01\nnode = 4 0.2 0 0.01\nresistor = 2 4 1e-9";
+			print "capacitance = " ret "\nretardation = " ret "\nport = 1 3 50\nfrequency = 1e6 1e8 1\nend"
+		}' > "$WORK/ord$ord.peec"
+		grun "ord$ord.peec"
+		cp "$csv" "$WORK/ord$ord.csv"
+	done
+	zsame "cell order (ret=$ret)" "$WORK/ord1.csv" "$WORK/ord2.csv" 1 1e-9 2
+done
+
+# (2) 平行からわずかに外れた線 : skew_lines.peec の先頭コメント。δ = 0 (閉形式) に連続
+for ret in 0 1; do
+	sed "s/^title.*/&\ncapacitance = $ret\nretardation = $ret/" "$SRC/skew_lines.peec" > "$WORK/skew.peec"
+	sed 's/0\.0020001/0.002/' "$WORK/skew.peec" > "$WORK/skew_par.peec"
+	grun skew_par.peec
+	cp "$csv" "$WORK/skew_par.csv"
+	grun skew.peec
+	zsame "skew -> parallel (ret=$ret)" "$csv" "$WORK/skew_par.csv" 1 1e-4 1
+done
+# 開いた線 (δ = 1 mm) : 一様な電流の L は長さ方向の分割数に依らない (二重積分の加法性)
+sed 's/0\.0020001/0.003/' "$SRC/skew_lines.peec" > "$WORK/skew_1.peec"
+sed 's/ 0 1$/ 0 40/' "$WORK/skew_1.peec" > "$WORK/skew_40.peec"
+grun skew_40.peec
+cp "$csv" "$WORK/skew_40.csv"
+grun skew_1.peec
+zsame "skew L (ndiv 1 = 40)" "$csv" "$WORK/skew_40.csv" 1 1e-6 1
+# 地板の上の傾いた線 : L = (μ0/4π) [I_self - (t・t_m) I(線, 鏡像)]。鏡像との二重積分は awk で求める
+# (内側は閉形式、外側は 4000 分割の Simpson)
+printf 'OpenPEEC 1 0\ngroundplane = 0\nwire = 0 0 0.0005 0.1 0 0.001 0.0001 0 1\nnode = 1 0 0 0.0005\nnode = 2 0.1 0 0.001\nport = 1 2 50\nfrequency = 1e6 1e6 0\nend\n' > "$WORK/skew_gp.peec"
+skgp=$(awk 'function ash(x) {return (x < 0) ? -log(-x + sqrt((x * x) + 1)) : log(x + sqrt((x * x) + 1))}
+	BEGIN {
+		a = 1e-4; dz = 5e-4; l = sqrt(0.01 + (dz * dz)); tx = 0.1 / l; tz = dz / l; n = 4000;
+		for (i = 0; i <= n; i++) {
+			s = l * i / n; ex = s * tx; ez = 1e-3 + (s * tz);
+			u = (ex * tx) - (ez * tz); d = sqrt((ex * ex) + (ez * ez) - (u * u) + (a * a));
+			f = ash((l - u) / d) + ash(u / d);
+			w = ((i == 0) || (i == n)) ? 1 : ((i % 2) ? 4 : 2);
+			sum += w * f
+		}
+		m = sum * l / (3 * n);
+		printf "%.10e", 1e-7 * ((2 * ((l * ash(l / a)) - sqrt((l * l) + (a * a)) + a)) - (((tx * tx) - (tz * tz)) * m))
+	}')
+grun skew_gp.peec
+chk "sloping wire on gp L" "$(getL)" "$skgp" 1e-6
+sed 's/^groundplane.*/&\ncapacitance = 1\nretardation = 1/' "$WORK/skew_gp.peec" > "$WORK/skew_gpr.peec"
+grun skew_gpr.peec
+chk "sloping wire on gp (ret)" "$(getL)" "$skgp" 1e-5
+
+# (3) basis = 1 の光学定理 : 無損失・ポート開放のアンテナは吸収しない (σ_abs = 0)。前方振幅にも
+#     傾斜関数の電流が要る。残差は σ_scat の球面求積と閉形式の打ち切り
+printf 'OpenPEEC 1 0\nnode = 1 0 0 0\nnode = 2 0 0 0.01\nwire = 0 0 -0.25 0 0 0 0.001 0 4\nwire = 0 0 0 0 0 0.25 0.001 0 4\nport = 1 0 50\ncapacitance = 1\nretardation = 1\nbasis = 1\nfarfield = 24 8\nplanewave = 40 0 1 1\nfrequency = 6e8 6e8 0\nend\n' > "$WORK/opt_b1.peec"
+grun opt_b1.peec
+awk '/sigma_scat/ {for (i = 1; i <= NF; i++) {if ($i == "sigma_scat") s = $(i + 2); if ($i == "sigma_abs") a = $(i + 2)}; n++}
+	END {r = a / s; if (r < 0) r = -r; ok = (n == 1) && (r <= 1e-3);
+		printf "%-24s |sigma_abs|/sigma_scat=%.3e -> %s (<= 1e-3)\n", "basis=1 lossless", r, ok ? "OK" : "NG"; exit ok ? 0 : 1}' "$log" || status=1
+
+# (4) 相反 Voc = -E0 (e^・l_eff) : 幅のあるセル (リボン・体積セル・ブリック) と地板の鏡像、basis = 1。
+#     1 波長あたり数セルの粗い格子でも離散化した系で厳密に成り立つ
+# rcp <label> <形状の行 (\n 区切り)>
+rcp() {
+	rcbad=0; rcmx=0
+	for pol in 1 2; do
+		printf "OpenPEEC 1 0\ncapacitance = 1\nretardation = 1\nfarfield = 3 9\nplanewave = 60 40 $pol 1\nport = 1 2 50\n$2\nend\n" > "$WORK/rcp.peec"
+		grun rcp.peec
+		rcv=$(awk -F, -v pol="$pol" 'NR == FNR {if ((FNR > 1) && (($2 + 0) == 60) && (($3 + 0) == 40)) {f = $1; a = (pol == 1) ? $4 : $6; b = (pol == 1) ? $5 : $7; g = 1}; next}
+			(FNR == 2) && g {
+				c = 2.99792458e8; k = 2 * c / f / (4 * atan2(0, -1) * 1e-7 * c);
+				u = $3 - (k * b); v = $4 + (k * a);
+				printf "%.3e", sqrt(((u * u) + (v * v)) / (((a * a) + (b * b)) * k * k)); d = 1
+			}
+			END {if (!d) printf "1"}' "$WORK/far.csv" "$WORK/pw.csv")
+		rcmx=$(awk -v a="$rcmx" -v b="$rcv" 'BEGIN {print (b > a) ? b : a}')
+	done
+	awk -v lb="$1" -v e="$rcmx" 'BEGIN {ok = (e <= 1e-7); printf "%-24s rel.diff=%.3e -> %s (<= 1e-7)\n", lb, e, ok ? "OK" : "NG"; exit ok ? 0 : 1}' || status=1
+}
+rcn='node = 1 0 0 0\nnode = 2 0.03 0.02 0\nfrequency = 1e10 1e10 0'
+rcp "recip plate 3x2" "$rcn\nplate = 0 0 0 0.03 0 0 0 0.02 0 1e-4 0 3 2"
+rcp "recip plate 2 layers" "$rcn\nplate = 0 0 0 0.03 0 0 0 0.02 0 1e-4 5.8e7 3 2 2"
+rcp "recip tilted plate + gp" "node = 1 0 0 0.002\nnode = 2 0.03 0.016 0.014\nfrequency = 1e10 1e10 0\ngroundplane = 0\nplate = 0 0 0.002 0.03 0 0 0 0.016 0.012 1e-4 0 3 2"
+rcp "recip bar 3x1 cells" "node = 1 0 0 0\nnode = 2 0.03 0 0\nfrequency = 1e10 1e10 0\nbar = 0 0 0 0.03 0 0 0.012 1e-3 5.8e7 4 3 1"
+rcp "recip plate + brick" "$rcn\nplate = 0 0 0 0.03 0 0 0 0.02 0 1e-4 0 3 2\ndielectric = 0 0 0 0.03 0 0 0 0.02 0 0.004 3 3 1 1"
+
+# (5) 地板に載ったブリック : gp_brick.peec の先頭コメント。鏡像を陽に置いた構造の Zin の 1/2
+# gpf <平面側の追加行の sed 式> : 地板あり (gpb.peec) と、上下対称に 2 倍した地板なし (gpb_full.peec) を作る
+gpf() {
+	sed -e "$1" "$SRC/gp_brick.peec" > "$WORK/gpb.peec"
+	sed -e '/^groundplane/d' -e 's/^plate = \(.*\) 0\.002 0\.004 0 0 \(.*\)/plate = \1 0.002 0.004 0 0 \2\nplate = \1 -0.002 0.004 0 0 \2/' \
+		-e 's/^dielectric.*/dielectric = 0 0 -0.002 0.012 0 0 0 0.012 0 0.004 4 3 3 4\nnode = 2 0.004 0.004 -0.002/' \
+		-e 's/^port = 1 0/port = 1 2/' -e 's/^farfield = 3 /farfield = 6 /' "$WORK/gpb.peec" > "$WORK/gpb_full.peec"
+	grun gpb_full.peec
+	cp "$csv" "$WORK/gpb_full.csv"
+}
+gpf ''
+grun gpb.peec
+zsame "brick on gp = mirror" "$csv" "$WORK/gpb_full.csv" 0.5 1e-6 1
+cp "$csv" "$WORK/gpb.csv"
+sed 's/^capacitance.*/&\ncompression = 1/' "$WORK/gpb.peec" > "$WORK/gpb_c.peec"
+grun gpb_c.peec
+zsame "brick on gp (compressed)" "$csv" "$WORK/gpb_full.csv" 0.5 1e-6 1
+# 面上の点に付けた節点番号は接地した節点になる (ポートの帰路・素子の端に使える)
+sed 's/^port.*/node = 7 0.004 0.004 0\nnode = 8 0 0 0\nresistor = 8 0 3\nport = 1 7 50/' "$WORK/gpb.peec" > "$WORK/gpb_n.peec"
+grun gpb_n.peec
+zsame "node number on gp" "$csv" "$WORK/gpb.csv" 1 1e-12 1
+# 面内に寝た導体板は地板の一部 (前は特異)。その上の節点番号も地板につながる
+sed 's/^port.*/plate = 0 0 0 0.012 0 0 0 0.012 0 1e-5 5.8e7 3 3\nnode = 7 0.004 0.004 0\nport = 1 7 50/' "$WORK/gpb.peec" > "$WORK/gpb_p.peec"
+grun gpb_p.peec
+zsame "plate in the gp plane" "$csv" "$WORK/gpb.csv" 1 1e-12 1
+# 遅延あり + 遠方界 (上半球) + 近傍界
+gpf 's/^frequency.*/frequency = 1.5e10 1.5e10 0\nretardation = 1\nfarfield = 3 5\nnearfield = 0.001 0.003 0.001 0.011 0.007 0.005 1 1 1/'
+cp "$WORK/far.csv" "$WORK/gpb_ffar.csv"
+cp "$WORK/near.csv" "$WORK/gpb_fnear.csv"
+grun gpb.peec
+zsame "brick on gp (retarded)" "$csv" "$WORK/gpb_full.csv" 0.5 1e-6 1
+# 遠方界は (θ, φ)、近傍界は座標をキーにして複素成分を比べる
+for q in "far 2 3 3 4 7 20" "near 2 4 4 5 16 8"; do
+	set -- $q
+	awk -F, -v lb="brick on gp $1 field" -v k1="$2" -v k2="$3" -v c1="$5" -v c2="$6" -v np="$7" '
+	FNR == 1 {next}
+	{key = ""; for (i = k1; i <= k2; i++) key = key ":" ($i + 0)}
+	NR == FNR {for (i = c1; i <= c2; i++) v[key, i] = $i + 0; next}
+	{
+		n++; d = 0; s = 0;
+		for (i = c1; i <= c2; i++) {if (!((key, i) in v)) {n = -99; break}; e = $i - v[key, i]; g = (lb ~ /near/) && (i >= c1 + 6) ? 377 : 1; d += e * e * g * g; s += $i * $i * g * g}
+		sd += d; ss += s
+	}
+	END {mx = sqrt(sd / ss); ok = (n == np) && (mx <= 1e-6);
+		printf "%-24s points=%d rms diff=%.3e -> %s (<= 1e-6)\n", lb, n, mx, ok ? "OK" : "NG"; exit ok ? 0 : 1}' \
+		"$WORK/gpb_f$1.csv" "$WORK/$1.csv" || status=1
+done
+
+# 直交する 2 面 (x = 0、z = 0) の隅 : 4 個の鏡像を陽に置く (対角の板どうしを結ぶと Zin は同じ)。
+# 同じ構造を任意に回した斜めの 2 面とも一致する
+sed 's/^groundplane.*/groundplane = x 0\ngroundplane = z 0/; s/3 3 2$/3 3 1/' "$SRC/gp_brick.peec" > "$WORK/gpc.peec"
+awk 'BEGIN {
+	print "OpenPEEC 1 0\ncapacitance = 1\nfrequency = 1e6 1e6 0\ndielectric = -0.012 0 -0.002 0.024 0 0 0 0.012 0 0.004 4 6 3 2";
+	for (i = 0; i < 4; i++) {
+		sx = ((i == 0) || (i == 3)) ? 1 : -1; sz = (i < 2) ? 1 : -1;
+		printf "plate = %g 0.004 %g 0.004 0 0 0 0.004 0 1e-5 5.8e7 1 1\nnode = %d %g 0.004 %g\n", (sx > 0) ? 0.004 : -0.008, 0.002 * sz, i + 1, 0.004 * sx, 0.002 * sz
+	}
+	print "resistor = 1 3 1e-3\nresistor = 2 4 1e-3\nport = 1 2 50\nend"
+}' > "$WORK/gpc_full.peec"
+grun gpc_full.peec
+cp "$csv" "$WORK/gpc_full.csv"
+grun gpc.peec
+zsame "brick in a gp corner" "$csv" "$WORK/gpc_full.csv" 1 1e-5 1
+cp "$csv" "$WORK/gpc.csv"
+awk 'function rot(x, y, z) {
+		# z 軸の周りに 0.7、続けて x 軸の周りに 0.4 rad
+		rx = (cos(0.7) * x) - (sin(0.7) * y); u = (sin(0.7) * x) + (cos(0.7) * y);
+		ry = (cos(0.4) * u) - (sin(0.4) * z); rz = (sin(0.4) * u) + (cos(0.4) * z);
+		return sprintf("%.16g %.16g %.16g", rx, ry, rz)
+	}
+	/^groundplane = x/ {print "groundplane = normal " rot(1, 0, 0) " 0"; next}
+	/^groundplane = z/ {print "groundplane = normal " rot(0, 0, 1) " 0"; next}
+	/^(plate|dielectric)/ {
+		s = $1 " = " rot($3, $4, $5) " " rot($6, $7, $8) " " rot($9, $10, $11);
+		for (i = 12; i <= NF; i++) s = s " " $i; print s; next
+	}
+	/^node/ {print "node = " $3 " " rot($4, $5, $6); next}
+	{print}' "$WORK/gpc.peec" > "$WORK/gpo.peec"
+grun gpo.peec
+zsame "brick on oblique gps" "$csv" "$WORK/gpc.csv" 1 1e-6 1
+
+# 平行な 2 面の間 (遅延あり) : 板と同じ底面の 1 層のブリックの過剰容量 ΔC = (εr - 1) ε0 A/d。
+# 下の面に載せた場合と、上下を入れ替えて 2 枚目の面に付けた場合
+for side in lower upper; do
+	for er in 4 1; do
+		z0=0; [ $side = upper ] && z0=0.001
+		printf "OpenPEEC 1 0\ncapacitance = 1\nretardation = 1\ngroundplane = z 0\ngroundplane = z 0.002\nplate = 0 0 0.001 0.004 0 0 0 0.004 0 1e-5 0 2 2\ndielectric = 0 0 $z0 0.004 0 0 0 0.004 0 0.001 $er 2 2 1\nnode = 1 0 0 0.001\nport = 1 0 50\nfrequency = 1e6 1e6 0\nend\n" > "$WORK/gpp.peec"
+		grun gpp.peec
+		cp "$csv" "$WORK/gpp_$er.csv"
+	done
+	chk "brick on $side gp dC" "$(awk -F, 'FNR == 2 {c = -1 / (2 * 4 * atan2(0, -1) / 4 * $2 * $4); s = (NR == 2) ? c : (s - c)} END {printf "%.9e", s}' "$WORK/gpp_4.csv" "$WORK/gpp_1.csv")" \
+		"$(awk 'BEGIN {printf "%.9e", 3 * 1.6e-5 / 1e-3 / (299792458 * 299792458 * 4 * atan2(0, -1) * 1e-7)}')" 1e-5
+done
+
+# SPICE 出力 : peec.cir の R / L / C / K を集中定数に読み戻した回路の Zin が元と一致
+sed 's/^frequency.*/frequency = 1e6 1e10 2\nspice = 1/' "$SRC/gp_brick.peec" > "$WORK/gpb_s.peec"
+grun gpb_s.peec
+cp "$csv" "$WORK/gpb_s.csv"
+awk 'function nd(s) {return (s == "0") ? 0 : ((s ~ /^X/) ? 100000 : 0) + substr(s, 2)}
+	BEGIN {print "OpenPEEC 1 0"}
+	/^R/ {print "resistor = " nd($2) " " nd($3) " " $4}
+	/^C/ {print "capacitor = " nd($2) " " nd($3) " " $4}
+	/^L/ {print "inductor = " $1 " " nd($2) " " nd($3) " " $4}
+	/^K/ {print "mutual = " $2 " " $3 " " $4}
+	END {print "port = 1 0 50\nfrequency = 1e6 1e10 2\nend"}' "$WORK/peec.cir" > "$WORK/gpb_r.peec"
+grun gpb_r.peec
+zsame "brick on gp (spice)" "$csv" "$WORK/gpb_s.csv" 1 1e-6 3
+# 導体と節点を共有するブリック : εr -> 1 で導体だけの Zin に戻る (地板の上のパッチと、ブリックを貫く線)。
+# 導体の電荷をブリックの大きなセルにもばらまくと 2 倍ずれ、線では分割するほど外れる
+v1='groundplane = 0\nplate = .004 .004 .002 .004 0 0 0 .004 0 1e-5 5.8e7 2 2\nnode = 1 .004 .004 .002'
+v2='wire = 0 0 1e-3 0 0 .041 1e-4 0 8\nnode = 1 0 0 1e-3'
+d1='dielectric = 0 0 0 .012 0 0 0 .012 0 .002 1.0000001 6 6 2'
+d2='dielectric = -.005 -.005 1e-3 .01 0 0 0 .01 0 .04 1.0000001 2 2 8'
+brx() {
+	printf 'OpenPEEC 1 0\ncapacitance = 1\n%b\nport = 1 0 50\nfrequency = 1e4 1e8 1\nend\n' "$1" > "$WORK/brx.peec"
+	run brx.peec 2> /dev/null
+	awk -F, 'NR > 1 { printf "%s ", $4 }' "$csv"
+}
+echo "$(brx "$v1") $(brx "$v2") $(brx "$v1\n$d1") $(brx "$v2\n$d2") $(brx "$v1\n$d1\ncompression = 1 1e-9") $(brx "$v2\n$d2\ncompression = 1 1e-9")" | awk '{ n = 0; m = 0;
+	for (i = 5; i <= NF; i++) { k = ((i - 1) % 4) + 1; n++; d = ($i - $k) / $k; if (d < 0) d = -d; if (d > m) m = d } ok = (n == 8) && (m <= 1e-6);
+	printf "%-24s n=%d max rel err=%.1e -> %s (<= 1e-6)\n", "brick er -> 1 = none", n, m, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' || status=1
+# 接地するのは面に載った導体だけ : 浮いた板は nodetol を高さより大きくしても変わらない。給電点 (ポートで地板と結ばれた節点) は、
+# ブリックや面内の板の格子点と重なっても短絡しない (リード 0 H の給電 = 直結、板あり = 板なし)
+gpx() {
+	printf 'OpenPEEC 1 0\ncapacitance = 1\ngroundplane = 0\nfrequency = 1e8 1e8 0\n%b\nend\n' "$1" > "$WORK/gpx.peec"
+	run gpx.peec 2> /dev/null
+	awk -F, 'NR == 2 { printf "%s", $4 }' "$csv"
+}
+v1='plate = 0 0 5e-4 .02 0 0 0 .02 0 1e-5 5.8e7 2 2\nnode = 1 0 0 5e-4\nport = 1 0 50'
+v2='plate = .004 .004 .002 .004 0 0 0 .004 0 1e-5 5.8e7 2 2\nnode = 1 .004 .004 .002\ndielectric = 0 0 0 .012 0 0 0 .012 0 .002 4 3 3 2'
+v3='wire = .004 .004 0 .004 .004 .02 1e-4 0 6\nnode = 1 .004 .004 0\nport = 1 0 50'
+set -- "$(gpx "$v1")" "$(gpx "$v1\nnodetol = 1e-3")" "$(gpx "$v2\nport = 1 0 50")" "$(gpx "$v2\nnode = 5 .004 .004 0\ninductor = L1 5 1 1e-15\nport = 5 0 50")" \
+	"$(gpx "$v3")" "$(gpx "$v3\nplate = 0 0 0 .012 0 0 0 .012 0 1e-5 5.8e7 3 3")"
+echo "$*" | awk '{ n = 0; m = 0; for (i = 1; i < NF; i += 2) { n++; d = ($(i + 1) - $i) / $i; if (d < 0) d = -d; if (d > m) m = d } ok = (NF == 6) && (m <= 1e-5);
+	printf "%-24s %d pairs max rel err=%.1e -> %s (<= 1e-5)\n", "gp plane tolerance", n, m, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' || status=1
+# ブリックを貫く線とブリックの枝の M = 平行なフィラメントの相互インダクタンスを断面 4 x 4 mm で平均した値。
+# 厚みを無視すると 1.9 倍になり、結合の行列が正定値でなくなる (過渡解析が発散する。そのときは警告を出す)
+printf 'OpenPEEC 1 0\nspice = 1\ncapacitance = 1\nwire = 5e-4 0 0 5e-4 0 1e-3 1e-4 5.8e7 1\nnode = 1 5e-4 0 0\nresistor = 1 0 1\nport = 1 0 50\ndielectric = -.004 -.004 0 .008 0 0 0 .008 0 1e-3 4 2 2 1\nfrequency = 1e8 1e8 0\nend\n' > "$WORK/kvia.peec"
+run kvia.peec
+kvbad=0; grep -q 'not positive definite' "$log" && kvbad=1
+awk -v bad="$kvbad" 'function asinh(x) { return log(x + sqrt((x * x) + 1)) }
+	/^LS/ { split($1, a, "S"); l[a[2] + 0] = $4 }
+	/^KS1_/ { split($1, a, "_"); k[a[2] + 0] = $4 }
+	END { for (i in k) { m = k[i] * sqrt(l[1] * l[i]); if (m > mx) mx = m } n = 200; h = 4e-3 / n; z = 1e-3;
+		for (i = 0; i < n; i++) for (j = 0; j < n; j++) { x = ((i + 0.5) * h) - 2.5e-3; y = ((j + 0.5) * h) - 2e-3; d = sqrt((x * x) + (y * y));
+			s += 2e-7 * ((z * asinh(z / d)) - sqrt((z * z) + (d * d)) + d) }
+		s /= n * n; e = (mx - s) / s; if (e < 0) e = -e; ok = (bad == 0) && (e <= 3e-3);
+		printf "%-24s M=%.4e expected=%.4e H, K positive definite -> %s (<= 0.3%%)\n", "spice wire in brick M", mx, s, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$WORK/peec.cir" || status=1
+# 面内を走る線は断る (自分の鏡像と打ち消し合う)
+printf 'OpenPEEC 1 0\ncapacitance = 1\ngroundplane = 0\nwire = 0 0 0 0.1 0 0 1e-3 0 2\nnode = 1 0 0 0\nport = 1 0 50\nfrequency = 1e6 1e6 0\nend\n' > "$WORK/gpw.peec"
+if (cd "$WORK" && "$PEEC" -n 1 gpw.peec) > "$WORK/gpw.out" 2>&1 || ! grep -q 'runs in the ground plane' "$WORK/gpw.out"; then
+	printf "%-24s -> NG\n" "wire in the gp plane" >&2
+	status=1
+else
+	printf "%-24s -> OK (rejected with a message)\n" "wire in the gp plane"
+fi
+
 echo "--- plane wave incidence (external field excitation)"
 # pw.csv の 1 行目 (port#1、単一周波数) から |Voc| と実効長を取り出す
 getVoc() { awk -F, 'NR==2{print $5}' "$WORK/pw.csv"; }
@@ -3321,6 +3594,11 @@ tlok "microstrip C (spectral)" "$1" 6 "$2" 1e-4
 tlok "microstrip loss weight" "$3" 6 "$4" 2e-4
 tlok "microstrip er = air er" "$5" 3 "$6" 1e-8
 tlok "microstrip layers" "$7" 4 "$8" 5e-4
+# 幅 5 mm の帯の 0.1 um 上に界面 : 薄い膜の極限 (膜の無い 1 層 = 鏡像の級数) に一致し、未知数が幅/隙間に比例して増えない
+sbk="0 1.00005e-3 5e-3 1e-7"
+set -- $(mtlsub "$sbk" "mtl_sub = 1e-3 4.4" 1 0 1) $(mtlsub "$sbk" "mtl_sub = 1e-3 4.4
+mtl_sub = 2e-7 3.5" 1 0 1 || true)
+tlok "microstrip thin mask" "$(($# / 2))" 2 "$(awk -v a="$1" -v b="${3:-0}" 'BEGIN {e = (b / a) - 1; printf "%.3e", (e < 0) ? -e : e}')" 3e-4
 mtlbad=0
 cp "$SRC/mtl_sub.peec" "$WORK/"
 run mtl_sub.peec
@@ -3416,6 +3694,65 @@ set -- $(awk -F, '$1 + 0 <= 0 {next} FNR == NR {a[$2] = $3; b[$2] = $4; next} ($
 	$(awk 'FNR == NR {a[FNR] = $1; next} {n++; e = ($1 / a[FNR]) - 1; if (e < 0) e = -e; if (!(e <= m)) m = e} END {printf "%d %.3e\n", n, m}' "$WORK/bk_pla.txt" "$WORK/bk_bar.txt")
 tlok "bar skin plane = slab" "$1" 4 "$2" 5e-4
 tlok "mtl bar plane = slab" "$3" 2 "$4" 5e-4
+# (5) 地板のすぐ上の幅の広い箔 : アドミタンスの幅に比例する分 = 平行平板の閉形式。端の寄与の残りは 1/w なので幅 2 通りから補外
+for w in 5e-3 10e-3 20e-3; do
+	sed -e "s/^mtl_bar = .*/mtl_bar = 0 117.5e-6 $w 35e-6/" -e 's/^mtl_ref = .*/mtl_ref = plane/' -e 's/^mtl_sigma = .*/mtl_sigma = 5.8e7 1e7/' -e 's/^frequency = .*/frequency = 1e6 1e8 2 log/' "$SRC/mtl_barskin.peec" > "$WORK/bk_w.peec"
+	run bk_w.peec
+	awk -F, -v w=$w '$1 + 0 > 0 {print w, $2, ($3 - 1e-9) / 1e-4, $4 / 1e-4}' "$csv"
+done > "$WORK/bk_w.txt"
+set -- $(awk '
+	# 導体の表面インピーダンス k/σ coth(k t)、k = (1 + j)/δ
+	function zsurf(sg, t, f,   d, a, m, c, q) {
+		d = 1 / sqrt(PI * f * MU * sg); a = 1 / (sg * d); m = exp(-2 * t / d); c = 2 * t / d;
+		q = 1 - (2 * m * cos(c)) + (m * m); cr = (1 - (m * m)) / q; ci = -2 * m * sin(c) / q;
+		sr += a * (cr - ci); si += a * (cr + ci)
+	}
+	{f = $2; k = ++c[f]; m = ($3 * $3) + ($4 * $4); w[f,k] = $1; g[f,k] = $3 / m; b[f,k] = -$4 / m}
+	END {
+		PI = 4 * atan2(1, 1); MU = 4e-7 * PI;
+		for (f in c) {
+			for (k = 1; k <= 2; k++) {
+				p = (g[f,k + 1] - g[f,k]) / (w[f,k + 1] - w[f,k]); q = (b[f,k + 1] - b[f,k]) / (w[f,k + 1] - w[f,k]);
+				m = (p * p) + (q * q); x[k] = p / m; y[k] = -q / m
+			}
+			sr = 0; si = 2 * PI * f * MU * 1e-4; zsurf(5.8e7, 35e-6, f); zsurf(1e7, 1, f);
+			e = sqrt((((2 * x[2]) - x[1] - sr) ^ 2 + ((2 * y[2]) - y[1] - si) ^ 2) / ((sr * sr) + (si * si))); if (!(e <= mx)) mx = e; n++
+		}
+		printf "%d %.3e\n", n, mx
+	}' "$WORK/bk_w.txt")
+tlok "bar skin wide foil" "$1" 3 "$2" 2e-3
+# (5b) 損失のある地板の上の、幅が高さの 9.2 倍の配線、100 Hz (表皮深さ >> 高さ、電流は一様) : 帯のスペクトル積分
+#      L = μ0/2π Re ∫ sinc²(uw/2) [(G - E)/u + 2E/(u + s)] du、s² = u² + jωμσ、G / E = 厚さ方向の平均
+sed -e 's/^mtl_bar = .*/mtl_bar = 0 1.0175e-3 9.2e-3 35e-6/' -e 's/^mtl_ref = .*/mtl_ref = plane/' -e 's/^mtl_sigma = .*/mtl_sigma = 5.8e7 1e6/' -e 's/^frequency = .*/frequency = 100 100 0/' "$SRC/mtl_barskin.peec" > "$WORK/bk_lf.peec"
+run bk_lf.peec
+chk "bar skin lossy plane L" "$(awk -F, '$1 + 0 > 0 {printf "%.8e", $4 / 1e-4 / (800 * atan2(1, 1))}' "$csv")" "$(awk 'BEGIN {
+	PI = 4 * atan2(1, 1); MU = 4e-7 * PI; w = 9.2e-3; t = 35e-6; y = 1.0175e-3; k2 = 200 * PI * MU * 1e6; n = 100000; h = 0.02; s = 0;
+	for (i = 1; i <= n; i++) {
+		v = i * h; u = v / w; q = u * t; a = sin(v / 2) / (v / 2); g = (q < 1e-3) ? 1 - (q / 3) + (q * q / 12) : (2 / q) + (2 * (exp(-q) - 1) / (q * q));
+		e = (q < 1e-5) ? 1 : (1 - exp(-q)) / q; e = exp(q - (2 * u * y)) * e * e;
+		m = sqrt((u ^ 4) + (k2 * k2)); sr = sqrt((m + (u * u)) / 2); si = k2 / (2 * sr); d = ((u + sr) ^ 2) + (si * si);
+		s += ((i == n) ? 1 : (i % 2) ? 4 : 2) * a * a * (((g - e) / u) + (2 * e * (u + sr) / d))
+	}
+	s += (2 * y) - (t / 3) + (2 / sqrt(2 * k2));      # u = 0 (Simpson 則の端)
+	printf "%.8e", MU / (2 * PI) * s * h / 3 / w }')" 1e-4
+# (6) 左右対称な 2 本 (基準は幅 1 m) : R が等しい (小さいセルと大きいセルの対の桁落ち)
+printf 'OpenPEEC 1 0\ntitle = mirror pair\nmtl = 1e-3 0 0 1 3 2 4\nmtl_bar = -80e-3 1.6e-3 0.2e-3 35e-6 80e-3 1.6e-3 0.2e-3 35e-6\nmtl_ref = bar 0 0 1 35e-6\nmtl_sigma = 5.8e7\nmtl_skin = 1\nresistor = 3 0 1e-9\nresistor = 4 0 1e-9\nport = 1 0 50\nport = 2 0 50\nfrequency = 1e7 1e7 0\nend\n' > "$WORK/bk_sym.peec"
+run bk_sym.peec
+set -- $(awk -F, '$1 + 0 > 0 {r[++n] = $3} END {e = (r[1] / r[2]) - 1; printf "%d %.3e\n", n, (e < 0) ? -e : e}' "$csv")
+tlok "bar skin mirror pair" "$1" 2 "$2" 1e-6
+# (7) 一辺が表皮深さの 24000 倍 : 境界要素の Rs sqrt(f) に近づく
+sed -e 's/^mtl_bar = .*/mtl_bar = 0 0.1 50e-3 50e-3/' -e 's/^mtl_ref = .*/mtl_ref = plane/' -e 's/^frequency = .*/frequency = 1e9 1e9 0/' "$SRC/mtl_barskin.peec" > "$WORK/bk_hf.peec"
+run bk_hf.peec
+chk "bar skin HF limit" "$(awk -F, '$1 + 0 > 0 {print ($3 - 1e-9) / 1e-4}' "$csv")" "$(awk '$1 == "mtl_rs" {print $3 * sqrt(1e9)}' "$log")" 0.01
+# (8) 幅に比べて隙間が狭すぎる断面は理由を言って拒否する
+sed -e 's/^mtl_bar = .*/mtl_bar = 0 0 10e-3 1e-3/' -e 's/^mtl_ref = .*/mtl_ref = bar 0 1.0002e-3 10e-3 1e-3/' "$SRC/mtl_barskin.peec" > "$WORK/mtl_bad.peec"
+if (cd "$WORK" && "$PEEC" -n 1 mtl_bad.peec > mtl_bad.out 2>&1); then mtlbad=1; else mtlbad=0; fi
+if [ "$mtlbad" = 0 ] && grep -q '\*\*\*.*too many unknowns' "$WORK/mtl_bad.out"; then
+	printf "%-24s -> OK (too many unknowns rejected)\n" "mtl bar size guard"
+else
+	printf "%-24s -> NG\n" "mtl bar size guard" >&2
+	status=1
+fi
 # (4) SPICE の RL 分枝
 sed -e 's/^title = /spice = 1 0 2\ntitle = /' -e 's/^mtl = .*/mtl = 0.1 0 0 1 2/' -e 's/^resistor = .*/port = 2 0 50/' -e 's/^frequency = .*/frequency = 2e6 2e7 1/' "$SRC/mtl_barskin.peec" > "$WORK/bk_sp.peec"
 run bk_sp.peec
@@ -3760,9 +4097,10 @@ run db_sp.peec
 grep -v '^K' "$WORK/peec.cir" > "$WORK/db_sp.cir"
 set -- $(cirsim "$WORK/db_sp.cir" "$WORK/peec.s1p")
 tlok "dball spice S" "$1" 2 "$2" 1e-6
-# (7) 電荷を未知数にする経路 (圧縮 / basis = 1) と密行列が、送信・平面波の両方で一致 (Debye 分散の球 + 埋め込みの芯)
+# (7) 電荷を未知数にする経路 (圧縮 / basis = 1) と密行列が、送信・平面波の両方で一致 (Debye 分散の球 + 埋め込みの芯)。
+#     basis = 1 との差は離散化 (線の分割 8 / 16 / 32 で 0.55 / 0.16 / 0.05 %)
 for c in 0 compression basis; do
-	printf 'OpenPEEC 1 0\ntitle = wires on a ball\ncapacitance = 1\n%s\nnode = 1 0 0 0.6\nnode = 2 0 0.3 0.6\nwire = 0 0 0.6 0 0 1.6 1e-3 5.8e7 8\nwire = 0 0.3 0.6 0 0.3 1.6 1e-3 5.8e7 8\ndball = 0 0 0 1 4 4 0 2 3e5 2\ndball = 0 0 0 0.5 3 2\nport = 1 2 50\nplanewave = 60 20 1 1\nnearfield = 1.5 0 0 2.5 0 0 2 0 0\nfrequency = 1e5 1e6 1\nend\n' "$([ $c = 0 ] || echo "$c = 1")" > "$WORK/db_q.peec"
+	printf 'OpenPEEC 1 0\ntitle = wires on a ball\ncapacitance = 1\n%s\nnode = 1 0 0 0.6\nnode = 2 0 0.3 0.6\nwire = 0 0 0.6 0 0 1.6 1e-3 5.8e7 32\nwire = 0 0.3 0.6 0 0.3 1.6 1e-3 5.8e7 32\ndball = 0 0 0 1 4 4 0 2 3e5 2\ndball = 0 0 0 0.5 3 2\nport = 1 2 50\nplanewave = 60 20 1 1\nnearfield = 1.5 0 0 2.5 0 0 2 0 0\nfrequency = 1e5 1e6 1\nend\n' "$([ $c = 0 ] || echo "$c = 1")" > "$WORK/db_q.peec"
 	run db_q.peec
 	awk -F, '$1 + 0 > 0 {if (FILENAME ~ /zin/) print $3, $4; else if (FILENAME ~ /pw.csv$/ && FILENAME !~ /near/) print $3, $4; else for (i = 5; i <= 10; i++) print $i, 0}' "$WORK/zin.csv" "$WORK/pw.csv" "$WORK/near.csv" "$WORK/nearpw.csv" > "$WORK/db_q$c.txt"
 done
@@ -3799,6 +4137,132 @@ for c in 1 40 0; do
 done > "$WORK/db_p.txt"
 set -- $(awk '{n++} $1 == "e" {if (!($2 <= m)) m = $2; next} {z[$1] = $2} END {e = (z["z40"] / z["z0"]) - 1; if (e < 0) e = -e; if (!(e <= m)) m = e; if (!(z["z1"] / z["z0"] < 0.95)) m = 1; printf "%d %.3e\n", n, m}' "$WORK/db_p.txt")
 tlok "dball parallel planes" "$1" 5 "$2" 5e-6
+# (10) 面の上・ごく狭いすき間・入れ子。dbq <ファイル> : 解いて Im Zin を出す (拒否や時間切れは 0)。CPU 時間は 30 秒まで
+dbq() {
+	rm -f "$csv" "$log"
+	(ulimit -t 30 2> /dev/null || true; run "$1") > /dev/null 2>&1 || true
+	awk -F, '$1 + 0 > 0 {print $4; n = 1; exit} END {if (!n) print 0}' "$csv" 2> /dev/null || echo 0
+}
+# 円柱の両端面にちょうど載せた円板の電極 = 円柱を両側 1e-6 縮めた極限。z 軸と斜めの軸 (向きと原点を変えても同じ値)
+for c in '0 0 0 0 0 1' '1.3 -2.1 0.7 0.36 0.48 0.8' '-0.4 0.9 2.2 0.6627417 -0.5522847 0.5057527'; do
+	for g in 0 1e-6; do
+		echo "$c $g" | awk '{
+			l = sqrt(($4 ^ 2) + ($5 ^ 2) + ($6 ^ 2)); for (i = 1; i <= 3; i++) {c[i] = $i; n[i] = $(3 + i) / l}
+			a = sprintf("%.10g %.10g %.10g", c[1], c[2], c[3]); b = sprintf("%.10g %.10g %.10g", c[1] + (0.2 * n[1]), c[2] + (0.2 * n[2]), c[3] + (0.2 * n[3]));
+			printf "OpenPEEC 1 0\ntitle = flush electrodes\ncapacitance = 1\nnode = 1 %s\nnode = 2 %s\n", a, b;
+			printf "disk = %s %.12g %.12g %.12g 0.5 1e-3 5.8e7 2 8\ndisk = %s %.12g %.12g %.12g 0.5 1e-3 5.8e7 2 8\n", a, n[1], n[2], n[3], b, n[1], n[2], n[3];
+			u = $7; v = 0.2 - $7;
+			printf "drod = %.10g %.10g %.10g %.10g %.10g %.10g 0.5 0 3 8 2 4\n", c[1] + (u * n[1]), c[2] + (u * n[2]), c[3] + (u * n[3]), c[1] + (v * n[1]), c[2] + (v * n[2]), c[3] + (v * n[3]);
+			printf "port = 1 2 50\nfrequency = 1e4 1e4 0\nend\n"
+		}' > "$WORK/db_e.peec"
+		dbq db_e.peec
+	done
+done > "$WORK/db_e.txt"
+set -- $(awk 'BEGIN {m = 0} {x[NR] = $1} END {for (k = 1; k <= 5; k += 2) {e = (x[k] == 0) ? 1 : ((x[k] / x[2]) - 1); if (e < 0) e = -e; if (!(e <= m)) m = e; e = (x[k + 1] / x[2]) - 1; if (e < 0) e = -e; if (!(e <= m)) m = e} printf "%d %.3e\n", NR, m}' "$WORK/db_e.txt")
+tlok "drod flush electrodes" "$1" 6 "$2" 1e-4
+# 4 角柱の側面・稜線にちょうど載せた線 (z 軸の棒の頂点は -y から始まる)、球面の上の線 : 遠くの電界は 1 A の電荷 q = 1/jω だけで決まる (±z の平均で双極子を消す)
+for c in '0.15 -0.55 0.5 0.55 -0.15 0.5;drod = 0 0 0 0 0 1 0.55862844 0 4 4 3 6' '0 -0.7 0.2 0 -0.7 0.8;drod = 0 0 0 0 0 1 0.55862844 0 4 4 3 6' '-0.05 0 1 0.05 0 1;dball = 0 0 0 1 2 6'; do
+	a=${c%%;*}
+	{
+		printf 'OpenPEEC 1 0\ntitle = wire on a surface\ncapacitance = 1\nnode = 1 %s\n' "$(echo "$a" | cut -d' ' -f1-3)"
+		echo "wire = $a 1e-3 5.8e7 4"
+		echo "${c#*;}"
+		printf 'port = 1 0 50\nnearfield = 0 0 -100 0 0 100 0 0 1\nfrequency = 1e4 1e4 0\nend\n'
+	} > "$WORK/db_s.peec"
+	dbq db_s.peec > /dev/null
+	awk -F, '$1 + 0 > 0 {print (($4 > 0) ? 1 : -1) * $10}' "$WORK/near.csv"
+done > "$WORK/db_s.txt"
+set -- $(awk 'BEGIN {m = 0} {x[NR] = $1} END {
+		q = 1 / (8 * atan2(1, 1) * 1e4 * 4 * 4 * atan2(1, 1) * 8.8541878128e-12 * 1e4);
+		for (k = 1; k <= NR; k += 2) {e = (-(x[k] + x[k + 1]) / (2 * q)) - 1; if (e < 0) e = -e; if (!(e <= m)) m = e}
+		printf "%d %.3e\n", NR, m
+	}' "$WORK/db_s.txt")
+tlok "drod surface wire (Gauss)" "$1" 6 "$2" 2e-3
+# 地板に立てた円柱 (底面が地板の上) = 鏡映の構造を置いた空間 (遠方界。物体の双極子は中心に置くので、中心の高さによらない水平方向で比べる)
+for c in g m; do
+	{
+		printf 'OpenPEEC 1 0\ntitle = rod on a plane\ncapacitance = 1\nnode = 1 0.7 0 0.1\nwire = 0.7 0 0.1 0.7 0 0.5 1e-2 5.8e7 4\n'
+		if [ $c = g ]; then printf 'port = 1 0 50\ngroundplane = 0\ndrod = 0 0 0 0 0 0.5 0.5 0 4 12 3 6\n'
+		else printf 'node = 2 0.7 0 -0.1\nwire = 0.7 0 -0.1 0.7 0 -0.5 1e-2 5.8e7 4\nport = 1 2 50\ndrod = 0 0 -0.5 0 0 0.5 0.5 0 8 12 3 6\n'; fi
+		printf 'farfield = 6 8\nfrequency = 1e6 1e6 0\nend\n'
+	} > "$WORK/db_t.peec"
+	dbq db_t.peec > /dev/null
+	awk -F, '$1 + 0 > 0 && $2 + 0 == 90 {print $4, $5, $6, $7}' "$WORK/far.csv"
+done > "$WORK/db_t.txt"
+set -- $(awk 'BEGIN {a = b = 0} {for (i = 1; i <= 4; i++) v[NR, i] = $i} END {
+		h = NR / 2; for (k = 1; k <= h; k++) for (i = 1; i <= 4; i++) {a += (v[k, i] - v[k + h, i]) ^ 2; b += v[k + h, i] ^ 2}
+		printf "%d %.3e\n", NR, (b > 0) ? sqrt(a / b) : 1
+	}' "$WORK/db_t.txt")
+tlok "drod on gp far = mirror" "$1" 16 "$2" 1e-6
+# 薄い被覆の極限 (厚さ 1e-9) = 芯だけの球 (Zin と遠方界)。すき間 1e-8 の筒 + 芯 = 1 本の棒。書く順にもよらない
+{
+	for c in 'dball = 0 0 0 1 2 10' 'dball = 0 0 0 1 2 2\ndball = 0 0 0 0.999999999 2 10' 'dball = 0 0 0 0.999999999 2 10\ndball = 0 0 0 1 2 2' \
+	         'drod = 0 0 -1 0 0 1 1 0 4 12 4 5' 'drod = 0 0 -1 0 0 1 1 0.5 4 12 2 5\ndrod = 0 0 -1 0 0 1 0.49999999 0 4 12 2 5'; do
+		printf "OpenPEEC 1 0\ntitle = thin coat\ncapacitance = 1\nnode = 1 1.15 0 -0.2\nnode = 2 1.15 0 0.2\nwire = 1.15 0 -0.2 1.15 0 -0.5 1e-3 5.8e7 4\nwire = 1.15 0 0.2 1.15 0 0.5 1e-3 5.8e7 4\nport = 1 2 50\n$c\nfarfield = 4 8\nfrequency = 1e4 1e4 0\nend\n" > "$WORK/db_k.peec"
+		rm -f "$WORK/far.csv"
+		echo "$(dbq db_k.peec) $(awk -F, '$1 + 0 > 0 && $2 + 0 == 90 && $3 + 0 == 0 {print $5; n = 1} END {if (!n) print 0}' "$WORK/far.csv" 2> /dev/null || echo 0)"
+	done
+} > "$WORK/db_k.txt"
+set -- $(awk 'BEGIN {m = 0} {x[NR] = $1; y[NR] = $2} END {
+		for (k = 2; k <= 5; k++) {
+			if (k == 4) continue;
+			r = (k < 4) ? 1 : 4; e = (x[r] == 0 || y[r] == 0) ? 1 : ((x[k] / x[r]) - 1); if (e < 0) e = -e; if (!(e <= m)) m = e;
+			e = (y[r] == 0) ? 1 : ((y[k] / y[r]) - 1); if (e < 0) e = -e; if (!(e <= m)) m = e
+		}
+		printf "%d %.3e\n", NR, m
+	}' "$WORK/db_k.txt")
+tlok "dball thin coat = core" "$1" 5 "$2" 1e-6
+# 位置関係は分割によらず元の形で決まる。拒否 : 重複、交差する棒 (分割 1 と 4)、球の重なり 0.02、端面の接触、交差した輪、
+# 球に埋まったブリックの角・稜線、筒の穴の壁に食い込むブリック、分割した多面体の交差。受理 : 突き合わせのすき間 1e-9、鎖の輪、穴を通る棒、穴に内接するブリック
+dbx() {
+	printf "OpenPEEC 1 0\ntitle = bodies\ncapacitance = 1\nnode = 1 3 0 0\nwire = 3 0 0 3.2 0 0 1e-3 5.8e7 1\nport = 1 0 50\n$1\nfrequency = 1e4 1e4 0\nend\n" > "$WORK/db_y.peec"
+	(cd "$WORK" && "$PEEC" -n 1 db_y.peec > db_y.out 2>&1) || true
+	grep -c "$2" "$WORK/db_y.out" || true
+}
+r1='drod = -1 0 0 1 0 0 0.2 0'; r2='drod = 0.55 -1 0 0.55 1 0 0.2 0'; ring='drod = 0 0 -0.02 0 0 0.02 0.2 0.15 1 24 1 5'
+db1='\*\*\*.*\(dball\|drod\)'
+set -- $({
+	dbx 'dball = 0 0 0 1 4 9\ndball = 0 0 0 1 4 9' "$db1"
+	for n in 1 4; do dbx "$r1 $n 12 2 5\n$r2 $n 12 2 5" "$db1"; done
+	dbx 'dball = 0 0 0 0.25 2 5\ndball = 0.48 0 0 0.25 2 5' "$db1"
+	dbx 'drod = -1 0 0 0 0 0 0.2 0 4 12 2 5\ndrod = 0 0 0 1 0 0 0.2 0 4 12 2 5' "$db1"
+	dbx "$ring\ndrod = 0.02 -0.02 0 0.02 0.02 0 0.2 0.15 1 24 1 5" "$db1"
+	dbx 'dball = 0 0 0 1 6 4\ndielectric = 0.5 0.5 0.5 1 0 0 0 1 0 1 4 1 1 1' "$db1"
+	dbx 'dball = 0 0 0 1 1 4\ndielectric = 0.55 0.55 -0.5 1 0 0 0 1 0 1 4 1 1 1' "$db1"
+	dbx 'drod = 0 0 -1 0 0 1 1 0.5 3 12 2 4\ndielectric = -0.3 -0.41 -1 0.6 0 0 0 0.82 0 2 4 1 1 1' "$db1"
+	dbx 'dball = 0 0 0 1 2 2\ndball = 0 0 0 0.99 3 10' 'meshed surfaces cross'
+	dbx 'drod = -1 0 0 0 0 0 0.2 0 4 12 2 5\ndrod = 1e-9 0 0 1 0 0 0.2 0 4 16 3 5' 'normal end'
+	dbx "$ring\ndrod = 0.175 -0.02 0 0.175 0.02 0 0.2 0.15 1 24 1 5" 'normal end'
+	dbx "$ring\ndrod = 0 0 -1 0 0 1 0.1 0 4 12 2 3" 'normal end'
+	dbx 'drod = 0 0 -1 0 0 1 1 0.5 3 12 2 4\ndielectric = -0.3 -0.4 -1 0.6 0 0 0 0.8 0 2 4 2 2 2' 'normal end'
+} | awk 'BEGIN {b = ""} {s += ($1 > 0); if ($1 == 0) b = b " " NR} END {printf "%d %d%s\n", NR, s, b}')
+if [ "$1 $2" = "14 14" ]; then
+	printf "%-24s -> OK (10 rejected, 4 accepted)\n" "dball exact overlap"
+else
+	printf "%-24s -> NG (%s/14, wrong :%s)\n" "dball exact overlap" "$2" "$(shift 2; printf ' %s' "$@")" >&2
+	status=1
+fi
+# 面をまたぐ導体のセル : 誘電体を詰めた同軸で、導体の面を誘電体の多面体から半目回しても
+# C' = 2 pi eps0 er / ln(b/a) (長さ 2 と 1 の差。セルに媒質を 1 つしか持たせないと -24 % で、分割しても収束しない)
+dbcx() {
+	awk -v l="$1" -v nz="$2" -v n=16 'BEGIN { PI = 4 * atan2(1, 1); s = sin(PI / n); c = cos(PI / n); f = "%.10g %.10g 0"; k = "capacitance = 1\n";
+		a = sprintf(f, 0.5 * s, -0.5 * c); b = sprintf(f, 0.2 * s, -0.2 * c); t = "tube = 0 0 0 0 0 " l " ";
+		print "OpenPEEC 1 0\n" k "node = 1 " a "\nnode = 2 " b "\n" t a " 1e-4 5.8e7 " n " " nz "\n" t b " 1e-4 5.8e7 " n " " nz;
+		print "drod = 0 0 0 0 0 " l " 0.5 0.2 " nz " " n " 3 3\nport = 1 2 50\nfrequency = 1e4 1e4 0\nend" }' > "$WORK/dbcx.peec"
+	run dbcx.peec
+	awk -F, 'NR == 2 { printf "%.10g", -1 / (8 * atan2(1, 1) * $2 * $4) }' "$csv"
+}
+awk -v a="$(dbcx 1 2)" -v b="$(dbcx 2 4)" 'BEGIN { e = 8 * atan2(1, 1) * 8.8541878128e-12 * 3 / log(2.5); d = (b - a - e) / e; if (d < 0) d = -d; ok = (a > 0) && (b > a) && (d <= 0.01);
+	printf "%-24s C=%.2f pF/m (theory %.2f) -> %s (<= 1%%)\n", "drod filled coax", 1e12 * (b - a), 1e12 * e, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' || status=1
+# 表面のすぐ内側に埋めた線は、面の中央 (多面体の外になる) でも角でも誘電体の中 : 周の分割 12 (面の中央) = 24 (深さ 0.01、er 10)
+dbem() {
+	awk -v n="$1" 'BEGIN { h = 4 * atan2(1, 1) / n; p = sprintf("%.10g %.10g", 0.99 * sin(h), -0.99 * cos(h));
+		print "OpenPEEC 1 0\ncapacitance = 1\nnode = 1 " p " 0.8\nwire = " p " 0.8 " p " 1.2 1e-3 5.8e7 4\ndrod = 0 0 0 0 0 2 1 0 " n / 3 " " n " 3 10\nport = 1 0 50\nfrequency = 1e4 1e4 0\nend" }' > "$WORK/dbem.peec"
+	run dbem.peec
+	awk -F, 'NR == 2 { printf "%.10g", -1 / (8 * atan2(1, 1) * $2 * $4) }' "$csv"
+}
+awk -v a="$(dbem 12)" -v b="$(dbem 24)" 'BEGIN { d = (a - b) / b; if (d < 0) d = -d; ok = (b > 0) && (d <= 0.1);
+	printf "%-24s C=%.2f / %.2f pF -> %s (<= 10%%)\n", "drod embedded wire", 1e12 * a, 1e12 * b, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' || status=1
 # 使えない指定 : 分割 0、εr < 1、交差、地板の下、内半径 > 外半径、eps_inf だけ、遅延、容量なし、ブリックとの重なり (一部 / 全部)、分散 + spice
 dbbad=0
 n=0
@@ -4035,6 +4499,20 @@ END {
 	printf "%-24s cells=%d couplings=%d dup=%d badL=%d badK=%d -> %s\n", "spice netlist integrity", ncell, nks, dup + 0, bad + 0, badk + 0, ok ? "OK" : "NG";
 	exit ok ? 0 : 1
 }' "$WORK/sp_orig.log" "$WORK/sp_orig.cir" || status=1
+# (2b) SPICE では使えないインダクタの名前 (区切り文字、注釈、式、大文字と小文字だけの違い) : 素子名は英数字だけで、
+#      大文字に直しても一意、K は名前の指す L を番号で参照する
+printf 'OpenPEEC 1 0\ntitle = odd names\nspice = 1\ninductor = a,b 1 2 1e-6\ninductor = L;1 2 3 2e-6\ninductor = La 3 4 3e-6\ninductor = la 4 5 4e-6\ninductor = x=y 5 0 5e-6\nmutual = la a,b 0.25\nport = 1 0 50\nfrequency = 1e6 1e7 1\nend\n' > "$WORK/sp_name.peec"
+run sp_name.peec
+awk '($1 ~ /^\*/) || ($1 ~ /^\./) || (NF == 0) {next}
+{
+	u = toupper($1); if ((u in v) || (u !~ /^[A-Z][A-Z0-9_]*$/)) bad++;
+	v[u] = $4 + 0; n++; if (u ~ /^K/) {k1 = toupper($2); k2 = toupper($3)}
+}
+END {
+	ok = (n == 6) && (bad == 0) && (k1 in v) && (k2 in v) && ((v[k1] * 1e6) > 3.999) && ((v[k1] * 1e6) < 4.001) && ((v[k2] * 1e6) > 0.999) && ((v[k2] * 1e6) < 1.001);
+	printf "%-24s elements=%d bad names=%d -> %s\n", "spice element names", n, bad + 0, ok ? "OK" : "NG";
+	exit ok ? 0 : 1
+}' "$WORK/peec.cir" || status=1
 # (3) 地板 + 4 ポート (鏡像込みの Lp / C)
 awk '{print} /^title = /{print "spice = 1"}' "$SRC/mm_twinline.peec" > "$WORK/sp_twin.peec"
 spexp "spice reimport (gp 4-port)" "$WORK/sp_twin.peec"
@@ -5266,6 +5744,173 @@ if [ "$vvbad" = 0 ]; then
 	printf "%-24s -> OK (4 invalid inputs rejected)\n" "vfit V guard"
 else
 	printf "%-24s -> NG\n" "vfit V guard" >&2
+	status=1
+fi
+
+echo "--- input robustness"
+# (1) 誤った入力は黙って別の値で解かず、キーの名前の入ったメッセージを出して終了コード 1 で終わる。
+#     1 行 1 件 (| は改行)。どれも以前は終了コード 0 で通るか、異常終了した
+RB="$WORK/robust"
+mkdir -p "$RB"
+printf '# Hz S RI R 50ohm\n1 0 0\n1e10 0 0\n' > "$RB/r_opt.s1p"
+printf '[Version] 2.0\n# Hz S RI R 50\n[Number of Ports] 2\n[Two-Port Data Order] 12_21 a b\n[Network Data]\n1 0 0 1 0 1 0 0 0\n1e10 0 0 1 0 1 0 0 0\n[End]\n' > "$RB/r_ord.ts"
+rbn=0; rbbad=""
+while IFS= read -r v; do
+	rbn=$((rbn + 1))
+	key="${v##*|}"; key="${key%%[ =_]*}"
+	{ printf 'OpenPEEC 1 0\nresistor = 1 0 50\nport = 1 0 50\nfrequency = 1e6 1e9 2\nnode = 1 0 0 0\nnode = 2 0.2 0 0\n'
+	  printf '%s\n' "$v" | tr '|' '\n'; echo end; } > "$RB/bad.peec"
+	rc=0
+	(cd "$RB" && "$PEEC" -n 1 bad.peec > bad.out 2>&1) || rc=$?
+	if [ "$rc" != 1 ] || ! grep -q "^\*\*\* .*$key" "$RB/bad.out"; then
+		rbbad="$rbbad [$v : exit $rc]"
+	fi
+done <<'EOL'
+resistor = 1 0 1k
+resistor = 1 0 nan
+resistor = 1 0 inf
+resistor = 1 0 1e999
+capacitor = 1 0 1pF
+inductor = L1 1 0 1u
+inductor = L1 1 0 1e-6|inductor = L2 1 0 1e-6|mutual = L1 L2 0.5x
+excitation = 1 1A
+vsource = 1 0 1 9O
+node = 3 0 O 0
+port = 1 0 0
+port = 1 0 -50
+port = 1 0 fifty
+port = 1 0 50ohm
+port = 1 0 inf
+frequency = 1MHz 1GHz 2
+frequency = 1e6 1e9 1.5
+frequency = 1e6 1e9 2 LOG
+tline = 1 0 2 0 50 nan
+tline = 1 0 2 0 rlgc 1 0 2.5e-7 0 1e-10 nan
+tline = 1 0 2 0 coax 1 1e-3 nan 3e-3 5e7
+mtl = nan 0 0 1 2|mtl_l = 2.5e-7|mtl_c = 1e-10
+mtl = 1 0 0 1 2|mtl_c = 1e-10|mtl_l = nan
+mtl = 1 0 0 1 2|mtl_ref = shield 5e-3|mtl_wire = 0 abc2 1e-3
+mtl = 1 0 0 1 2|mtl_ref = plane|mtl_bar = 0 1e-3 1e-3x 1e-4
+mtl = 1 0 0 1 2|mtl_wire = 0 0 1e-3|mtl_ref = shield 5mm
+mtl = 1 0 0 1 2|mtl_wire = 0 0 1e-3|mtl_ref = shield 5e-3 1e-3|mtl_skin = 1|mtl_sigma = inf
+wire = 0 0 0 0.2 0 0 1mm 5.8e7 4
+wire = 0 0 0 0.2 0 0 1e-3 5.8e7 4.5
+wire = 0 0 0 0.2 0 0 1e-3 5.8e7 2147483647
+bar = 0 0 0 0.2 0 0 1e-3 1e-3 5.8e7 4 2 2x
+plate = 0 0 0 0.2 0 0 0 0.2 O 1e-3 5.8e7 2 2
+quad = 0 0 0 1 0 0 1 1 0 0 1 0 1e-3 5.8e7x 2 2
+tube = 0 0 0 0 0 1 0.1 0 0 1e-3 5.8e7 8 1 1 1x
+helix = 0 0 0 0 0 1 0.02 0 0 0 1 1e-3 5.8e7 2147483647 1 2
+skineffect = yes
+capacitance = true
+capacitance = 2
+retardation = yes
+acceleration = on
+distribution = yes
+compression = no
+grading = yes
+transient = yes
+passivity = 1x
+touchstone = 2.0a
+capacitance =
+farfield = 2147483647 24
+farfield = 1000000 1000000
+nearfield = 0 0 1 1 0 1 2147483647 0 0
+nearfield = 0 0 1 1 0 1 1000000 1000000 0
+planewave = 9O 0 1 1
+groundplane = O
+nodetol = 1um
+gmin = 0x
+sparam = r_opt.s1p 1 0
+sparam = r_ord.ts 1 0 2 0
+EOL
+if [ -z "$rbbad" ]; then
+	printf "%-24s -> OK (%d invalid inputs rejected)\n" "input bad values" "$rbn"
+else
+	printf "%-24s -> NG%s\n" "input bad values" "$rbbad" >&2
+	status=1
+fi
+# (2) = の前後の空白の有無、1e3 = 1000、# の後ろの注釈、100 語を超える title :
+#     50 ohm 2 本の並列 = 25 ohm を 1001 点。後の frequency 行は log を引き継がず、中点は算術平均
+{ printf 'OpenPEEC 1 0\ntitle ='; awk 'BEGIN { for (i = 0; i < 120; i++) printf " w%d", i; print "" }'
+  printf '  # indented = comment\nresistor=1 0 50\nresistor= 1 0 50 # load\nport =1 0 50\nfrequency = 1e6 1e9 2 log\nfrequency = 1e6 1e9 1e3 # points\ngrading = 0 #x\nresistor 1 0 50\nfuture_key = 1\nend\n'; } > "$RB/good.peec"
+(cd "$RB" && "$PEEC" -n 1 good.peec > good.out 2>&1) || true
+if awk -F, 'NR > 1 { n++; d = $4 - 0; if (d < 0) d = -d; e = $3 - 25; if (e < 0) e = -e; if (!(e + d <= mx)) mx = e + d; if (n == 501) fm = $2 }
+	END { d = (fm - 5.005e8) / 5.005e8; if (d < 0) d = -d; exit ((n == 1001) && (mx <= 1e-9) && (d <= 1e-9)) ? 0 : 1 }' "$RB/zin.csv" &&
+   grep -q 'warning.*resistor 1 0 50' "$RB/good.out" && grep -q "unknown key 'future_key'" "$RB/peec.log"; then
+	printf "%-24s -> OK (25 ohm at 1001 points, warning and note)\n" "input spelling"
+else
+	printf "%-24s -> NG\n" "input spelling" >&2
+	status=1
+fi
+# (3) 結合係数 : 負のインダクタンスを作る組・同じ対の 2 行・mutual が指す名前の重複は拒否。
+#     |k| = 1 (3 巻線とも) は正しい入力で、1 uH : 1 uH の理想結合 + 50 ohm = jwL || 50
+rbmut() {
+	{ printf 'OpenPEEC 1 0\ninductor = L1 1 0 1e-6\ninductor = L2 2 0 1e-6\ninductor = L3 3 0 1e-6\nresistor = 2 0 50\nresistor = 3 0 1e9\nport = 1 0 50\nfrequency = 1e6 1e6 0\n'
+	  printf '%s\n' "$1" | tr '|' '\n'; echo end; } > "$RB/mut.peec"
+	(cd "$RB" && "$PEEC" -n 1 mut.peec > mut.out 2>&1)
+}
+rbbad=0
+for v in 'mutual = L1 L2 0.9|mutual = L2 L3 0.9|mutual = L1 L3 -0.9' 'mutual = L1 L2 0.4|mutual = L2 L1 0.4' 'inductor = L1 3 0 1e-6|mutual = L1 L2 0.5'; do
+	if rbmut "$v"; then rbbad=1; fi
+	grep -q '^\*\*\* mutual' "$RB/mut.out" || rbbad=1
+done
+rbmut 'inductor = L9 1 0 1e3|inductor = L9 1 0 1e3|mutual = L1 L2 1|mutual = L2 L3 -1|mutual = L1 L3 -1' || rbbad=1
+awk -F, -v bad="$rbbad" 'NR == 2 { x = 2 * 3.141592653589793; d = (x * x) + 2500; r = 50 * x * x / d; y = 2500 * x / d;
+		a = ($3 - r) / r; b = ($4 - y) / y; if (a < 0) a = -a; if (b < 0) b = -b; n = 1 }
+	END { ok = n && (bad == 0) && (a <= 1e-5) && (b <= 1e-5);
+		printf "%-24s |k|=1 dR=%.1e dX=%.1e, 3 invalid sets -> %s (<= 1e-5)\n", "input mutual", a, b, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$RB/zin.csv" || status=1
+# (4) 区間が nodetol より短いと両端が併合されて R も L も消える : 拒否する。
+#     nodetol を小さくすれば直流抵抗 l / (sigma pi a^2) = 21.952406 ohm
+printf 'OpenPEEC 1 0\nnode = 1 0 0 0\nnode = 2 4e-7 0 0\nwire = 0 0 0 4e-7 0 0 1e-8 5.8e7 100\nport = 1 2 50\nfrequency = 1e9 1e9 0\nend\n' > "$RB/short.peec"
+rbbad=0
+(cd "$RB" && "$PEEC" -n 1 short.peec > short.out 2>&1) && rbbad=1
+grep -q 'nodetol' "$RB/short.out" || rbbad=1
+sed 's/^port/nodetol = 1e-12\nport/' "$RB/short.peec" > "$RB/short2.peec"
+(cd "$RB" && "$PEEC" -n 1 short2.peec > /dev/null 2>&1) || rbbad=1
+awk -F, -v bad="$rbbad" 'NR == 2 { e = 4e-7 / (5.8e7 * 3.141592653589793 * 1e-16); d = ($3 - e) / e; if (d < 0) d = -d; n = 1 }
+	END { ok = n && (bad == 0) && (d <= 1e-6); printf "%-24s dR=%.1e -> %s (short cells rejected, <= 1e-6)\n", "input nodetol", d, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$RB/zin.csv" || status=1
+#     両端を接地した 1 区間の導体は短いのではない (正しい入力) : 2 区間に分けたものと同じ
+for n in 1 2; do
+	printf 'OpenPEEC 1 0\nnode = 1 0 0 0\nnode = 0 0.1 0 0\nnode = 0 0 0.005 0\nnode = 0 0.1 0.005 0\nwire = 0 0 0 0.1 0 0 1e-3 5.8e7 %d\nwire = 0 0.005 0 0.1 0.005 0 1e-3 5.8e7 %d\nport = 1 0 50\nfrequency = 1e8 1e8 0\nend\n' $n $n > "$RB/gnd.peec"
+	rm -f "$RB/zin.csv"
+	(cd "$RB" && "$PEEC" -n 1 gnd.peec > /dev/null 2>&1) || true
+	mv "$RB/zin.csv" "$RB/gnd$n.csv" 2> /dev/null || : > "$RB/gnd$n.csv"
+done
+cat "$RB/gnd1.csv" "$RB/gnd2.csv" | awk -F, '$1 == 1 { x[++n] = $4 }
+	END { d = 1; if (n == 2) { d = (x[1] - x[2]) / x[2]; if (d < 0) d = -d } ok = (n == 2) && (d <= 1e-6); printf "%-24s dX=%.1e -> %s (<= 1e-6)\n", "input grounded guard", d, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' || status=1
+# (5) 対角の S = diag(1.0001, 0.9997) の最大特異値は 1.0001 (上位 2 つが近く、べき乗法では収束しない)
+printf '# MHz S RI R 50\n1 1.0001 0 0 0 0 0 0.9997 0\n2 1.0001 0 0 0 0 0 0.9997 0\n' > "$RB/r_act.s2p"
+printf 'OpenPEEC 1 0\nsparam = r_act.s2p 1 0 2 0\nport = 1 0 50\nport = 2 0 50\nfrequency = 1e6 2e6 1\npassivity = 1\nend\n' > "$RB/act.peec"
+(cd "$RB" && "$PEEC" -n 1 act.peec > act.out 2>&1) || true
+rbbad=0
+grep -q 'NOT passive' "$RB/peec.log" || rbbad=1
+awk -F, -v bad="$rbbad" 'NR > 1 { n++; d = $2 - 1.0001; if (d < 0) d = -d; if (!(d <= mx)) mx = d }
+	END { ok = (n == 2) && (bad == 0) && (mx <= 1e-10); printf "%-24s max|dsigma|=%.1e -> %s (<= 1e-10)\n", "passivity close sigma", mx, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$RB/passivity.csv" || status=1
+# (6) 解が有限でない (jwC がオーバーフロー) ときは nan を書いて正常終了しない。
+#     長いファイル名でバッファをあふれさせない (open error で終了コード 1)
+printf 'OpenPEEC 1 0\ncapacitor = 1 0 1e308\nport = 1 0 50\nfrequency = 1e9 1e9 0\nend\n' > "$RB/inf.peec"
+rc=0; (cd "$RB" && "$PEEC" -n 1 inf.peec > inf.out 2>&1) || rc=$?
+rc2=0; (cd "$RB" && "$PEEC" -n 1 "$(awk 'BEGIN { for (i = 0; i < 9000; i++) printf "a" }')" > long.out 2>&1) || rc2=$?
+if [ "$rc" = 1 ] && grep -q 'not finite' "$RB/inf.out" && [ "$rc2" = 1 ] && grep -q 'open error' "$RB/long.out"; then
+	printf "%-24s -> OK (overflow and long file name stop with a message)\n" "input exit code"
+else
+	printf "%-24s -> NG (exit %s %s)\n" "input exit code" "$rc" "$rc2" >&2
+	status=1
+fi
+# (7) 導体形状が無いときの farfield / nearfield / distribution : ログの出力ファイル名はすべて実在する
+mkdir -p "$RB/list"
+printf 'OpenPEEC 1 0\nresistor = 1 0 50\nport = 1 0 50\nfarfield = 4 4\nnearfield = 0 0 1 0 0 1 0 0 0\ndistribution = 1\nplanewave = 90 0 1 1\nfrequency = 1e6 1e9 2\nend\n' > "$RB/list/list.peec"
+(cd "$RB/list" && rm -f ./*.csv && "$PEEC" -n 1 list.peec > /dev/null 2>&1) || true
+rbbad=""; rbn=0
+for v in $(sed -n 's/^output filename : //p' "$RB/list/peec.log" | tr -d ',\r'); do
+	rbn=$((rbn + 1))
+	[ -f "$RB/list/$v" ] || rbbad="$rbbad $v"
+done
+if [ -z "$rbbad" ] && [ "$rbn" -ge 4 ]; then
+	printf "%-24s -> OK (%d files)\n" "output list = files" "$rbn"
+else
+	printf "%-24s -> NG (missing%s)\n" "output list = files" "$rbbad" >&2
 	status=1
 fi
 

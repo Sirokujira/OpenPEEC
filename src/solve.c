@@ -99,6 +99,19 @@ static int lin_rhs(const peec_t *p, double f, comp_t *cp, accel_t *ac,
 	return 0;
 }
 
+// 解に有限でない値があれば 1 (NaN / inf を出力に書いて正常終了しない)
+static int nonfinite(const d_complex_t *x, size_t n, const char *what, double f, FILE *fp_log)
+{
+	for (size_t i = 0; i < n; i++) {
+		if (!isfinite(x[i].r) || !isfinite(x[i].i)) {
+			printf("*** the solution (%s) is not finite at f = %.5e Hz\n", what, f);
+			fprintf(fp_log, "*** the solution (%s) is not finite at f = %.5e Hz\n", what, f);
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static void print_vnode(const peec_t *p, const d_complex_t *x, double f, FILE *fp_log)
 {
 	fprintf(fp_log, "=== node voltage === (f = %.5e Hz)\n", f);
@@ -279,9 +292,17 @@ int solve(peec_t *p, FILE *fp_log)
 	    (!comp && ((a == NULL) || (piv == NULL))) ||
 	    (p->zmat == NULL) || (p->smat == NULL) ||
 	    (sm == NULL) || (sinv == NULL) || (scol == NULL) || (spiv == NULL) ||
+	    (p->pw && (p->voc == NULL)) ||
+	    ((p->nseg > 0) && (p->dist || (p->ffnth > 0) || (p->nnf > 0)) && ((p->segi == NULL) || (p->pw && (p->segipw == NULL)))) ||
 	    (p->accel && ((ac.alu == NULL) || (ac.apiv == NULL)))) {
 		printf("%s\n", "*** memory allocation error (matrix)");
 		goto done;
+	}
+
+	for (int b2 = 0; b2 < p->nml; b2++) {
+		for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
+			if (xs_toobig(&p->ml[b2], freq_at(p, ifreq))) goto done;
+		}
 	}
 
 	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
@@ -378,6 +399,7 @@ int solve(peec_t *p, FILE *fp_log)
 		for (int j = 0; j < p->nport; j++) {
 			mna_rhs_port(p, j, b);
 			if (lin_rhs(p, f, &cp, &ac, a, piv, b, fp_log)) goto done;
+			if (nonfinite(b, (size_t)n, "port excitation", f, fp_log)) goto done;
 			for (int i = 0; i < p->nport; i++) {
 				const int i1 = p->nodemap[p->port[i].n1];
 				const int i2 = p->nodemap[p->port[i].n2];
@@ -408,11 +430,14 @@ int solve(peec_t *p, FILE *fp_log)
 			goto done;
 		}
 
+		if (nonfinite(&p->smat[ZIDX(p, ifreq, 0, 0)], (size_t)np * np, "S parameters", f, fp_log)) goto done;
+
 		// 平面波入射 : ポートには何もスタンプされていない (= 開放) ので、
 		// 端子間電圧がそのまま開放端電圧 Voc になる
 		if (p->voc != NULL) {
 			if (mna_rhs_planewave(p, f, b)) goto done;
 			if (lin_rhs(p, f, &cp, &ac, a, piv, b, fp_log)) goto done;
+			if (nonfinite(b, (size_t)n, "plane wave", f, fp_log)) goto done;
 			for (int i = 0; i < p->nport; i++) {
 				const int i1 = p->nodemap[p->port[i].n1];
 				const int i2 = p->nodemap[p->port[i].n2];
@@ -435,6 +460,7 @@ int solve(peec_t *p, FILE *fp_log)
 		if (p->nsrc > 0) {
 			mna_rhs_sources(p, b);
 			if (lin_rhs(p, f, &cp, &ac, a, piv, b, fp_log)) goto done;
+			if (nonfinite(b, (size_t)n, "sources", f, fp_log)) goto done;
 			print_vnode(p, b, f, fp_log);
 		}
 	}

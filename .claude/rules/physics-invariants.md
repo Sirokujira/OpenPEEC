@@ -31,9 +31,16 @@ paths:
 
 放射抵抗は L 項と P 項の**大きな値どうしの差**として現れる。片方だけ
 中点近似などに切り替えるとその差が汚染される。`neumann_pair_k()` は
-解析式が厳密な平行区間以外では静的部も補正部と同じ求積で評価している。
+平行区間は解析式、離れた対は静的部も補正部と同じ求積で評価する。
 
-**番人**: `short dipole R_rad` / `dipole Rin at res.`
+**点数を固定した求積を近接した対に使わない** : 1/R は間隔/長さが 1/16 を切ると 8 点 × 2〜4 分割では
+解像できず、平行からわずかに傾いただけで L が 13 % (遅延ありで 52 %) 飛ぶ (実際に踏んだ)。平行でない近接対の
+静的部は `skew_pair()` (内側は解析式、外側は複素平面の特異点までの距離で 2 等分) を準静的・遅延の両方で使う。
+外側は「短いほう、同じ長さなら座標の辞書順」で選ぶので、引数の順序を入れ替えてもビット一致する。遠方の展開は
+2 次まで取る (0 次だけだと平行の式と 1e-4 ずれ、細かい分割の L が傾きで飛ぶ)。
+
+**番人**: `short dipole R_rad` / `dipole Rin at res.` / `skew -> parallel` / `skew L (ndiv 1 = 40)` /
+`sloping wire on gp`
 
 ## (3) 容量ありのときは実ノードを接地しない
 
@@ -194,6 +201,22 @@ z 面があれば θ ≤ 90°、x / y 面は裏 (r̂_a < 0) を 0、面上を台
 M は等長変換かつ対合なので I(s₁, M s₂) = I(M s₁, s₂) が成り立ち、
 行列の対称性は保たれる (片側だけ鏡像を取ってよい根拠)。
 
+**面に載ったブリックと面内の導体 (wire.c)** : 面内に寝た電荷セルは自分の鏡像と打ち消し合い、P が特異になる。
+面上の節点は鏡像と合わせた構造の対称面にあって奇対称なので、電位・束縛電荷・面に沿う分極電流は 0。ブリックの
+面上の節点をノード 0 にし、その電荷セル (面に垂直なものも) と両端が同じ面にある枝を作らない。こうすると鏡像を陽に
+置いた格子と丸めの範囲で一致する。面内に寝た面導体は節点を接地してセルを作らない (`capacitance = 1` のとき)。
+面上の節点に付けたノード番号は `ground_id()` が素子・ポート・作成済みのセルごと 0 に書き換えるが、ブリックの
+下で導体の端が使っている番号と、ポート・電源で地板と結ばれた番号 (給電点) は残す (接地すると給電が短絡される)。
+**導体と共有する節点にはブリックの電荷セルを作らない** : 作ると導体の電荷がブリックの大きなセルにも広がり、パッチの容量が粗い
+格子で 2 倍、ブリックを貫く線では分割するほど外れる (実際に踏んだ)。導体の節点は座標で見る (`guse`。番号は離れた点でも
+共有できる)。番人は `brick er -> 1 = none`。
+**体積セルと細線・1 層のリボンの M は体積セルの厚み方向にも平均する** (`thick_static()`) : 中立面のリボンで代用すると、ブリックを
+貫く線との M が 2 倍近くになって Lp が不定値になり、SPICE の過渡解析が発散する (実際に踏んだ。Zin には見えない)。
+番人は `spice wire in brick M`。
+面に載ったかの許容は座標の丸めだけ (1e-8 まで) で、`nodetol` を大きくしても浮いた導体は接地しない (`gp plane tolerance`)。素子の種類を足したら `ground_id()` にも足すこと。
+(`brick on gp = mirror` / `brick in a gp corner` / `brick on oblique gps` / `brick on lower gp dC` /
+`node number on gp` / `plate in the gp plane`)
+
 **番人**: `wire-gp L (images)` / `wire-gp C (to plane)` /
 `monopole = dipole/2` (λ/4 モノポール = 半波長ダイポール/2 が離散化レベルで
 一致することが、L・P・遅延・給電のすべての符号を同時に判定する)。
@@ -311,7 +334,13 @@ Voc は v(n1) − v(n2) で測るため基準の向きが逆になる。**この
 ならない)。両者は位相規約 exp(+jk r̂·r)、sinc 積分、偏波ベクトル、鏡像規約を
 共有しているので、片方だけ触ると必ずここが落ちる。
 
-**番人**: `recip 30/45/p1` ほか 5 方向 × 偏波 (実測 ~3e-10) と
+幅のあるセル (リボン・体積セル・ブリック) は、起電力 `pw_emf()` と放射ベクトル `ff_nvec()` の両方に
+幅方向の sinc を掛ける (鏡像では wv も写す)。片方だけだと粗い格子で 1〜30 % ずれるが、細線と多角形セルの
+判定では見えない (実際に踏んだ)。`output_farpw()` の前方散乱振幅も、パターンと同じ項 (`ff_nvec` +
+`basis_ff_add` + `dsurf_ff_add`) を全部足すこと。
+
+**番人**: `recip plate` / `recip bar 3x1 cells` / `recip plate + brick` / `basis=1 lossless` (σ_abs = 0) /
+`recip 30/45/p1` ほか 5 方向 × 偏波 (実測 ~3e-10) と
 `recip 60/0/p1` (地板あり = 鏡像の送受一致)。振幅の絶対値は
 `dipole pw leff` (= λ/π) と `loop pw |Voc|` (= kE0A) が別途アンカーする。
 
@@ -341,6 +370,9 @@ Gauss 求積」という 2 段構成になっている。内側が厳密なの�
     d/h        1        2        5       10
   リボン 4 点  -2.7e-4  -8.4e-10 -7.7e-11 -2.9e-13
   リボン 2 点  -3.6e-3  -3.6e-05 -1.2e-05 -7.7e-07
+
+外側の求積は幅のあるセルどうしに限る : 細線を内側 (第 2 引数) にすると幅で割って 0/0 になるので、
+`ribbon_static()` が入れ替える (`cell order`)。
 
 **次数を落としてよいのは静的部だけ**で、自己項・隣接項 (比 <= 2.5) は最高次を
 使う。ここを緩めると (4) の幅規格化と (6) の加法性が同時に劣化する。
@@ -652,10 +684,18 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
   全部のセルを同じ比で細かくしたときだけなので、細かい方を別に作らない。深いセルを省く判定も元のセルで行う。近い矩形の
   対は ∬∬ ln r の閉形式を使う (外側を求積にすると、細長いセルの対で 1 % ずれた)。
   (`bar skin = filaments` / `bar skin plane = slab` が番人)
+  ただし閉形式は r⁴ ln r の差を面積の積で割るので、小さいセルと大きい (離れた) セルの対では桁落ちする (R が 4 % 非対称に
+  なった)。丸めの見積りが 1e-8 を超える対は `bs_split()` で小さい方だけ求積する (`bar skin mirror pair` が番人)。
+- **角線の断面の分割・補間の数に黙って効く上限を置かない** : 補間の節点 24 個の打ち切りで、幅が高さの 100 倍の箔の R が
+  30〜45 % 小さく、分割の反復 20 回の打ち切りで一辺が表皮深さの 6000 倍を超える導体の R が 15 % 小さく出た。節点は対数で
+  伸縮した変数に置き (`bs_wide()`)、反復は条件を満たすまで回し、未知数が `XS_MAXU` を超えたら理由を言って止める
+  (`bar skin wide foil` / `bar skin lossy plane L` / `bar skin HF limit` / `mtl bar size guard` が番人)。セルの数は周波数に
+  単調でないので、上限は使う周波数を全部調べる (`sp_band()`)。
 - **基板 (`mtl_sub`) の鏡像の係数は和が −1** : 打ち切った残りを最後の項に足す。捨てると地板で電荷が閉じず、
   εr が大きいときに C がずれる。L と Rs は基板の無い断面で解き、誘電損は C tanδ ではなく
   tanδu (C − D) + tanδs D、D = εs ∂C/∂εs (`microstrip C (spectral)` / `microstrip loss weight` が番人)。層が複数か埋め込みのときは
-  導体の**全**電荷を解くので、C には接する媒質の εr を掛けた自由電荷を使う (`microstrip layers` が番人)。
+  導体の**全**電荷を解くので、C には接する媒質の εr を掛けた自由電荷を使う (`microstrip layers` が番人)。界面の要素は
+  配線の角までの距離で決める。幅の広い配線の面までの距離に合わせると、未知数が幅/隙間に比例して増える (`microstrip thin mask` が番人)。
 - **誘電体の分散 (`tline_diel` / `mtl_diel`) は C の実部と損失を一緒に動かす** : C(f) = C + Cd h(f)、
   h(f0) = −j。Cd は一定 tanδ のときと同じ行列 (被覆があれば材料ごとの重み付き) で、C tanδ と取り違えると
   被覆のある断面がずれる。f → ∞ の C が正定値でなければ拒否する。
@@ -832,7 +872,7 @@ Y / Z のファイルは同じ行に `V_i − Σ_j Z_ij I_j = 0` / `Σ_j Y_ij V_
 `sparam H 1.x` / `sparam H 2.x` / `sparam G 1.x` / `sparam G 2.x` (教科書の変換式) /
 `sparam mixed-mode S` / `sparam mixed-mode Z` / `sparam mixed-mode Y` / `sparam H/G/mixed guard`
 
-## (26) 受動性は S の最大特異値をべき乗法で求める (passivity = 1)
+## (26) 受動性は S の最大特異値を Jacobi 法で求める (passivity = 1)
 
 `passivity = 1` (output.c の `output_passivity()`) は後処理なので、壊れても Zin や
 S は変わらない。`passivity.csv` とログの判定だけが静かに狂う。守るべき約束は 3 つ。
@@ -841,10 +881,10 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
   |b|² = aᴴSᴴSa ≤ |a|² が受動の定義なので、max|S_ij| や max|S_ii| ではなく
   SᴴS の最大固有値の平方根。非相反・非対称な S では要素の最大値が σ_max を
   過小評価する。
-- **べき乗法の Rayleigh 商**。A = SᴴS はエルミート半正定値なので Rayleigh 商は
-  単調に λ_max へ収束し、最大固有値が縮退していても (ユニタリな S、整合した
-  線路) 値は正しい。初期ベクトルは固有ベクトルに直交しにくい非対称な値にする
-  (全成分 1 だと対称な回路で上位の固有ベクトルに直交し得る)。
+- **固有値は収束する方法で求める**。A = SᴴS を 2n × 2n の実対称行列にして巡回 Jacobi 法
+  (`sym_eig()`) で解く。以前のべき乗法は、上位 2 つの特異値が近い (低損失の回路網で普通に
+  起きる) と 500 回でも収束せず、必ず小さい側に外れて能動な S を「受動」と報告した
+  (実際に踏んだ : diag(1.0001, 0.9997) が 0.99992)。
 - **判定の閾値は 1 + 1e-9**。無損失の回路は丸めで 1 をわずかに超える
   (無損失線路で 1 + 2e-13)。
 
@@ -854,7 +894,7 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 **番人**: `passivity 3dB line` (σ = 10^(−3/20)) / `passivity lossless`
 (ユニタリで σ = 1) / `passivity amplifier` (σ = 2、非対称性 1) /
 `passivity violation` (警告) / `passivity 2x2 closed` (一般の非相反な 2 ポートの
-閉形式 : べき乗法の番人) / `passivity PEEC 4-port` / `passivity default/guard`
+閉形式) / `passivity close sigma` (近い特異値) / `passivity PEEC 4-port` / `passivity default/guard`
 
 ## (27) vector fitting の基底・極の同定行列・規格化の組 (vectfit)
 
@@ -937,13 +977,24 @@ Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default
   `dsurf_lowrank()` の低ランク項を密行列では要素で、圧縮では `mna_apply()` で足す。どちらを落としても値が静かにずれる。
   平面波の φ は電荷行の右辺 (−φ) に入れる。損失があれば P の H 行列も周波数ごとに作り直す。
 - ブリックの電荷セルは空気中の電荷として扱うので、ブリックは物体の外に置く (`brick_overlap()`)。
+- **面の上の点の立体角は ±2π のどちらにもなる** : 符号が丸めで決まり、端面に載せた電極の容量が 1/3 になった (実際に踏んだ)。
+  地板に立てた棒の底面では鏡像の電荷が面に載り、束縛電荷の和が 0 でなくなって遠方界だけが狂う。`off_surface()` が点そのものを外へ
+  わずかに動かす (パネルごとに符号を直すと稜線の上で閉じた面の和が崩れる)。自分のパネルの主値 0 は動かさない。
+- **囲む媒質は電荷セルの求積点ごとに、電束と同じ多面体で決める** : セルに 1 つだけ持たせると、面をまたぐセルの 1/ε と電束が
+  食い違ってガウスの法則が破れ、誘電体を詰めた同軸の C' が 24 % ずれて分割しても収束しない (実際に踏んだ)。媒質ごとの部分
+  (`pm` / `pf`) に分けて持つ。元の形と多面体で食い違う点は `to_side()` で元の形の側へ動かす (外へも内へも。片方だけだと、
+  面の中央のすぐ内側に埋めた導体の誘電体が消える)。
+- **物体の親と重なりは元の形で決める** (`body_rel()` / `brick_overlap()`) : パネルの中心で判定すると分割次第で交差が通り、薄い被覆や
+  重複は互いに相手の中とみなされて誘電体が消え、`body_root()` が終わらない。多面体どうしの交差は別に `mesh_cross()` で拒否する。
 - 分極電流は回路に無いので、遅延とは併用させない (`input_data.c` が拒否する)。遠方界は物体ごとの双極子 (最低次)。
 
 **番人**: `dball inside (series)` / `dball outside (series)` / `dball loss (series)` / `dball nested (exact)` /
 `dball over gp = mirror` / `drod in coax (exact)` / `drod tube in coax` / `dball spice S` / `dball guard` /
 `dball near E (Gauss)` / `dball in plane wave E` / `dball Voc 3/(e+2)` / `dball far field 3/(e+2)` / `dball Rayleigh scatter` /
 `dball gp E tang = 0` / `dball gp near = mirror` / `dball floating wire q = 0` /
-`dball compression = dense` / `dball basis = dense` / `dball + brick coupling` / `dball parallel planes`
+`dball compression = dense` / `dball basis = dense` / `dball + brick coupling` / `dball parallel planes` /
+`drod flush electrodes` / `drod surface wire (Gauss)` / `drod on gp far = mirror` / `dball thin coat = core` /
+`dball exact overlap` / `drod filled coax` / `drod embedded wire`
 
 ## 並列化
 

@@ -205,59 +205,36 @@ S は電力波の定義でポートごとの z0 を使う (solve.c の z_to_s) �
 
 受動な回路網 (実の基準抵抗の電力波) では入射電力 |a|^2 以上の電力が出てこない :
 |b|^2 = a^H S^H S a <= |a|^2、すなわち S の最大特異値 sigma_max <= 1。
-sigma_max^2 は エルミート半正定値 A = S^H S の最大固有値なので、べき乗法の
-Rayleigh 商で求める (A >= 0 なので Rayleigh 商は単調に増えて lambda_max に
-収束する。固有値が縮退していても値は正しい。ポート数は小さいので反復は安い)。
+sigma_max^2 は エルミート半正定値 A = S^H S の最大固有値。A = R + jX を 2n x 2n の
+実対称行列 [[R, -X], [X, R]] (同じ固有値が 2 重に出る) にして巡回 Jacobi 法で解く。
+べき乗法は使わない : 上位 2 つの特異値が近いと収束せず、必ず小さい側に外れて
+能動な S を「受動」と報告する。
 遅延ありの PEEC は高い周波数で受動性を失うことが知られていて、sparam で読んだ
 測定データも雑音で sigma_max > 1 になり得るので、その確認に使う。
 
 相反性は max_ij |S_ij - S_ji| / max_ij |S_ij|。相反な回路 (R / L / C / 線路 /
 PEEC) では丸め誤差、非相反な sparam を含むとその大きさが出る。
 */
-static double smax_sv(const d_complex_t *s, int n, d_complex_t *a, d_complex_t *x, d_complex_t *y)
+static double smax_sv(const d_complex_t *s, int n, double *a)
 {
-	// A = S^H S
+	const int m = 2 * n;
 	for (int i = 0; i < n; i++) {
 		for (int j = 0; j < n; j++) {
 			d_complex_t t = d_complex(0, 0);
 			for (int k = 0; k < n; k++) {
 				t = d_add(t, d_mul(d_conj(s[(k * n) + i]), s[(k * n) + j]));
 			}
-			a[(i * n) + j] = t;
+			a[(i * m) + j] = a[((i + n) * m) + j + n] = t.r;
+			a[((i + n) * m) + j] = t.i;
+			a[(i * m) + j + n] = -t.i;
 		}
 	}
-	// 初期ベクトルは固有ベクトルに直交しにくい非対称な値
-	for (int i = 0; i < n; i++) {
-		x[i] = d_complex(1 + (0.3183098861837907 * i), 0.1 * i);
-	}
+	sym_eig(a, m, NULL);
 	double lam = 0;
-	for (int it = 0; it < 500; it++) {
-		double nx = 0;
-		for (int i = 0; i < n; i++) {
-			nx += d_norm(x[i]);
-		}
-		nx = sqrt(nx);
-		if (!(nx > 0)) return 0;
-		for (int i = 0; i < n; i++) {
-			x[i] = d_rmul(1 / nx, x[i]);
-		}
-		double rq = 0;
-		for (int i = 0; i < n; i++) {
-			d_complex_t t = d_complex(0, 0);
-			for (int j = 0; j < n; j++) {
-				t = d_add(t, d_mul(a[(i * n) + j], x[j]));
-			}
-			y[i] = t;
-			rq += d_mul(d_conj(x[i]), t).r;
-		}
-		const double prev = lam;
-		lam = rq;
-		for (int i = 0; i < n; i++) {
-			x[i] = y[i];
-		}
-		if ((it > 2) && (fabs(lam - prev) <= 1e-15 * fabs(lam))) break;
+	for (int i = 0; i < m; i++) {
+		if (a[(i * m) + i] > lam) lam = a[(i * m) + i];
 	}
-	return sqrt((lam > 0) ? lam : 0);
+	return sqrt(lam);
 }
 
 int output_passivity(const peec_t *p, const char *fn, FILE *fp_log)
@@ -270,9 +247,12 @@ int output_passivity(const peec_t *p, const char *fn, FILE *fp_log)
 		return 1;
 	}
 	const int n = p->nport;
-	d_complex_t *a = (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t));
-	d_complex_t *x = (d_complex_t *)malloc((size_t)n * sizeof(d_complex_t));
-	d_complex_t *y = (d_complex_t *)malloc((size_t)n * sizeof(d_complex_t));
+	double *a = (double *)malloc((size_t)4 * n * n * sizeof(double));
+	if (a == NULL) {
+		printf("%s\n", "*** memory allocation error (passivity)");
+		fclose(fp);
+		return 1;
+	}
 
 	fprintf(fp, "frequency[Hz],sigma_max,asymmetry\n");
 	fprintf(fp_log, "\n=== passivity (sigma_max of S, passive if <= 1) / reciprocity (max|S-S^T|/max|S|) ===\n");
@@ -282,7 +262,7 @@ int output_passivity(const peec_t *p, const char *fn, FILE *fp_log)
 	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
 		const double f = freq_at(p, ifreq);
 		const d_complex_t *s = &p->smat[ZIDX(p, ifreq, 0, 0)];
-		const double sv = smax_sv(s, n, a, x, y);
+		const double sv = smax_sv(s, n, a);
 		double smx = 0, dmx = 0;
 		for (int i = 0; i < n; i++) {
 			for (int j = 0; j < n; j++) {
@@ -310,8 +290,6 @@ int output_passivity(const peec_t *p, const char *fn, FILE *fp_log)
 			nviol, worst, fworst);
 	}
 	free(a);
-	free(x);
-	free(y);
 	fclose(fp);
 	return 0;
 }

@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、442 判定)
+# 検証 (解析解・文献値との比較、493 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 442 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 493 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -136,7 +136,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
    (`wire L (ndiv=1)` / `wire L (ndiv=8)` / `wire Ctotal`)
 2. **静的部と遅延補正部で評価法を揃える** — 放射抵抗は L 項と P 項の大きな値
    どうしの差として現れる。片方だけ中点近似に切り替えるとその差が汚染される。
-   (`short dipole R_rad` / `dipole Rin at res.`)
+   平行でない近接対の静的部に点数を固定した求積を使わない (平行からわずかに傾くと L が 13〜52 % 飛ぶ)。
+   `skew_pair()` (内側は解析式、外側は特異点までの距離で適応分割、引数の順序によらずビット一致) を準静的・遅延の
+   両方で使う。(`short dipole R_rad` / `dipole Rin at res.` / `skew -> parallel` / `skew L (ndiv 1 = 40)`)
 3. **容量ありのとき実ノードを接地しない** — 容量の電位基準は無限遠。実ノードを
    接地すると電荷が無限遠へ逃げる経路ができ、遅延ありで放射抵抗の打ち消し
    (`Σq = 0`) が壊れて **Rin が負になる** (実際に踏んだ: 微小ダイポールで −23 Ω)。
@@ -194,7 +196,13 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
    (`2 planes L (series)` / `2 planes Z0 (exact)` / `2 planes guard` / `plates post Z (Hankel)` /
    `plates horizontal Z21` / `plates TEM velocity` / `plates low f = static`)
    (`wire-gp L (images)` / `wire-gp C (to plane)` / `monopole = dipole/2` —
-   モノポール = ダイポール/2 が全符号を同時に判定する。複数面は
+   モノポール = ダイポール/2 が全符号を同時に判定する。
+   面に載ったブリックは、面上の節点をノード 0 にし、その電荷セルと両端が同じ面にある枝を作らない (鏡像と
+   合わせて奇対称)。面内に寝た面導体は接地してセルを作らない。面上のノード番号は `ground_id()` (wire.c) が
+   0 に書き換える : 素子の種類を足したらここにも足す。導体と共有する節点にはブリックの電荷セルを作らない
+   (導体の電荷がブリックの大きなセルに広がり、εr → 1 でも導体だけに戻らない : `brick er -> 1 = none`)。体積セルと細線・リボンの M は
+   体積セルの厚み方向にも平均する (無視すると 2 倍になり Lp が正定値でなくなる : `spice wire in brick M`)
+   (`brick on gp = mirror` / `brick in a gp corner` / `node number on gp` / `plate in the gp plane`)。複数面は
    `corner3 L (7 images)` / `corner3 C (2 cells)` / `x-plane dipole far` /
    `monopole x-plane = z` / コーナーの `recip`)
 9. **誘電体は εr* − 1 だけを枝に載せる (二重計上禁止)** — 真空 (ε0) は電位
@@ -224,7 +232,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     ポート規約 (n1 に +1A 注入 vs Voc = v(n1)−v(n2)) によるもので、**角度・
     偏波によらず厳密に −1 倍**になる (バグなら一定倍率にならない)。両者は
     位相規約・sinc 積分・偏波ベクトル・鏡像規約を共有しているので、片方だけ
-    触ると必ず落ちる。(`recip ...` 6 通り / `dipole pw leff` / `loop pw |Voc|`)
+    触ると必ず落ちる。幅のあるセルの幅方向の sinc は `pw_emf()` と `ff_nvec()` の両方に掛け、
+    前方散乱振幅にはパターンと同じ項を全部足す (`recip plate` / `basis=1 lossless`)。(`recip ...` 6 通り / `dipole pw leff` / `loop pw |Voc|`)
 12. **過渡応答は exp(+jωt) 規約と等間隔掃引に依存する** — `transient.c` の
     合成はコードベース全体の exp(+jωt) 規約 (inductor が +jωL) と一致して
     いる必要がある。**純抵抗の判定は S11 が実数なので共役の取り違えを検出
@@ -321,8 +330,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     壊れる)、Rs の ∮ js² は要素内の分布の補正と、ns / ns/2 の 2 格子からの -5/3 次の補外で求める。
     (`mtl bar L R (exact)` / `mtl bar Rs (exact)` / `mtl bar strips (K/K')` / `mtl bar L C` / `mtl bar guard`)
     基板 (`mtl_sub`) は反射係数の等比級数の鏡像で C だけに効かせる (L と Rs は基板の無い断面)。係数の和は −1。層が複数か配線が層の中
-    なら、界面の分極電荷も未知数にする (`lay_cap()`。C は自由電荷 = 接する媒質の ε × 全電荷から)。
-    (`microstrip C (spectral)` / `microstrip loss weight` / `microstrip er = air er` / `microstrip layers` / `microstrip guard`)
+    なら、界面の分極電荷も未知数にする (`lay_cap()`。C は自由電荷 = 接する媒質の ε × 全電荷から)。界面の要素は配線の角までの距離で決める (面までの距離に合わせると未知数が幅/隙間に比例)。
+    (`microstrip C (spectral)` / `microstrip loss weight` / `microstrip er = air er` / `microstrip layers` / `microstrip thin mask` / `microstrip guard`)
     絶縁被覆 (`mtl_coat`) は多重極の半径を被覆の外半径に取り、反射係数 Γ_k を掛ける。C だけに
     効かせ、L と Rs は裸の断面で解く。
     (`mtl coat coax C and G` / `mtl coat limits` / `mtl coat C (CSM)` / `mtl coat G (CSM)` /
@@ -333,6 +342,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     角線 (`mtl_bar`) は断面を矩形のセルに分けた体積フィラメント (`bs_zs()`)。表皮深さの等倍まで寄せた格子とその 2 等分の
     2 次の補外で求め、係数行列は複素対称なのでピボット無しの LDLᵀ (行ごとに独立な並列化) で解く。
     (`bar skin low freq R L` / `bar skin = filaments` / `bar skin plane = slab` / `mtl bar plane = slab` / `bar skin spice S`)
+    ∬∬ ln r の閉形式は小さいセルと大きいセルの対で桁落ちするので、丸めの見積りが 1e-8 を超えたら小さい方を求積する。分割や補間の
+    数に黙って効く上限を置かない (箔の R が 45 % 小さく出た)。未知数が `XS_MAXU` を超えたら理由を言って止める。
+    (`bar skin mirror pair` / `bar skin wide foil` / `bar skin HF limit` / `mtl bar size guard`)
     (`mtl skin Zs (ODE)` / `mtl skin = tline coax` / `mtl skin dc limit` / `mtl skin HF limit` / `mtl skin guard`)
     損失のある線路の SPICE 出力 (`spice = 1 kmin 分割数`) は [Y/2] 線路h/2 [Z] 線路h/2 [Y] ... の対称な並び
     (2 次)。線路の側の C は f → ∞ の値、√s は R‖L、分散は R–C の対数間隔の和で、素子は正。
@@ -389,14 +401,15 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     2 ポートの H / G も行ごとにそのまま組む (1.1 の規格化は 11 と 22 だけで、H と G で逆)。混合モード
     (`[Mixed-Mode Order]`) は読み込み時に単端へ戻す : S は直交行列、Z は電流の変換、Y は電圧の変換。
     (`sparam H 1.x` / `sparam G 2.x` / `sparam mixed-mode S` / `sparam mixed-mode Z` / `sparam H/G/mixed guard`)
-25. **受動性は S の最大特異値、べき乗法の Rayleigh 商で求める (passivity = 1)** —
-    σ_max² は A = SᴴS (エルミート半正定値) の最大固有値。A ≥ 0 なので Rayleigh 商は
-    単調に λ_max へ収束し、固有値が縮退しても値は正しい。判定は σ_max ≤ 1 + 1e-9。
+25. **受動性は S の最大特異値、Jacobi 法の固有値で求める (passivity = 1)** —
+    σ_max² は A = SᴴS (エルミート半正定値) の最大固有値 (`sym_eig()`)。べき乗法は上位 2 つの
+    特異値が近いと収束せず、小さい側に外れて能動な S を受動と報告する (実際に踏んだ)。
+    判定は σ_max ≤ 1 + 1e-9。
     最大の |S_ij| や対角の |S_ii| で代用すると非相反・非対称な S で過小評価する
     (2x2 の閉形式 σ² = (T + √(T² − 4|det S|²))/2 との比較が番人)。後処理なので
     Zin や S は変わらない。
     (`passivity 3dB line` / `passivity lossless` / `passivity amplifier` /
-    `passivity 2x2 closed` / `passivity PEEC 4-port`)
+    `passivity 2x2 closed` / `passivity close sigma` / `passivity PEEC 4-port`)
 26. **vectfit の基底は実の留数を持つ形、共役対の留数は c1 ± j c2 (vectfit)** —
     共役対 a, a* の基底は φ1 = 1/(s−a) + 1/(s−a*)、φ2 = j/(s−a) − j/(s−a*) で、
     極の同定の行列は A = [[α, β], [−β, α]]、b = [2, 0] (この組でないと σ の零点が
@@ -444,6 +457,12 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     (`dball near E (Gauss)` / `dball in plane wave E` / `dball Voc 3/(e+2)` / `dball far field 3/(e+2)` /
     `dball Rayleigh scatter` / `dball gp E tang = 0` / `dball gp near = mirror` / `dball floating wire q = 0` /
     `dball compression = dense` / `dball basis = dense` / `dball + brick coupling` / `dball parallel planes`)
+    面の上の点の立体角は ±2π の符号が丸めで決まるので、点を外へわずかに動かす (`off_surface()`、鏡像の点も)。囲む媒質は
+    電荷セルの求積点ごとに電束と同じ多面体で決め (セルに 1 つだと、面をまたぐセルでガウスの法則が破れる)、元の形と
+    食い違う点は `to_side()` で元の形の側へ動かす。逆に物体の親と重なりはパネルの中心ではなく
+    元の形で決め (`body_rel()` / `brick_overlap()`)、多面体どうしの交差は `mesh_cross()` で拒否する。
+    (`drod flush electrodes` / `drod surface wire (Gauss)` / `drod on gp far = mirror` / `dball thin coat = core` / `dball exact overlap` /
+    `drod filled coax` / `drod embedded wire`)
 
 ## メモリ
 
@@ -476,6 +495,10 @@ matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化�
 - **既定値は「キー省略時に従来動作と完全一致」**にする (後方互換)。
   `memset(p, 0, sizeof(peec_t))` の後に既定値を代入する。
 - 未知のキーは無視する (前方互換)。末尾に足すだけでこの性質は保たれる。
+- **数値は `num()` / `inum()` / `count()` で読む** (`atof` / `atoi` は使わない)。語全体が
+  有限の数でなければキーと語を表示して err を立てる。個数は上限 (`MAXCOUNT`) 付きだが、
+  積は int をあふれるので double で数えて `MAXCELL` と比べる。スイッチは `inum()` に
+  許す値の範囲を渡す。番人は `input bad values` (不正な行を 1 行足せば判定に入る)。
 - README の入力キー表に 1 行足す。
 
 ## 検証ケースを足すとき (新機能には必須)

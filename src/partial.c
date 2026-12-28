@@ -10,8 +10,9 @@ partial.c
 k = 0 (準静的) では I は実数で、次の解析式・数値積分で評価する :
 - 自己       : 平行フィラメント閉形式 (距離 = 等価半径 a)
 - 平行区間   : 解析式 (距離を sqrt(perp^2 + a^2) に正則化)
-- 一般       : 8 点 Gauss-Legendre の複合則 (近接時は 4x4 分割)
-- 遠方       : 中点近似
+- 一般       : 8 点 Gauss-Legendre (中心間距離が長さの 2 倍以下なら内側は解析式、
+               外側は適応分割 : skew_pair)
+- 遠方       : 中点での 2 次の展開
 
 k > 0 (遅延あり) では特異性抽出を使う :
   I = I_static + ∬ (exp(-j k R) - 1) / R
@@ -98,6 +99,87 @@ static d_complex_t gauss_kernel(const seg_t *s1, const seg_t *s2,
 	return d_complex(fac * sumr, fac * sumi);
 }
 
+/*
+平行でない近接した 2 区間の静的な二重積分。内側 (長いほうの区間 s2) は解析式 :
+
+  ∫ dl2/R = asinh((L - u)/d) + asinh(u/d)    (u = 軸への射影、d^2 = 軸からの距離^2 + a^2)
+
+これを外側の座標 z の関数とみると、特異点は複素平面の 3 組 c ± j b だけにある :
+内側の両端点 (c = 外側の軸への射影、b^2 = 軸からの距離^2 + a^2) と、2 直線の最近点
+(b = sqrt(間隔^2 + a^2)/sinθ)。外側の区間を、長さがどの特異点までの距離よりも短くなるまで
+2 等分して 8 点 Gauss を使うと、間隔と長さの比によらず一定の精度 (~1e-10) になる。
+平行の極限では最近点が無限遠へ去り、平行の解析式へ連続に移る。
+*/
+static double skew_eval(const double *o, const double *t1, const double *x, const double *t2,
+	double len2, double a2, const double c[3], const double b2[3], double p, double q, int depth)
+{
+	const double h = q - p;
+	for (int k = 0; (k < 3) && (depth < 60); k++) {
+		const double g = (c[k] < p) ? (p - c[k]) : (c[k] > q) ? (c[k] - q) : 0;
+		if ((g * g) + b2[k] < h * h) {
+			const double m = 0.5 * (p + q);
+			return skew_eval(o, t1, x, t2, len2, a2, c, b2, p, m, depth + 1)
+			     + skew_eval(o, t1, x, t2, len2, a2, c, b2, m, q, depth + 1);
+		}
+	}
+	double sum = 0;
+	for (int i = 0; i < 8; i++) {
+		const double z = p + (0.5 * h * (1 + xg8[i]));
+		double e[3];
+		for (int k = 0; k < 3; k++) e[k] = o[k] + (z * t1[k]) - x[k];
+		const double u = dot3(e, t2), v = len2 - u;
+		// 軸からの距離は外積で求める (|e|^2 - u^2 は桁落ちする)
+		const double ex = (e[1] * t2[2]) - (e[2] * t2[1]);
+		const double ey = (e[2] * t2[0]) - (e[0] * t2[2]);
+		const double ez = (e[0] * t2[1]) - (e[1] * t2[0]);
+		const double d2 = (ex * ex) + (ey * ey) + (ez * ez) + a2;
+		// asinh の和を対数 1 つにまとめる。負の側は x + R = d^2/(R - x)
+		const double ru = sqrt((u * u) + d2), rv = sqrt((v * v) + d2);
+		const double w = (u < 0) ? ((v + rv) / (ru - u))
+		               : (v < 0) ? ((u + ru) / (rv - v)) : (((u + ru) * (v + rv)) / d2);
+		sum += weight8(i) * log(w);
+	}
+	return 0.5 * h * sum;
+}
+
+static double skew_pair(const seg_t *s1, const seg_t *s2, double aeff)
+{
+	// 外側は短いほう。同じ長さなら座標の辞書順で決め、引数の順序によらず同じ値にする
+	double dif = s1->len - s2->len;
+	for (int c = 0; (c < 6) && (dif == 0); c++) {
+		dif = (c < 3) ? (s1->x1[c] - s2->x1[c]) : (s1->x2[c - 3] - s2->x2[c - 3]);
+	}
+	if (dif > 0) {
+		const seg_t *t = s1;
+		s1 = s2;
+		s2 = t;
+	}
+	const double a2 = aeff * aeff;
+	double t1[3], t2[3], r0[3], c[3], b2[3];
+	for (int k = 0; k < 3; k++) {
+		t1[k] = (s1->x2[k] - s1->x1[k]) / s1->len;
+		t2[k] = (s2->x2[k] - s2->x1[k]) / s2->len;
+		r0[k] = s2->x1[k] - s1->x1[k];
+	}
+	for (int m = 0; m < 2; m++) {
+		double e[3];
+		for (int k = 0; k < 3; k++) e[k] = (m ? s2->x2[k] : s2->x1[k]) - s1->x1[k];
+		c[m] = dot3(e, t1);
+		for (int k = 0; k < 3; k++) e[k] -= c[m] * t1[k];
+		b2[m] = dot3(e, e) + a2;
+	}
+	// 2 直線の最近点 : n = t1 x t2、z0 = (r0 x t2)・n / |n|^2
+	const double n[3] = {(t1[1] * t2[2]) - (t1[2] * t2[1]), (t1[2] * t2[0]) - (t1[0] * t2[2]),
+		(t1[0] * t2[1]) - (t1[1] * t2[0])};
+	const double m[3] = {(r0[1] * t2[2]) - (r0[2] * t2[1]), (r0[2] * t2[0]) - (r0[0] * t2[2]),
+		(r0[0] * t2[1]) - (r0[1] * t2[0])};
+	const double n2 = dot3(n, n), dn = dot3(r0, n);
+	c[2] = dot3(m, n) / n2;
+	b2[2] = (((dn * dn) / n2) + a2) / n2;
+
+	return skew_eval(s1->x1, t1, s2->x1, t2, s2->len, a2, c, b2, 0, s1->len, 0);
+}
+
 // 静的な幾何二重積分 (常に正)。a1, a2 は各区間の等価半径。
 double neumann_pair(const seg_t *s1, const seg_t *s2, double a1, double a2)
 {
@@ -153,13 +235,18 @@ double neumann_pair(const seg_t *s1, const seg_t *s2, double a1, double a2)
 	const double dz = c2[2] - c1[2];
 	const double rc = sqrt((dx * dx) + (dy * dy) + (dz * dz));
 
-	// 遠方 : 中点近似
+	// 遠方 : 中点で 2 次まで展開 (∬ 1/R = (L1 L2/rc)[1 + Σ L_i^2 (3 (t_i・r^)^2 - 1)/(24 rc^2) - a^2/(2 rc^2)])。
+	// 0 次だけだと平行の解析式と 1e-4 ずれ、平行からわずかに傾けただけで細かい分割の L が飛ぶ
 	if (rc > 20 * lmax) {
-		return s1->len * s2->len / rc;
+		const double r2 = rc * rc, dv[3] = {dx, dy, dz};
+		const double q1 = dot3(t1, dv), q2 = dot3(t2, dv);
+		const double e = ((s1->len * s1->len) * (((3 * q1 * q1) / r2) - 1))
+		               + ((s2->len * s2->len) * (((3 * q2 * q2) / r2) - 1)) - (12 * aeff * aeff);
+		return (s1->len * s2->len / rc) * (1 + (e / (24 * r2)));
 	}
 
-	// 近接 (端点共有を含む) は分割数を上げる
-	return gauss_kernel(s1, s2, aeff, 0, (rc > 2 * lmax) ? 1 : 4, 0).r;
+	// 近接 (端点共有を含む) は内側を解析的に積分する
+	return (rc > 2 * lmax) ? gauss_kernel(s1, s2, aeff, 0, 1, 0).r : skew_pair(s1, s2, aeff);
 }
 
 // 遅延補正の分割数 : 位相変化 k*L と近接度から決める
@@ -248,11 +335,52 @@ static int ribbon_nq(const seg_t *s1, const seg_t *s2)
 	return (r <= 2.5) ? 8 : (r <= 10) ? 4 : 2;
 }
 
+/*
+体積セル s2 と、細線・1 層のリボン s1 の静的部 : s2 を厚み方向にも平均する
+
+厚みを無視して中立面のリボンにすると、線がブリックの中を通る対で M が 2 倍近くになり、Lp が正定値でなくなる
+(SPICE の過渡解析が発散する)。厚み方向の関数は s1 の高さで折れるので、そこで 2 つに分けて求積する。
+厚みの 10 倍より遠ければ 1 点 (誤差 (t/R)²/24)。
+*/
+static double thick_static(const seg_t *s1, const seg_t *s2, int nsub, int nq)
+{
+	static const double x4[4] = {-0.8611363115940526, -0.3399810435848563, 0.3399810435848563, 0.8611363115940526};
+	static const double w4[4] = {0.3478548451374538, 0.6521451548625461, 0.6521451548625461, 0.3478548451374538};
+	double t[3], n[3], h = 0, r2 = 0;
+	for (int i = 0; i < 3; i++) t[i] = (s2->x2[i] - s2->x1[i]) / s2->len;
+	for (int i = 0; i < 3; i++) {
+		const int j = (i + 1) % 3, k = (i + 2) % 3;
+		const double d = 0.5 * ((s1->x1[i] + s1->x2[i]) - (s2->x1[i] + s2->x2[i]));
+		n[i] = (t[j] * s2->wv[k]) - (t[k] * s2->wv[j]);
+		h += d * n[i];
+		r2 += d * d;
+	}
+	const double th = s2->thick;
+	if (!(th > 0) || (r2 > 100 * th * th)) return ribbon_static(s1, s2, nsub, nq);
+	h = fmax(-0.5 * th, fmin(0.5 * th, h));
+	double sum = 0;
+	for (int ps = 0; ps < 2; ps++) {
+		const double a = ps ? h : (-0.5 * th), b = ps ? (0.5 * th) : h;
+		if (!(b - a > 1e-12 * th)) continue;
+		for (int q = 0; q < 4; q++) {
+			const double z = (0.5 * (a + b)) + (0.5 * (b - a) * x4[q]);
+			seg_t s = *s2;
+			for (int i = 0; i < 3; i++) {
+				s.x1[i] += z * n[i];
+				s.x2[i] += z * n[i];
+			}
+			sum += 0.5 * (b - a) * w4[q] * ribbon_static(s1, &s, nsub, nq);
+		}
+	}
+	return sum / th;
+}
+
 // 遅延を含む幾何二重積分 (kw = 0 なら静的値がそのまま返る)
 //
-// 放射抵抗は L 項と P 項の大きな値どうしの差として現れるため、静的部と
-// 遅延補正部の評価法が食い違うとその差が汚染される。解析式が厳密な
-// 平行区間以外では、静的部も補正部と同じ求積で評価する。
+// 放射抵抗は L 項と P 項の大きな値どうしの差として現れるため、静的部に
+// 低次の近似 (遠方の展開) を使うとその差が汚染される。平行区間は解析式、
+// 近接した対は準静的と同じ skew_pair (~1e-10、f -> 0 で準静的な値に一致する)、
+// 離れた対 (被積分関数が滑らか) は補正部と同じ求積で評価する。
 d_complex_t neumann_pair_k(const seg_t *s1, const seg_t *s2, double a1, double a2, double kw)
 {
 	// 多角形セル (三角形メッシュ由来) が絡む対 : 内側解析 (多角形閉形式) x
@@ -299,7 +427,9 @@ d_complex_t neumann_pair_k(const seg_t *s1, const seg_t *s2, double a1, double a
 
 	if (is_ribbon(s1, s2)) {
 		const int nsub = ribbon_nsub(s1, s2, kw);
-		const d_complex_t is = d_complex(ribbon_static(s1, s2, nsub, ribbon_nq(s1, s2)), 0);
+		const int nq = ribbon_nq(s1, s2);
+		const d_complex_t is = d_complex((s1->vol == s2->vol) ? ribbon_static(s1, s2, nsub, nq)
+			: s2->vol ? thick_static(s1, s2, nsub, nq) : thick_static(s2, s1, nsub, nq), 0);
 		if (kw <= 0) return is;
 		return d_add(is, ribbon_corr(s1, s2, kw, nsub));
 	}
@@ -309,7 +439,7 @@ d_complex_t neumann_pair_k(const seg_t *s1, const seg_t *s2, double a1, double a
 	const double aeff = 0.5 * (a1 + a2);
 	const int nsub = corr_nsub(s1, s2, kw);
 
-	const double is = is_parallel(s1, s2)
+	const double is = (is_parallel(s1, s2) || (ribbon_ratio(s1, s2) <= 2))
 		? neumann_pair(s1, s2, a1, a2)
 		: gauss_kernel(s1, s2, aeff, 0, nsub, 0).r;
 

@@ -571,6 +571,8 @@ Rs の ∮ js^2 dl は、要素の平均電荷密度の 2 乗だけだと角の�
 基板の無い断面で解く。誘電損は Cd = tanδu (C - D) + tanδs D、D = εs ∂C/∂εs (C は ε の 1 次同次式)。
 */
 #define BAR_MAXIMG 400          // 基板の鏡像の数の上限
+#define XS_MAXU   10000         // 密行列で解く未知数の数の上限 (実数の行列で 800 MB)
+#define XS_BIG    2             // 戻り値 : 未知数が上限を超えた
 
 typedef struct {
 	double x1, y1, x2, y2, len;
@@ -606,7 +608,7 @@ static double bar_dist(const double *bx, int nc, int c, double x, double y)
 }
 
 /*
-角線の辺の要素。戻り値は要素の数 (b == NULL なら数えるだけ)
+角線の辺の要素。戻り値は要素の数 (b == NULL なら数えるだけ、多すぎれば -1)
 
 辺の上の位置を t = 0.5 v'^5 (v' = 近い方の角からの番号) と写した v の上で等間隔にすると角へ寄る。それだけだと、
 幅の広い導体の中ほどが粗く、すぐ上の細い配線の下に集まる電荷を分解できない (実際に踏んだ : 基準の幅が配線までの
@@ -634,9 +636,11 @@ static int bar_mesh(const mtl_t *e, int nc, int ns, bel_t *b)
 				const double d = 0.5 * u * u * u * u * u, t = (v < 0.5) ? d : (1 - d);
 				tab[k + 1] = tab[k] + ((1 + (BAR_NEAR * ls * 5 * u * u * u * u / bar_dist(e->bx, nc, c, ax + (t * dx), ay + (t * dy)))) / BAR_NTAB);
 			}
+			if ((b == NULL) && !(tab[BAR_NTAB] * ns < XS_MAXU)) return -1;
 			const int nn = 2 * (int)ceil((0.5 * ns * tab[BAR_NTAB]) - 1e-9);
 			if (b == NULL) {
 				m += nn;
+				if (m > XS_MAXU) return -1;
 				continue;
 			}
 			double va = 0;
@@ -683,6 +687,7 @@ static int bar_solve(const mtl_t *e, int ns, double es, double *pp, double *rs)
 	}
 	const int n = e->n, nc = n + (e->ref == 4), pl = (e->ref == 1);
 	const int nb = bar_mesh(e, nc, ns, NULL), nu = nb + nc;
+	if ((nb < 0) || (nu > XS_MAXU)) return XS_BIG;
 	bel_t *b = (bel_t *)malloc((size_t)nb * sizeof(bel_t));
 	bar_mesh(e, nc, ns, b);
 	double *a = (double *)calloc((size_t)nu * nu, sizeof(double));
@@ -772,6 +777,7 @@ static int bar_solve(const mtl_t *e, int ns, double es, double *pp, double *rs)
 距離に比例させ (遠方は等比級数)、分極電荷が 1/x^2 で減るので配線の広がりの 1e5 倍で打ち切る。
 */
 #define LAY_SMIN 1e-5           // 界面の要素の最小の長さ (配線の寸法比)
+#define LAY_FACE 0.1            // 面までの距離がこの幅の比より小さければ、要素を面までの距離に合わせない
 
 // 高さ y の点の媒質 (up = 1 : 界面の上なら上の層)
 static double lay_eps(const mtl_t *e, const double *es, double y, int up)
@@ -795,7 +801,8 @@ static double bel_ey(const bel_t *b, double x, double y)
 	return (et * ty) + (en * tx);
 }
 
-// 界面 y = yi の要素を作る (b == NULL なら数えるだけ)。配線の面と重なる区間は除く
+// 界面 y = yi の要素を作る (b == NULL なら数えるだけ)。配線の面と重なる区間は除く。
+// 幅の広い配線のすぐ上 (下) では、電荷が滑らかなので面までの距離には合わせず、角までの距離だけで決める
 static int lay_mesh(const mtl_t *e, double yi, double fac, bel_t *b)
 {
 	double x0 = 1e300, x1 = -1e300, dm = 0;
@@ -825,7 +832,7 @@ static int lay_mesh(const mtl_t *e, double yi, double fac, bel_t *b)
 			if (touch && (xa > x) && (xa < lim)) lim = xa;
 			const double d1 = hypot(x - xa, dy), d2 = hypot(x - xb, dy);
 			dist = fmin(dist, fmin(d1, d2));
-			if ((x > xa) && (x < xb)) dist = fmin(dist, dy);
+			if ((x > xa) && (x < xb) && (dy > LAY_FACE * (xb - xa))) dist = fmin(dist, dy);
 		}
 		if (skip) continue;
 		// 近づく向きでも離れる向きでも、要素の長さは角までの距離の fac 倍
@@ -851,10 +858,11 @@ static int lay_cap(const mtl_t *e, int ns, const double *es, double *c)
 	const double fac = 6.0 / ns;
 	int nu = nb;
 	double top = 0;
-	for (int l = 0; l < e->nsub; l++) {
+	for (int l = 0; (nb >= 0) && (l < e->nsub); l++) {
 		top += e->sub[l][0];
 		nu += lay_mesh(e, top, fac, NULL);
 	}
+	if ((nb < 0) || (nu > XS_MAXU)) return XS_BIG;
 	bel_t *b = (bel_t *)malloc((size_t)nu * sizeof(bel_t));
 	double *a = (double *)malloc((size_t)nu * nu * sizeof(double));
 	double *x = (double *)calloc((size_t)nu * n, sizeof(double));
@@ -908,7 +916,14 @@ static int sub_cap(const mtl_t *e, int buried, int ns, const double *es, double 
 {
 	if (buried) return lay_cap(e, ns, es, c);
 
-	return bar_solve(e, ns, es[0], pp, NULL) || xs_cap(e->n, e->er, pp, w, c);
+	const int err = bar_solve(e, ns, es[0], pp, NULL);
+	return err ? err : xs_cap(e->n, e->er, pp, w, c);
+}
+
+static const char *bar_msg(int err)
+{
+	return (err == XS_BIG) ? "mtl_bar : the cross-section needs too many unknowns (a gap is too narrow for the width of the conductors)"
+	                       : "mtl_bar : singular cross-section problem";
 }
 
 const char *xs_bars(mtl_t *e)
@@ -936,7 +951,9 @@ const char *xs_bars(mtl_t *e)
 	double *pp = (double *)malloc((size_t)3 * n * n * sizeof(double));
 	double *w = &pp[n * n], *rs2 = &pp[2 * n * n];
 	const char *msg = NULL;
-	if (bar_solve(e, ns / 2, 0, w, rs2) || bar_solve(e, ns, 0, pp, e->rs)) msg = "mtl_bar : singular cross-section problem";
+	int err = bar_solve(e, ns / 2, 0, w, rs2);
+	if (!err) err = bar_solve(e, ns, 0, pp, e->rs);
+	if (err) msg = bar_msg(err);
 	for (int k = 0; (msg == NULL) && (k < n * n); k++) {
 		e->l[k] = MU0 / (2 * PI) * pp[k];
 		if (e->sig > 0) {
@@ -955,14 +972,16 @@ const char *xs_bars(mtl_t *e)
 			es[l] = e->sub[l][1];
 			if (e->sub[l][2] > 0) loss = 1;
 		}
-		if (sub_cap(e, buried, ns, es, pp, w, e->c)) msg = "mtl_bar : singular cross-section problem";
+		err = sub_cap(e, buried, ns, es, pp, w, e->c);
+		if (err) msg = bar_msg(err);
 		for (int k = 0; k < n * n; k++) e->cd[k] = e->tand * e->c[k];
 		double *cp = (double *)malloc((size_t)2 * n * n * sizeof(double));
-		for (int l = 0; loss && (l < e->nsub); l++) {
+		for (int l = 0; loss && (msg == NULL) && (l < e->nsub); l++) {
 			if (e->sub[l][2] == e->tand) continue;
 			for (int m = 0; m < 2; m++) {
 				es[l] = e->sub[l][1] * (m ? (1 + h) : (1 - h));
-				if (sub_cap(e, buried, ns / 2, es, pp, w, &cp[m * n * n])) msg = "mtl_bar : singular cross-section problem";
+				err = sub_cap(e, buried, ns / 2, es, pp, w, &cp[m * n * n]);
+				if (err) msg = bar_msg(err);
 			}
 			es[l] = e->sub[l][1];
 			for (int k = 0; (msg == NULL) && (k < n * n); k++) e->cd[k] += (e->sub[l][2] - e->tand) * (cp[(n * n) + k] - cp[k]) / (2 * h);
@@ -1072,14 +1091,18 @@ static void plane_add(const struct xskin_t *k, double f, double *const m2[2], do
   ρ I_i/A_i + jω μ0/2π Σ_j P_ij I_j = V_c,    P_ij = -<ln r> (矩形どうしの平均)
 
 を解く。セルは周波数ごとに作り、表面へ向けて表皮深さの 1/BS_DELTA まで寄せ、ほかの導体までの
-距離の 0.4 倍以下にする。Zs = (導体ごとの電流の
+距離の 0.4 倍以下にする (幅が隙間よりずっと広くて BS_MAXN を超えるなら、ほかの導体の角までの距離の 0.4 倍。向かい合う
+面の中ほどでは電流が滑らかなので足りる)。Zs = (導体ごとの電流の
 アドミタンス)^-1。地板は鏡像に、半無限の導体の補正 2 ∫ e^{-uh} cos(u dx)/(u + s) du を足す。補正は (dx, h) の滑らかな
-関数なので、導体の対ごとに Chebyshev 補間する。
+関数なので、導体の対ごとに Chebyshev 補間する。配線の幅が地板までの距離より広いときは bs_wide()。
 */
 #define BS_DELTA  1.0
 #define BS_DEEP   7.0           // どの面からも表皮深さの何倍より深いセルを省くか (電流は表面の e^-7)
-#define BS_MAXN   96            // 1 辺の分割数の上限
-#define BS_NCH    24            // 補間の節点の数の上限
+#define BS_MAXN   96            // 1 辺の分割数がこれを超えたら角までの距離で分け直す
+#define BS_MAXU   12000         // セルの数の上限 (実数の行列 3 枚で 3.5 GB)
+#define BS_MAXC   400           // 1 辺の分割数の上限
+#define BS_NCH    24            // 補間の節点の数がこれを超えたら変数を対数で伸縮する (bs_wide)
+#define BS_TOL    1e-8          // bs_avg の閉形式に許す丸め誤差
 
 // 端からの深さ u の点のセルの幅 (d = 表皮深さ)
 static double bs_size(double u, double d)
@@ -1087,29 +1110,48 @@ static double bs_size(double u, double d)
 	return (d / BS_DELTA) + (0.5 * u) + ((u > 3 * d) ? (0.7 * (u - (3 * d))) : 0);
 }
 
-// 導体 c の辺 (k = 0 : x、1 : y) を分ける。t[0 .. 戻り値] = 境目 (中心が 0)
-static int bs_edges(const struct xskin_t *g, int c, int k, double d, double *t)
+// 点 (x, y) から、導体 c 以外の角線の最も近い角までの距離 (無ければ 1e300)
+static double corner_dist(const double *bx, int nc, int c, double x, double y)
+{
+	double d = 1e300;
+	for (int k = 0; k < nc; k++) {
+		const double *q = &bx[4 * k];
+		if (k != c) d = fmin(d, hypot(fabs(fabs(x - q[0]) - (0.5 * q[2])), fabs(fabs(y - q[1]) - (0.5 * q[3]))));
+	}
+	return d;
+}
+
+// 導体 c の辺 (k = 0 : x、1 : y) を分ける。t[0 .. 戻り値] = 境目 (中心が 0)。分割が多すぎれば -1。
+// ps = 1 なら、はじめから角までの距離で分ける
+static int bs_edges(const struct xskin_t *g, int c, int k, double d, int ps, double *t)
 {
 	const double *q = &g->bx[4 * c];
 	const double w = q[2 + k], o = q[3 - k];
-	double u[BS_MAXN + 1];
+	double u[BS_MAXC + 1];
 	int n = 0;
-	u[0] = 0;
-	while ((u[n] < w * (1 - 1e-9)) && (n < BS_MAXN)) {
-		// 幅は両端のうち狭い方 (向こう端や隣の導体へ近づくときに飛び越さない)
-		double h = 0.2 * w;
-		for (int it = 0; it < 20; it++) {
-			const double v = fmin(u[n] + h, w), p = q[k] - (0.5 * w) + v;
-			double m = fmin(bs_size(u[n], d), bs_size(w - v, d));
-			for (int sd = -1; sd <= 1; sd += 2) {
-				const double r = q[1 - k] + (0.5 * sd * o);
-				m = fmin(m, fmax(d / BS_DELTA, 0.4 * (k ? bar_dist(g->bx, g->nc, c, r, p) : bar_dist(g->bx, g->nc, c, p, r))));
+	for (int pass = ps; pass < 2; pass++) {
+		double (*dist)(const double *, int, int, double, double) = pass ? corner_dist : bar_dist;
+		const int mx = pass ? BS_MAXC : BS_MAXN;
+		n = 0;
+		u[0] = 0;
+		while ((u[n] < w * (1 - 1e-9)) && (n < mx)) {
+			// 幅は両端のうち狭い方 (向こう端や隣の導体へ近づくときに飛び越さない)。m は表皮深さより小さくならないので必ず終わる
+			double h = 0.2 * w;
+			for (;;) {
+				const double v = fmin(u[n] + h, w), p = q[k] - (0.5 * w) + v;
+				double m = fmin(bs_size(u[n], d), bs_size(w - v, d));
+				for (int sd = -1; sd <= 1; sd += 2) {
+					const double r = q[1 - k] + (0.5 * sd * o);
+					m = fmin(m, fmax(d / BS_DELTA, 0.4 * (k ? dist(g->bx, g->nc, c, r, p) : dist(g->bx, g->nc, c, p, r))));
+				}
+				if (!(m < h)) break;
+				h = fmax(m, 0.7 * h);
 			}
-			if (m >= h) break;
-			h = fmax(m, 0.7 * h);
+			u[n + 1] = u[n] + h;
+			n++;
 		}
-		u[n + 1] = u[n] + h;
-		n++;
+		if (u[n] >= w * (1 - 1e-9)) break;
+		if (pass) return -1;
 	}
 	for (int i = 0; i <= n; i++) t[i] = (u[i] * w / u[n]) - (0.5 * w);
 	return n;
@@ -1125,11 +1167,50 @@ static double bs_prim(double q, double r)
 	return t;
 }
 
+static double bs_avg(double x, double y, double a, double b, double c, double d);
+
+// 矩形 a x b (中心が原点) の上の平均 ln r。点 (x, y)
+static double bs_point(double x, double y, double a, double b)
+{
+	double t = 0;
+	for (int i = -1; i <= 1; i += 2) {
+		for (int j = -1; j <= 1; j += 2) {
+			const double q = x + (0.5 * i * a), r = y + (0.5 * j * b), s = (q * q) + (r * r);
+			if (s <= 0) continue;
+			double v = 0.5 * q * r * log(s);
+			if ((q != 0) && (r != 0)) v += 0.5 * ((q * q * atan(r / q)) + (r * r * atan(q / r)));
+			t += i * j * v;
+		}
+	}
+	return (t / (a * b)) - 1.5;
+}
+
+// 閉形式が桁落ちする対 : 小さい方 (c x d) の 3 x 3 点の Gauss 求積と、大きい方のポテンシャルの閉形式。
+// どちらも細長くて求積が使えなければ、最も長い辺を半分にした 2 個の平均にする
+static double bs_split(double x, double y, double a, double b, double c, double d)
+{
+	const double g = sqrt(0.15), w[3] = {5.0 / 18, 8.0 / 18, 5.0 / 18};
+	const double m = fmax(c, d), gap = hypot(fmax(0, fabs(x) - (0.5 * (a + c))), fmax(0, fabs(y) - (0.5 * (b + d))));
+	if (fmax(a, b) < m) return bs_split(x, y, c, d, a, b);
+	if ((m < 0.5 * gap) || (m * m < 1e-4 * a * b)) {
+		double t = 0;
+		for (int i = 0; i < 3; i++) {
+			for (int j = 0; j < 3; j++) t += w[i] * w[j] * bs_point(x + ((i - 1) * g * c), y + ((j - 1) * g * d), a, b);
+		}
+		return t;
+	}
+	if (a > b) return 0.5 * (bs_avg(x - (0.25 * a), y, 0.5 * a, b, c, d) + bs_avg(x + (0.25 * a), y, 0.5 * a, b, c, d));
+	return 0.5 * (bs_avg(x, y - (0.25 * b), a, 0.5 * b, c, d) + bs_avg(x, y + (0.25 * b), a, 0.5 * b, c, d));
+}
+
 // 中心の差が (x, y) の矩形 a x b と c x d の平均 <ln r>。遠い対は 2 次のモーメントまでの展開 (桁落ちを避ける)
 static double bs_avg(double x, double y, double a, double b, double c, double d)
 {
 	const double r2 = (x * x) + (y * y), m = fmax(fmax(a, b), fmax(c, d));
 	if (r2 > 400 * m * m) return (0.5 * log(r2)) + (((b * b) + (d * d) - (a * a) - (c * c)) * ((x * x) - (y * y)) / (24 * r2 * r2));
+	// 閉形式は r^4 ln r の差を面積の積で割るので、小さいセルと大きい (離れた) セルの対では桁落ちする
+	const double s2 = r2 + (m * m);
+	if (2.2e-16 * s2 * s2 * (1 + fabs(log(s2))) > 24 * BS_TOL * a * b * c * d) return bs_split(x, y, a, b, c, d);
 	const double q[4] = {x + (0.5 * (a + c)), x + (0.5 * (a - c)), x - (0.5 * (a - c)), x - (0.5 * (a + c))};
 	const double r[4] = {y + (0.5 * (b + d)), y + (0.5 * (b - d)), y - (0.5 * (b - d)), y - (0.5 * (b + d))};
 	const double sg[4] = {1, -1, -1, 1};
@@ -1157,20 +1238,25 @@ const char *xs_barskin(mtl_t *e)
 
 // 周波数 f のセルと P (中心、面積、導体)
 typedef struct {
-	int    nt, *cc;
-	double *cx, *cy, *ca, *cp;
+	int    nt, *cc, *ix, *iy;     // ix / iy = 導体の中での列 / 行の番号
+	double *cx, *cy, *ca, *cp, *dx, *dy;
 } bscell_t;
 
-static void bs_cells(const struct xskin_t *k, double f, int half, bscell_t *g)
+// cp まで作る。未知数が多すぎれば 1 (何も確保しない)、g == NULL なら数を調べるだけ
+static int bs_grid(const struct xskin_t *k, double f, int half, int ps, bscell_t *g)
 {
 	const int nc = k->nc;
-	double (*tx)[(2 * BS_MAXN) + 1] = (double (*)[(2 * BS_MAXN) + 1])malloc((size_t)2 * nc * sizeof(*tx));
-	int m[2 * (MTL_MAXN + 1)], nt = 0;
+	double (*tx)[(2 * BS_MAXC) + 1] = (double (*)[(2 * BS_MAXC) + 1])malloc((size_t)2 * nc * sizeof(*tx));
+	int m[2 * (MTL_MAXN + 1)], nt;
 	for (int c = 0; c < nc; c++) {
 		const double d = 1 / sqrt(PI * f * MU0 * k->sg[c]);
 		for (int i = 0; i < 2; i++) {
 			double *t = tx[(2 * c) + i];
-			int mm = bs_edges(k, c, i, d, t);
+			int mm = bs_edges(k, c, i, d, ps, t);
+			if (mm < 0) {
+				free(tx);
+				return 1;
+			}
 			if (half) {
 				// 各セルを 2 等分する (後ろから詰める)
 				for (int j = mm; j > 0; j--) {
@@ -1181,36 +1267,53 @@ static void bs_cells(const struct xskin_t *k, double f, int half, bscell_t *g)
 			}
 			m[(2 * c) + i] = mm;
 		}
-		nt += m[2 * c] * m[(2 * c) + 1];
 	}
-	double *dx = (double *)malloc((size_t)2 * nt * sizeof(double)), *dy = &dx[nt];
-	g->cc = (int *)malloc((size_t)nt * sizeof(int));
-	g->cx = (double *)malloc((size_t)3 * nt * sizeof(double));
-	g->cy = &g->cx[nt];
-	g->ca = &g->cx[2 * nt];
-	g->cp = (double *)malloc((size_t)nt * nt * sizeof(double));
 	int q = 0;
-	for (int c = 0; c < nc; c++) {
-		const double deep = BS_DEEP / sqrt(PI * f * MU0 * k->sg[c]);
-		const double *u = tx[2 * c], *v = tx[(2 * c) + 1];
-		const double xa = 0.5 * k->bx[(4 * c) + 2], ya = 0.5 * k->bx[(4 * c) + 3];
-		for (int i = 0; i < m[2 * c]; i++) {
-			for (int j = 0; j < m[(2 * c) + 1]; j++) {
-				// 2 等分した格子でも同じ領域を省くように、元のセルで判定する
-				const int st = half ? 2 : 1, i0 = i - (i % st), j0 = j - (j % st);
-				const double px = fmin(u[i0] + xa, xa - u[i0 + st]), py = fmin(v[j0] + ya, ya - v[j0 + st]);
-				if (fmin(px, py) > deep) continue;
-				g->cc[q] = c;
-				g->cx[q] = k->bx[4 * c] + (0.5 * (u[i] + u[i + 1]));
-				g->cy[q] = k->bx[(4 * c) + 1] + (0.5 * (v[j] + v[j + 1]));
-				dx[q] = u[i + 1] - u[i];
-				dy[q] = v[j + 1] - v[j];
-				g->ca[q] = dx[q] * dy[q];
-				q++;
+	for (int pass = 0; pass < 2; pass++) {
+		if (pass) {
+			if ((q > BS_MAXU) || (g == NULL)) {
+				free(tx);
+				return (q > BS_MAXU);
+			}
+			nt = q;
+			g->cc = (int *)malloc((size_t)3 * nt * sizeof(int));
+			g->ix = &g->cc[nt];
+			g->iy = &g->cc[2 * nt];
+			g->cx = (double *)malloc((size_t)5 * nt * sizeof(double));
+			g->cy = &g->cx[nt];
+			g->ca = &g->cx[2 * nt];
+			g->dx = &g->cx[3 * nt];
+			g->dy = &g->cx[4 * nt];
+			g->cp = (double *)malloc((size_t)nt * nt * sizeof(double));
+			q = 0;
+		}
+		for (int c = 0; c < nc; c++) {
+			const double deep = BS_DEEP / sqrt(PI * f * MU0 * k->sg[c]);
+			const double *u = tx[2 * c], *v = tx[(2 * c) + 1];
+			const double xa = 0.5 * k->bx[(4 * c) + 2], ya = 0.5 * k->bx[(4 * c) + 3];
+			for (int i = 0; i < m[2 * c]; i++) {
+				for (int j = 0; j < m[(2 * c) + 1]; j++) {
+					// 2 等分した格子でも同じ領域を省くように、元のセルで判定する
+					const int st = half ? 2 : 1, i0 = i - (i % st), j0 = j - (j % st);
+					const double px = fmin(u[i0] + xa, xa - u[i0 + st]), py = fmin(v[j0] + ya, ya - v[j0 + st]);
+					if (fmin(px, py) > deep) continue;
+					if (pass) {
+						g->cc[q] = c;
+						g->ix[q] = i;
+						g->iy[q] = j;
+						g->cx[q] = k->bx[4 * c] + (0.5 * (u[i] + u[i + 1]));
+						g->cy[q] = k->bx[(4 * c) + 1] + (0.5 * (v[j] + v[j + 1]));
+						g->dx[q] = u[i + 1] - u[i];
+						g->dy[q] = v[j + 1] - v[j];
+						g->ca[q] = g->dx[q] * g->dy[q];
+					}
+					q++;
+				}
 			}
 		}
 	}
-	g->nt = nt = q;
+	const double *dx = g->dx, *dy = g->dy;
+	g->nt = nt;
 	int i;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic)
@@ -1227,7 +1330,21 @@ static void bs_cells(const struct xskin_t *k, double f, int half, bscell_t *g)
 		for (int j = 0; j < i; j++) g->cp[((size_t)i * nt) + j] = g->cp[((size_t)j * nt) + i];
 	}
 	free(tx);
-	free(dx);
+	return 0;
+}
+
+// 面までの距離で分けて多すぎれば、角までの距離で分け直す (細かい方の格子で決め、2 つの格子で揃える)
+static int bs_cells(const struct xskin_t *k, double f, int half, bscell_t *g)
+{
+	return bs_grid(k, f, half, bs_grid(k, f, 1, 0, NULL), g);
+}
+
+// 周波数 f の断面が密行列で解ける大きさか (bs_zs の細かい方の格子)
+int xs_toobig(const mtl_t *e, double f)
+{
+	if ((e->xk == NULL) || !e->xk->bar || !bs_cells(e->xk, f, 1, NULL)) return 0;
+	printf("*** mtl : mtl_bar with mtl_skin = 1 needs more than %d cells at %g Hz (too many / too wide conductors for the skin depth)\n", BS_MAXU, f);
+	return 1;
 }
 
 // Chebyshev 節点 t と重心公式の重み w
@@ -1254,15 +1371,140 @@ static void bs_basis(int m, const double *t, const double *w, double x, double *
 	for (int i = 0; i < m; i++) b[i] /= s;
 }
 
+/*
+セルの幅 a、b、中心の差 x の対の上で平均した補間の基底 (差の分布は台形)。zm / zw = 伸縮した変数の区間の中心と半幅、
+h0 = 補正の変化する長さの下限。log = 0 なら u = asinh(x/h0)、1 なら u = ln(x/h0)
+*/
+static void bs_wbasis(int m, const double *t, const double *w, double x, double a, double b, double h0, int lg, double zm, double zw, double *bv, double *tmp)
+{
+	static const double gx[3] = {-0.7745966692414834, 0, 0.7745966692414834}, gw[3] = {5.0 / 18, 8.0 / 18, 5.0 / 18};
+	const double s1 = 0.5 * (a + b), s0 = 0.5 * fabs(a - b), e[4] = {-s1, -s0, s0, s1};
+	for (int q = 0; q < m; q++) bv[q] = 0;
+	for (int p = 0; p < 3; p++) {
+		double u0 = e[p];
+		while (u0 < e[p + 1] - (1e-12 * s1)) {
+			// 特異点 (距離 h0 以上) までの距離の半分以下に区切る
+			const double z = x + u0, r = lg ? z : hypot(fmax(0, (z < 0) ? (-z - (0.5 * h0)) : z), h0);
+			const double u1 = fmin(e[p + 1], u0 + (0.5 * r));
+			for (int i = 0; i < 3; i++) {
+				const double u = (0.5 * (u0 + u1)) + (0.5 * gx[i] * (u1 - u0));
+				const double wt = gw[i] * (u1 - u0) * fmin(1, (s1 - fabs(u)) / (s1 - s0)) / (s1 + s0);
+				const double y = (x + u) / h0;
+				bs_basis(m, t, w, ((lg ? log(y) : asinh(y)) - zm) / zw, tmp);
+				for (int q = 0; q < m; q++) bv[q] += wt * tmp[q];
+			}
+			u0 = u1;
+		}
+	}
+}
+
+/*
+配線の幅 (厚さ) が地板までの距離より広いときの補正。関数は D = dx + j h の 0 に対数の特異性を持つので、等間隔に近い節点では
+幅/距離に比例した数が要る。dx = h0 sinh u、h = h0 e^v と伸縮すると特異点が実軸から π/2 離れ、節点は ln(幅/距離) で済む。
+セルも距離より大きくなるので、中心の値ではなくセルの対の上の平均を使う。
+*/
+static void bs_wide(const struct xskin_t *k, const bscell_t *g, int c, int d, double k2, double w, double *ar, double *ai)
+{
+	const double *p = &k->bx[4 * c], *q = &k->bx[4 * d];
+	const double wx = 0.5 * (p[2] + q[2]), xc = p[0] - q[0], h0 = p[1] + q[1] - (0.5 * (p[3] + q[3]));
+	const double xa = asinh((xc - wx) / h0), xb = asinh((xc + wx) / h0), yb = log(1 + ((p[3] + q[3]) / h0));
+	const double xm = 0.5 * (xa + xb), xw = 0.5 * (xb - xa), yw = 0.5 * yb;
+	const int mx = 10 + (int)(8 * xw), my = 10 + (int)(8 * yw);
+	double *t = (double *)malloc((size_t)(3 * (mx + my)) * sizeof(double));
+	double *tx = t, *ux = &t[mx], *ty = &t[2 * mx], *uy = &ty[my], *tmp = &uy[my];
+	d_complex_t *v = (d_complex_t *)malloc((size_t)mx * my * sizeof(d_complex_t));
+	bs_nodes(mx, tx, ux);
+	bs_nodes(my, ty, uy);
+	int i;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+	for (i = 0; i < mx; i++) {
+		for (int j = 0; j < my; j++) {
+			d_complex_t gr[1], gi[1];
+			plane_int(h0 * sinh(xm + (xw * tx[i])), h0 * exp(yw * (1 + ty[j])), k2, 0, gr, gi);
+			v[(i * my) + j] = d_complex(-w * gi[0].r, w * gr[0].r);
+		}
+	}
+	// 列と行の代表のセル
+	const int nt = g->nt;
+	int nx = 0, ny = 0;
+	for (i = 0; i < nt; i++) {
+		if ((g->cc[i] == c) || (g->cc[i] == d)) {
+			if (g->ix[i] >= nx) nx = g->ix[i] + 1;
+			if (g->iy[i] >= ny) ny = g->iy[i] + 1;
+		}
+	}
+	int *rx = (int *)malloc((size_t)2 * (nx + ny) * sizeof(int)), *ry = &rx[2 * nx];
+	for (i = 0; i < 2 * (nx + ny); i++) rx[i] = -1;
+	for (i = 0; i < nt; i++) {
+		for (int s = 0; s < 2; s++) {
+			if (g->cc[i] != (s ? d : c)) continue;
+			rx[(2 * g->ix[i]) + s] = i;
+			ry[(2 * g->iy[i]) + s] = i;
+		}
+	}
+	// 列の対ごとに x の補間を済ませた値 (実部・虚部) と、行の対ごとの y の基底
+	double *vx = (double *)calloc((size_t)nx * nx * 2 * my, sizeof(double));
+	double *by = (double *)calloc((size_t)ny * ny * my, sizeof(double));
+	double *bx = (double *)malloc((size_t)mx * sizeof(double));
+	for (i = 0; i < nx; i++) {
+		for (int j = 0; j < nx; j++) {
+			const int a = rx[2 * i], b = rx[(2 * j) + 1];
+			if ((a < 0) || (b < 0)) continue;
+			double *vv = &vx[((((size_t)i * nx) + j) * 2 * my)];
+			bs_wbasis(mx, tx, ux, g->cx[a] - g->cx[b], g->dx[a], g->dx[b], h0, 0, xm, xw, bx, tmp);
+			for (int r = 0; r < mx; r++) {
+				for (int s = 0; s < my; s++) {
+					vv[2 * s] += bx[r] * v[(r * my) + s].r;
+					vv[(2 * s) + 1] += bx[r] * v[(r * my) + s].i;
+				}
+			}
+		}
+	}
+	for (i = 0; i < ny; i++) {
+		for (int j = 0; j < ny; j++) {
+			const int a = ry[2 * i], b = ry[(2 * j) + 1];
+			if ((a >= 0) && (b >= 0)) bs_wbasis(my, ty, uy, g->cy[a] + g->cy[b], g->dy[a], g->dy[b], h0, 1, yw, yw, &by[(((size_t)i * ny) + j) * my], tmp);
+		}
+	}
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 8)
+#endif
+	for (i = 0; i < nt; i++) {
+		if (g->cc[i] != c) continue;
+		for (int j = i; j < nt; j++) {
+			if (g->cc[j] != d) continue;
+			const double *vv = &vx[((((size_t)g->ix[i] * nx) + g->ix[j]) * 2 * my)], *yy = &by[(((size_t)g->iy[i] * ny) + g->iy[j]) * my];
+			double zr = 0, zi = 0;
+			for (int s = 0; s < my; s++) {
+				zr += yy[s] * vv[2 * s];
+				zi += yy[s] * vv[(2 * s) + 1];
+			}
+			ar[((size_t)i * nt) + j] += zr;
+			ai[((size_t)i * nt) + j] += zi;
+		}
+	}
+	free(t);
+	free(v);
+	free(rx);
+	free(vx);
+	free(by);
+	free(bx);
+}
+
 // 導体 c、d のセルの対に、有限な導電率の地板の補正を足す
 static void bs_plane(const struct xskin_t *k, const bscell_t *g, double f, int c, int d, double w, double *ar, double *ai)
 {
 	const double *p = &k->bx[4 * c], *q = &k->bx[4 * d];
 	const double wx = 0.5 * (p[2] + q[2]), wy = 0.5 * (p[3] + q[3]), xc = p[0] - q[0], yc = p[1] + q[1];
-	const double h0 = yc - wy, k2 = 2 * PI * f * MU0 * k->sgp, dl = 1 / sqrt(k2);
-	int mx = 6 + (int)(4 * wx / (h0 + dl)), my = 5 + (int)(3 * wy / (h0 + dl));
-	if (mx > BS_NCH) mx = BS_NCH;
-	if (my > BS_NCH) my = BS_NCH;
+	const double h0 = yc - wy, k2 = 2 * PI * f * MU0 * k->sgp;
+	// 表皮深さが大きくても D = 0 の対数の特異性は距離 h0 にあるので、節点の数は h0 だけで決める
+	if ((6 + (4 * wx / h0) >= BS_NCH + 1) || (5 + (3 * wy / h0) >= BS_NCH + 1)) {
+		bs_wide(k, g, c, d, k2, w, ar, ai);
+		return;
+	}
+	const int mx = 6 + (int)(4 * wx / h0), my = 5 + (int)(3 * wy / h0);
 	d_complex_t v[BS_NCH * BS_NCH];
 	double tx[BS_NCH], ux[BS_NCH], ty[BS_NCH], uy[BS_NCH];
 	bs_nodes(mx, tx, ux);
@@ -1358,7 +1600,13 @@ static void bs_solve(int n, const double *ar, const double *ai, d_complex_t *b)
 static void bs_zs(const struct xskin_t *k, double f, int half, d_complex_t *zs)
 {
 	bscell_t g;
-	const int n = k->n, nc = k->nc, nt = (bs_cells(k, f, half, &g), g.nt);
+	const int n = k->n, nc = k->nc;
+	if (bs_cells(k, f, half, &g)) {
+		// 先に xs_toobig() で調べてあるので、ここには来ない (来ても 0 で済ませず、NaN にして出力の検査で止める)
+		for (int i = 0; i < n * n; i++) zs[i] = d_complex(NAN, NAN);
+		return;
+	}
+	const int nt = g.nt;
 	const double wl = f * MU0;                    // jω μ0/2π の虚部
 	double *ar = (double *)calloc((size_t)2 * nt * nt, sizeof(double)), *ai = &ar[(size_t)nt * nt];
 	d_complex_t *x = (d_complex_t *)malloc((size_t)nt * sizeof(d_complex_t));
@@ -1368,7 +1616,7 @@ static void bs_zs(const struct xskin_t *k, double f, int half, d_complex_t *zs)
 		ar[((size_t)i * nt) + i] = 1 / (k->sg[g.cc[i]] * g.ca[i]);
 	}
 	for (int c = 0; k->plane && (c < nc); c++) {
-		for (int d = 0; d < nc; d++) bs_plane(k, &g, f, c, d, wl, ar, ai);
+		for (int d = c; d < nc; d++) bs_plane(k, &g, f, c, d, wl, ar, ai);
 	}
 	bs_factor(nt, ar, ai);
 	for (int c = 0; c < nc; c++) {
