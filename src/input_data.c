@@ -1532,13 +1532,13 @@ int input_data(FILE *fp, peec_t *p)
 		}
 	}
 	// spice = 1 は準静的な R / L / C で書ける構成だけ : 密な Lp / C が要る (圧縮不可)、
-	// basis = 1 の傾斜関数・誘電体セルの損失と分散は書けない。線路は spice_lines()
+	// basis = 1 の傾斜関数・分散の無い tanδ (因果的でない) は書けない。線路は spice_lines()
 	if (p->spice) {
 		const char *why = NULL;
 		if (p->compress) why = "compression = 0";
 		else if (p->basis) why = "basis = 0";
 		for (int i = 0; (why == NULL) && (i < p->ndiel); i++) {
-			if ((p->diel[i].tand != 0) || (p->diel[i].npole > 0)) why = "lossless non-dispersive dielectric";
+			if ((p->diel[i].tand != 0) && (p->diel[i].npole <= 0)) why = "causal dielectric loss (poles or sigma instead of tan(delta))";
 		}
 		if (why == NULL) why = spice_lines(p);
 		if ((why == NULL) && (p->nsb > 0)) why = "no sparam (S-parameter blocks have no SPICE equivalent here)";

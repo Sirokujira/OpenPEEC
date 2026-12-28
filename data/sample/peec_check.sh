@@ -4006,6 +4006,9 @@ spexp "spice reimport (diel)" "$WORK/sp_diel.peec"
 # C_e の枝の数 = 全セル - 面導体のセル (8 x 8 格子 2 枚 : 2 (8 x 9 + 9 x 8) = 288)
 chk "spice dielectric C_e" "$(grep -c '^CE' "$WORK/sp_orig.cir")" \
 	"$(grep '^geometry' "$WORK/sp_orig.log" | sed 's/.*-> \([0-9]*\) cells.*/\1/' | awk '{print $1 - 288}')" 1e-9
+# 分散のある誘電体 (Debye / Lorentz / Drude / 導電率) の過剰容量は R / L / C の枝で厳密に書ける。tanδ は因果的でないので拒否
+sed -e 's/^title = .*/&\nspice = 1/' -e 's/ 8 8$/ 2 2/' -e 's/^dielectric = .*/dielectric = 0 0 0  0.04 0 0  0 0.04 0  0.0004 6 2 2 2 0 2 1e4 1 lorentz 1e5 3 5e4 drude 2e5 1e5 sigma 1e-6/' -e 's/^frequency = .*/frequency = 1e3 1e7 12 log/' "$SRC/diel_lorentz2.peec" > "$WORK/sp_disp.peec"
+spexp "spice reimport (disp.)" "$WORK/sp_disp.peec"
 # (5) 結合の打ち切り : |k| <= 0.05 を省いた本数がログの dropped と全結合からの数え上げに一致
 sed 's/^spice = 1$/spice = 1 0.05/' "$WORK/sp_twin.peec" > "$WORK/sp_twin_k.peec"
 run sp_twin_k.peec
@@ -4023,13 +4026,14 @@ awk '{print} /^title = /{print "spice = 1"}' "$SRC/compress_cap.peec" > "$WORK/s
 awk '{print} /^title = /{print "spice = 1"}' "$SRC/basis_dipole.peec" > "$WORK/sp_bad2.peec"
 awk '{print} /^title = /{print "spice = 1"}' "$SRC/tline_matched.peec" > "$WORK/sp_bad3.peec"
 sed 's/^spice = 1$/spice = 1 1.5/' "$SRC/spice_export.peec" > "$WORK/sp_bad4.peec"
-for k in 1 2 3 4; do
+sed 's/ 2 0 2 1e4 .*/ 2 0.01/' "$WORK/sp_disp.peec" > "$WORK/sp_bad5.peec"
+for k in 1 2 3 4 5; do
 	if (cd "$WORK" && "$PEEC" -n 1 "sp_bad$k.peec" > sp_bad.out 2>&1); then :; else nbad=$((nbad + 1)); fi
 done
-if [ "$nbad" -eq 4 ]; then
-	printf "%-24s -> OK (4/4 unsupported inputs rejected)\n" "spice parser guard"
+if [ "$nbad" -eq 5 ]; then
+	printf "%-24s -> OK (5/5 unsupported inputs rejected)\n" "spice parser guard"
 else
-	printf "%-24s -> NG (%d/4 unsupported inputs rejected)\n" "spice parser guard" "$nbad" >&2
+	printf "%-24s -> NG (%d/5 unsupported inputs rejected)\n" "spice parser guard" "$nbad" >&2
 	status=1
 fi
 

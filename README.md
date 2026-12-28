@@ -156,8 +156,9 @@ same portability rules, no external numerical libraries.
   |k| ≤ kmin の結合は省けます (既定 0 = すべて書く。省いた数はログに出ます)。
   近似を含まない書き出しなので、ネットリストを OpenPEEC の集中定数に読み戻すと
   元の PEEC と同じ Zin になります (検証で 1e-7 以下)。値は f = 0 の準静的な部分
-  要素で、遅延・表皮効果は表せません (注記を書きます)。誘電損・分散、損失のある
-  線路、`basis = 1`、`compression` とは併用できません。浮いた導体で SPICE の
+  要素で、遅延・表皮効果は表せません (注記を書きます)。分散のある誘電体ブリック
+  (Debye / Lorentz / Drude / 導電率) は R・L・C の枝で厳密に書きます。分散の無い tanδ は因果的でないので拒否し、
+  `basis = 1`、`compression` とも併用できません。浮いた導体で SPICE の
   DC 動作点が求まらないときは `.options rshunt=1e12` などを足してください。
 - **区分線形の電流基底 (高次基底)** — `basis = 1` (細線のみ、`capacitance = 1` 必須) :
   区間ごとに一定の電流に、節点の電荷 q_n で駆動する傾斜関数
@@ -409,7 +410,7 @@ same portability rules, no external numerical libraries.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値と比較、437 判定。許容は判定ごとに 1e-12 〜 3%)
+# 検証 (解析解・文献値と比較、438 判定。許容は判定ごとに 1e-12 〜 3%)
 # 実行ファイルは相対パスでもよい (スクリプトが絶対パスに直す)
 sh data/sample/peec_check.sh bin/peec /tmp/peec-check
 
@@ -606,7 +607,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `capacitance` | `capacitance = 1` | 1 で容量性 PEEC (電位係数) を有効化 (省略時 0) |
 | `retardation` | `retardation = 1` | 1 で遅延 (フルウェーブ PEEC) を有効化 (省略時 0) |
 | `acceleration` | `acceleration = 1` | 1 で掃引 LU 再利用の GMRES (省略時 0 = 毎周波数 LU)。結果は密 LU と実質同一 |
-| `spice` | `spice = 1 [kmin [分割数]]` | 1 で準静的な PEEC 等価回路を `peec.cir` (SPICE) に書き出す。|k| ≤ kmin の相互結合は省く (省略時 0 = すべて)。`分割数` は損失のある線路 (`tline` / `mtl`) を分ける区間の数 (省略すると損失のある線路は拒否)。`compression`・`basis = 1`・誘電体セルの損失/分散とは併用不可 |
+| `spice` | `spice = 1 [kmin [分割数]]` | 1 で準静的な PEEC 等価回路を `peec.cir` (SPICE) に書き出す。|k| ≤ kmin の相互結合は省く (省略時 0 = すべて)。`分割数` は損失のある線路 (`tline` / `mtl`) を分ける区間の数 (省略すると損失のある線路は拒否)。`compression`・`basis = 1`・分散の無い tanδ のブリックとは併用不可 (Debye / Lorentz / Drude / σ は R・L・C の枝で厳密に書く) |
 | `touchstone` | `touchstone = 1 \| 2` | 2 で `peec.sNp` (1.1) に加えて Touchstone 2.0 の `peec.ts` も書く (ポートごとの基準抵抗を記録)。省略時 1 |
 | `passivity` | `passivity = 0 \| 1` | 1 で S の受動性 (最大特異値 σ_max ≤ 1) と相反性 (max\|S − Sᵀ\|/max\|S\|) を周波数ごとに `passivity.csv` と `peec.log` に出し、σ_max > 1 + 1e-9 の周波数があれば警告する (遅延ありの PEEC の高周波での受動性の喪失や、`sparam` で読んだデータの確認用)。省略時 0 |
 | `vectfit` | `vectfit = npoles [S\|Y\|Z\|V] [iterations]` | 掃引した S (既定) / Y / Z の全要素を共通の npoles 個の極の有理関数 Σ r/(s − a) + d (+ s e : Y / Z / V) に当てはめ (vector fitting、緩和版 + fast VF、不安定な極は折り返す)、`vfit.csv` と `peec.log` (反復ごとの rms 誤差と極の表) に出す。V は平面波 (`planewave`) の誘起端子電圧で、`vftran` と組み合わせるとイミュニティ波形が得られる。iterations は極の同定の反復回数 (省略時 10)。周波数点は npoles + 2 以上必要。省略時は無効 |
@@ -745,7 +746,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `wire_prox.peec` 丸線の断面分割 (10 × 10 格子の円内 80 セル) + 地板 | 鏡像が往復線の帰路 (中心間隔 2.5a)。低周波漸近 R/R_dc − 1 = x⁴[1/48 + Σ(a/D)²ⁿ/((2n+2)n²)] (x = a/δ = 0.3) で表皮係数 1/48 (実測 −3.1%) と近接係数 0.041128 (−1.7%)、x = 2 で Bessel の厳密解の増分 0.264643 (−1.7%)、内部インダクタンス μ0l/8π (−2.0%)、R_dc 厳密、鏡像 = 実在の帰路 (Hoer–Love の条件数による雑音 1.2e-7)。分割数 0 は拒否 | 1e-6 / 5% / 3% / 5% / 5% / 1e-6 |
 | `finite_gp.peec` 有限の地板 (plate) | 一辺 W = 16h の板の上の短い単線の 2 端子容量が鏡像法の平均電位法 C = 4πε0l²/(I_self − I(2h)) = 430.919 fF に収束 (実測 −0.15%)。W = 8h (−0.81%) より誤差が 2 倍以上小さく、どちらも下から近づく | 0.5% / 収束 |
 | `basis_dipole.peec` 区分線形の電流基底 (`basis = 1`) | 独立実装 (`tools/basis_study.py`) の Zin と片腕 4 / 8 分割で一致 (実測 8.6e-5 / 1.8e-5)。片腕 32 分割の従来の基底を参照に Rin 誤差が 4 分割で 1/3 以下・8 分割で従来より小さい。放射効率 ≈ 1、モノポール = ダイポール/2 (2e-10)、2 ポートの S21 = S12、送受の相反 4 方向 (4e-10 以下)、1 kHz で basis = 0 と一致、近傍界 (r = 2000 m) が遠方界と一致 (1e-6)・地板上の境界条件・スレッド数不変、未対応の組み合わせは拒否 | 2e-4 / 1/3 / 0.5% / 1e-6 / 1e-9 / 1e-6 / 1e-9 / 1e-4 |
-| `spice_export.peec` SPICE ネットリスト出力 (`spice = 1`) | `peec.cir` を awk で集中定数 (resistor / inductor / mutual / capacitor / tline) に変換して読み戻した回路の Zin・S が元の PEEC と一致 (集中定数 + 線路 + 負の k の結合 : 1.1e-10、地板 + 4 ポートの mm_twinline : 2.4e-9、面導体 + 誘電体の diel_pp (約 14 万本の K、C_e の枝 594 本) : 3.9e-10)。素子名の一意性・K の参照・\|k\| < 1・セル数と結合数、kmin の打ち切り数、未対応の入力の拒否 | 1e-7 / 1e-8 / 一致 |
+| `spice_export.peec` SPICE ネットリスト出力 (`spice = 1`) | `peec.cir` を awk で集中定数 (resistor / inductor / mutual / capacitor / tline) に変換して読み戻した回路の Zin・S が元の PEEC と一致 (集中定数 + 線路 + 負の k の結合 : 1.1e-10、地板 + 4 ポートの mm_twinline : 2.4e-9、面導体 + 誘電体の diel_pp (約 14 万本の K、C_e の枝 594 本) : 3.9e-10、Debye + Lorentz + Drude + σ の分散ブリック : 3.4e-9)。素子名の一意性・K の参照・\|k\| < 1・セル数と結合数、kmin の打ち切り数、未対応の入力の拒否 | 1e-7 / 1e-8 / 一致 |
 | `ts2_star.peec` Touchstone 2.0 出力 (`touchstone = 2`) | 基準抵抗 50 / 75 / 100 Ω の 3 ポート星形 R‖C 回路。`peec.ts` の S と `[Reference]` から Z = √Zr (I − S)⁻¹ (I + S) √Zr を awk の複素 Gauss-Jordan で組み直して閉形式 Z_ii = R_i + Z0、Z_ij = Z0 と一致 (実測 2.7e-10、2 ポート版 12_21 も同じ)。基準抵抗を 1 個にすると一致しないこと (判定の感度)、書式行、キー省略時は peec.ts を作らず peec.s3p が同一、touchstone = 3 の拒否 | 1e-7 / 一致 |
 | `sparam_line.peec` Touchstone の S パラメータ素子 (`sparam`) | 75 Ω・1 ns の線路を 50 Ω 基準の S (ABCD からの教科書の変換、`sparam_line.s2p`) で読み、30 Ω ‖ 5 pF で終端した Zin が電信方程式の閉形式と一致 (半波長・全波長の I − S が特異な点を含む 10 周波数、実測 3.6e-10)。非相反な 2 / 3 ポートの S を 1.1 (21_12・RI・Hz / .s3p) と 2.0 (12_21・MA・kHz / 基準抵抗 50 / 75 / 100・DB・GHz) で書き、解いた S がファイルの値に戻る (実測 4e-11)。2 点の補間の端点と中点、tline-fed dipole の線路を S = [[0, T], [T, 0]] に置き換えて tline と一致 (密・圧縮とも)、不正な入力 8 種の拒否 | 1e-8 / 1e-9 / 1e-9 / 1e-9・1e-12 / 一致 |
 | `sparam` の H / G と混合モード | 非相反で周波数に依る 2 ポートの h / g を 1.1 (規格化) と 2.0 (規格化なし) で書いて読み、解いた S を教科書の変換式と比較 (実測 4.3e-10)。単端の S (5 ポート、非相反) / Z / Y を差動・同相・単端の並びに組み替えたファイルから元の値に戻る (5.4e-11 / 2.7e-10)。不正なファイル 6 種の拒否 | 5e-9 / 1e-9・1e-7 / 6/6 |

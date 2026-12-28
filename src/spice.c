@@ -5,7 +5,7 @@ spice.c — 準静的な PEEC 等価回路の SPICE ネットリスト出力 (sp
 
   導体セル k (n1 -> n2)      : R_k (DC 抵抗) と部分インダクタンス Lp_kk の直列
                                n1 —R— X_k —L— n2 (内部節点 X_k、R = 0 なら L だけ)
-  誘電体セル                 : 過剰容量 C_e = eps0 (epsr - 1) A/len と Lp の直列
+  誘電体セル                 : 過剰容量 C_e = eps0 (epsr - 1) A/len と Lp の直列 (分散は R / L / C の枝、sp_excess)
   相互部分インダクタンス     : K_kl = Lp_kl / sqrt(Lp_kk Lp_ll)  (|K| <= kmin は省く)
   容量性 PEEC (C = P^-1)     : Maxwell の容量行列を枝に分ける
                                節点 - 基準 : Σ_j C_ij、節点 i - j : -C_ij
@@ -359,6 +359,49 @@ const char *spice_lines(const peec_t *p)
 	return NULL;
 }
 
+/*
+分散のある誘電体セルの過剰容量 jω c0 (ε* - 1) (c0 = eps0 A/len) を a - X_k 間の並列の枝で書く (近似なし) :
+
+  eps_inf - 1                 : C
+  Debye   de/(1 + jf/fp)      : R - C          C = c0 de、R = 1/(2π fp C)
+  Lorentz (f0, de, g)         : R - L - C      C = c0 de、L = 1/(ω0^2 C)、R = g/(2π f0^2 C)
+  Drude   (fp, g)             : R - L          L = 1/(ωp^2 c0)、R = 2π g L
+  導電率 σ                     : R = eps0/(σ c0)
+
+戻り値は最後に使った内部節点の番号。
+*/
+static int sp_excess(FILE *fp, const diel_t *dl, double c0, int k, const char *a, int nx)
+{
+	if (dl->epsinf != 1) fprintf(fp, "CE%d %s X%d %.16e\n", k, a, k, c0 * (dl->epsinf - 1));
+	for (int i = 0; i < dl->npole; i++) {
+		const int q = i + 1;
+		const double w = 2 * PI * dl->pf[i], g = 2 * PI * dl->pg[i], c = c0 * dl->pde[i];
+		if (dl->pkind[i] == POLE_SIGMA) {
+			fprintf(fp, "RE%d_%d %s X%d %.16e\n", k, q, a, k, EPS0 / c);
+			continue;
+		}
+		const int debye = (dl->pkind[i] != POLE_LORENTZ) && (dl->pkind[i] != POLE_DRUDE);
+		const int drude = (dl->pkind[i] == POLE_DRUDE);
+		const double l = debye ? 0 : (1 / (w * w * (drude ? c0 : c)));
+		const double r = debye ? (1 / (w * c)) : (g * l);
+		char na[32];
+		snprintf(na, sizeof(na), "%s", a);
+		if (r > 0) {
+			fprintf(fp, "RE%d_%d %s X%d %.16e\n", k, q, na, ++nx, r);
+			snprintf(na, sizeof(na), "X%d", nx);
+		}
+		if (drude) fprintf(fp, "LE%d_%d %s X%d %.16e\n", k, q, na, k, l);
+		else {
+			if (!debye) {
+				fprintf(fp, "LE%d_%d %s X%d %.16e\n", k, q, na, ++nx, l);
+				snprintf(na, sizeof(na), "X%d", nx);
+			}
+			fprintf(fp, "CE%d_%d %s X%d %.16e\n", k, q, na, k, c);
+		}
+	}
+	return nx;
+}
+
 int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 {
 	if (!p->spice) return 0;
@@ -394,13 +437,15 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 
 	// 導体・誘電体セル (R / C_e と Lp の直列)
 	fprintf(fp, "*\n* cells : %d (series R or C_e + partial inductance)\n", ns);
+	int nx = ns;                                   // 使った内部節点 X の番号
 	for (int k = 0; k < ns; k++) {
 		const seg_t *s = &p->seg[k];
 		nodename(s->n1, a, sizeof(a));
 		nodename(s->n2, b, sizeof(b));
 		const double lkk = p->lp[(size_t)k * ns + k].r;
 		if (s->diel) {
-			fprintf(fp, "CE%d %s X%d %.16e\n", k + 1, a, k + 1, s->cexc);
+			if (p->diel[s->didx].npole > 0) nx = sp_excess(fp, &p->diel[s->didx], s->gfac, k + 1, a, nx);
+			else fprintf(fp, "CE%d %s X%d %.16e\n", k + 1, a, k + 1, s->cexc);
 			fprintf(fp, "LS%d X%d %s %.16e\n", k + 1, k + 1, b, lkk);
 		}
 		else if (s->res > 0) {
