@@ -1112,6 +1112,38 @@ for ret in 0 1; do
 	zsame "cell order (ret=$ret)" "$WORK/ord1.csv" "$WORK/ord2.csv" 1 1e-9 2
 done
 
+# 地板のセルが間隔に対して粗いときの警告 : 高さ 1 mm の丸線 (a = 0.1 mm) の L' = 2e-7 ln(2h/a)。地板の幅方向のセルが
+# 1.3 mm なら 2 % 以内で警告なし、20 mm だと帰りの電流が線の下に集まれず 1.3 倍を超えるので警告が出る。
+# 分割のそろった板の対 (間隔はセルの 0.01 倍) は警告なし、7 分割と 8 分割は警告あり
+mwgeo() {	# $1 = plate / quad  $2 = 地板の幅方向の分割
+	if [ "$1" = plate ]; then echo "plate = 0 -.03 0 .04 0 0 0 .06 0 1e-9 5.8e7 1 $2"
+	else echo "quad = 0 -.03 0 .04 -.03 0 .04 .03 0 0 .03 0 1e-9 5.8e7 1 $2"; fi
+	awk -v n="$2" 'BEGIN { for (k = 0; k < 2; k++) for (i = 0; i <= n; i++) {
+		printf "node = %d %g %.12g 0\n", 1500 + (1000 * k) + i, 0.04 * k, -0.03 + (0.06 * i / n);
+		if (i > 0) printf "resistor = %d %d 1e-9\n", 1500 + (1000 * k), 1500 + (1000 * k) + i } }'
+}
+mwbad=0
+for m in plate_45 plate_3 quad_45 quad_3; do
+	{ printf 'OpenPEEC 1 0\n'; mwgeo "${m%_*}" "${m#*_}"
+	printf 'wire = 0 0 1e-3 .04 0 1e-3 1e-4 5.8e7 1\nnode = 1 0 0 1e-3\nnode = 2 .04 0 1e-3\nresistor = 2 2500 1e-9\nport = 1 1500 50\nfrequency = 1e12 1e12 0\nend\n'; } > "$WORK/mw.peec"
+	run mw.peec
+	mww=0; grep -q 'too coarse for the gap' "$log" && mww=1
+	awk -F, -v w="$mww" -v m="$m" 'NR == 2 { r = $4 / (2 * 3.14159265358979 * 1e12 * 0.04) / (2e-7 * log(20)); fine = (m ~ /_45$/);
+		ok = fine ? ((w == 0) && (r > 0.98) && (r < 1.02)) : ((w == 1) && (r > 1.3)); printf "  %s : L/theory = %.4f, warning = %d\n", m, r, w; exit ok ? 0 : 1 }' "$csv" || mwbad=1
+done
+for n in 8 7; do
+	printf 'OpenPEEC 1 0\nplate = 0 0 0 .04 0 0 0 .04 0 1e-6 5.8e7 8 8\nplate = 0 0 5e-5 .04 0 0 0 .04 0 1e-6 5.8e7 8 %d\nnode = 1 0 0 0\nnode = 2 .04 0 0\nnode = 3 0 0 5e-5\nresistor = 1 3 1\nport = 1 2 50\nfrequency = 1e6 1e6 0\nend\n' "$n" > "$WORK/mw.peec"
+	run mw.peec
+	mww=0; grep -q 'too coarse for the gap' "$log" && mww=1
+	[ "$mww" -eq $((8 - n)) ] || mwbad=1
+done
+if [ "$mwbad" -eq 0 ]; then
+	printf "%-24s -> OK (fine plane within 2%% of theory and quiet; coarse or shifted cells warned)\n" "coarse mesh warning"
+else
+	printf "%-24s -> NG\n" "coarse mesh warning" >&2
+	status=1
+fi
+
 # (2) 平行からわずかに外れた線 : skew_lines.peec の先頭コメント。δ = 0 (閉形式) に連続
 for ret in 0 1; do
 	sed "s/^title.*/&\ncapacitance = $ret\nretardation = $ret/" "$SRC/skew_lines.peec" > "$WORK/skew.peec"

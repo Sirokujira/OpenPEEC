@@ -213,6 +213,10 @@ M は等長変換かつ対合なので I(s₁, M s₂) = I(M s₁, s₂) が成�
 **体積セルと細線・1 層のリボンの M は体積セルの厚み方向にも平均する** (`thick_static()`) : 中立面のリボンで代用すると、ブリックを
 貫く線との M が 2 倍近くになって Lp が不定値になり、SPICE の過渡解析が発散する (実際に踏んだ。Zin には見えない)。
 番人は `spice wire in brick M`。
+**間隔に対して粗いセル**は値が静かに狂う (配線の下の地板のセルが間隔の 20 倍だと L が約 2 倍)。離散化の限界なので値は変えず、
+`mesh_warn()` (wire.c) が警告する。粗いセルを細かいセルがちょうど覆っている対と、隣のセルは数えない。多角形セルは `wv` を
+持たない (0 のまま) ので、面の向きは `face_frame()` で頂点から求めること (`wv` を使うと quad / disk が丸ごと判定から外れる。
+実際に踏んだ)。番人は `coarse mesh warning` (丸線と地板の理論値、`plate` と `quad` の両方)。
 面に載ったかの許容は座標の丸めだけ (1e-8 まで) で、`nodetol` を大きくしても浮いた導体は接地しない (`gp plane tolerance`)。素子の種類を足したら `ground_id()` にも足すこと。
 (`brick on gp = mirror` / `brick in a gp corner` / `brick on oblique gps` / `brick on lower gp dC` /
 `node number on gp` / `plate in the gp plane`)

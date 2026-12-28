@@ -507,6 +507,161 @@ static double dualo(int i, int n, double h)
 	return (i == 0) ? (0.25 * h) : (i == n) ? (-0.25 * h) : 0;
 }
 
+/*
+向かい合う導体のセルが間隔に対して粗すぎるときに警告する (値は変えない)
+
+セルの中では電流が一様なので、向かい側に逆向きの電流を写せないと、その差の磁界のエネルギーが残って L が大きく出る。
+  - 細い配線の下の広いセル (幅の一部しか覆われていない) : 帰りの電流が配線の下に集まれない。間隔がセル幅の 0.1 倍で
+    約 1.3〜1.4 倍、0.05 倍で約 1.7〜2 倍、0.02 倍で約 3〜4 倍 (測定値)
+  - セルの境界がずれている面どうし : 流れが一様でないところだけ効く。間隔がセルの 0.01 倍で数割から 2 倍
+粗いセルを細かいセルがちょうど覆っていれば電流を写せるので数えない。誘電体セルと、電流の向きが直交する組は見ない。
+*/
+#define MESH_COVER 0.15               // 一部しか覆われていないセル : 間隔 / 幅がこれ未満
+#define MESH_SHIFT 0.05               // 境界がずれた組 : 間隔 / 寸法がこれ未満
+#define MESH_OFF   0.1                // はみ出しがセル寸法のこの割合以下なら、そろっているとみなす
+
+// 面セルの軸 t、横方向 w、法線 n (多角形セルは wv を持たないので頂点から求める)
+static void face_frame(const seg_t *s, double t[3], double w[3], double n[3])
+{
+	for (int k = 0; k < 3; k++) {
+		t[k] = (s->x2[k] - s->x1[k]) / s->len;
+		w[k] = s->wv[k];
+		n[k] = 0;
+	}
+	if (s->npv > 0) {
+		for (int i = 0; i < s->npv; i++) {
+			const double *u = &s->pv[3 * i], *v = &s->pv[3 * ((i + 1) % s->npv)];
+			for (int k = 0; k < 3; k++) {
+				const int a = (k + 1) % 3, b = (k + 2) % 3;
+				n[k] += ((u[a] - s->pv[a]) * (v[b] - s->pv[b])) - ((u[b] - s->pv[b]) * (v[a] - s->pv[a]));
+			}
+		}
+		const double h = sqrt((n[0] * n[0]) + (n[1] * n[1]) + (n[2] * n[2]));
+		for (int k = 0; k < 3; k++) n[k] /= h;
+		for (int k = 0; k < 3; k++) w[k] = (n[(k + 1) % 3] * t[(k + 2) % 3]) - (n[(k + 2) % 3] * t[(k + 1) % 3]);
+	}
+	else {
+		for (int k = 0; k < 3; k++) n[k] = (t[(k + 1) % 3] * w[(k + 2) % 3]) - (t[(k + 2) % 3] * w[(k + 1) % 3]);
+	}
+}
+
+// セルの四隅 (多角形セルは頂点) を軸 u に射影した範囲 [r[0], r[1]]。o は原点
+static void extent(const seg_t *s, const double *u, const double *o, double r[2])
+{
+	r[0] = +1e300;
+	r[1] = -1e300;
+	const int n = (s->npv > 0) ? s->npv : 4;
+	for (int i = 0; i < n; i++) {
+		double v = 0;
+		for (int k = 0; k < 3; k++) {
+			const double x = (s->npv > 0) ? s->pv[(3 * i) + k]
+				: (((i & 1) ? s->x2[k] : s->x1[k]) + ((s->wid > 0) ? (((i & 2) ? 0.5 : -0.5) * s->wid * s->wv[k]) : 0));
+			v += (x - o[k]) * u[k];
+		}
+		r[0] = fmin(r[0], v);
+		r[1] = fmax(r[1], v);
+	}
+}
+
+// 2 つの範囲の重なり。*cross = 互いにはみ出す
+static double lap(const double *a, const double *b, int *cross)
+{
+	const double la = a[1] - a[0], lb = b[1] - b[0], w = fmin(a[1], b[1]) - fmax(a[0], b[0]);
+	const double tol = MESH_OFF * fmax(la, lb);
+	*cross = (la - w > tol) && (lb - w > tol);
+	return w;
+}
+
+static void mesh_warn(const peec_t *p, FILE *fp_log)
+{
+	int nbad = 0, bi = 0, bj = 0;
+	double best = 0, bgap = 0, bsize = 0;
+	// 中心と寸法だけを詰めて並べる (組の大半はここだけ読んで捨てる)
+	double *cs = (double *)malloc((size_t)((p->nseg > 0) ? p->nseg : 1) * 4 * sizeof(double));
+	if (cs == NULL) return;
+	for (int i = 0; i < p->nseg; i++) {
+		const seg_t *s = &p->seg[i];
+		for (int k = 0; k < 3; k++) cs[(4 * (size_t)i) + k] = 0.5 * (s->x1[k] + s->x2[k]);
+		cs[(4 * (size_t)i) + 3] = s->diel ? -1 : (2 * fmax(s->len, s->wid));
+	}
+	for (int i = 0; i < p->nseg; i++) {
+		const seg_t *a = &p->seg[i];
+		if (!(a->wid > 0) || a->diel) continue;
+		double t[3], wa3[3], n[3];
+		face_frame(a, t, wa3, n);
+		double al[2], aw[2];
+		extent(a, t, a->x1, al);
+		extent(a, wa3, a->x1, aw);
+		const double la = al[1] - al[0], wa = aw[1] - aw[0];
+		double cover = 0, gmin = 0;   // 覆われた面積の割合、覆うセルまでの最短の間隔
+		int jmin = -1;
+		for (int j = 0; j < p->nseg; j++) {
+			const double *cj = &cs[4 * (size_t)j];
+			if ((j == i) || (cj[3] < 0)) continue;
+			double d[3];
+			for (int k = 0; k < 3; k++) d[k] = cj[k] - cs[(4 * (size_t)i) + k];
+			const double big = fmax(fmax(la, wa), cj[3]);
+			// セルの広がりは中心から寸法の 2 倍以内
+			if ((d[0] * d[0]) + (d[1] * d[1]) + (d[2] * d[2]) > 4 * big * big) continue;
+			const double g = fabs((d[0] * n[0]) + (d[1] * n[1]) + (d[2] * n[2]));
+			if (!(g < MESH_COVER * big) || (g <= 1e-9 * big)) continue;
+			const seg_t *b = &p->seg[j];
+			// 面が平行で、電流の向きが近い組だけ
+			double tb[3], wb[3], nb[3], tt = 0, tn = 0, nn = 0;
+			face_frame(b, tb, wb, nb);
+			for (int k = 0; k < 3; k++) {
+				tt += t[k] * tb[k];
+				tn += n[k] * tb[k];
+				nn += n[k] * nb[k];
+			}
+			if ((fabs(tt) < 0.7) || (fabs(tn) > 0.01) || ((b->wid > 0) && (fabs(nn) < 0.9999))) continue;
+			int cl, cw;
+			double bl[2], bw[2];
+			extent(b, t, a->x1, bl);
+			extent(b, wa3, a->x1, bw);
+			const double hl = fmax(la, bl[1] - bl[0]), hw = fmax(wa, bw[1] - bw[0]);
+			const double ol = lap(al, bl, &cl);
+			const double ow = lap(aw, bw, &cw);
+			// 隣のセル (端が接するだけ、丸めで 0 を少し超える) は除く。細線 (wid = 0) は幅の中にあれば数える
+			if ((ol <= MESH_OFF * fmin(la, bl[1] - bl[0])) || (ow < -1e-6 * hw)
+			    || ((b->wid > 0) && (ow <= MESH_OFF * fmin(wa, bw[1] - bw[0])))) continue;
+			cover += (ol * fmax(ow, 0)) / (la * wa);
+			if ((jmin < 0) || (g < gmin)) {
+				gmin = g;
+				jmin = j;
+			}
+			const double s = fmax(cl ? hl : 0, (cw && (b->wid > 0)) ? hw : 0);
+			if ((j > i) && (g < MESH_SHIFT * s)) {
+				nbad++;
+				if (s / g > best) {
+					best = s / g;
+					bi = i;
+					bj = j;
+					bgap = g;
+					bsize = s;
+				}
+			}
+		}
+		if ((jmin >= 0) && (cover < 1 - MESH_OFF) && (gmin < MESH_COVER * wa)) {
+			nbad++;
+			if (wa / gmin > best) {
+				best = wa / gmin;
+				bi = i;
+				bj = jmin;
+				bgap = gmin;
+				bsize = wa;
+			}
+		}
+	}
+	free(cs);
+	if (nbad == 0) return;
+	for (int k = 0; k < 2; k++) {
+		fprintf(k ? fp_log : stdout, "*** warning : %d conductor cells are too coarse for the gap to the facing conductor and do not match its cells "
+			"(worst : cells %d and %d, gap %.3g m, size %.3g m); L may be too large. Use cells below 5 x gap there, or the same divisions on both sides\n",
+			nbad, bi, bj, bgap, bsize);
+	}
+}
+
 int wire_build(peec_t *p, FILE *fp_log)
 {
 	if ((p->nwire <= 0) && (p->nplate <= 0) && (p->npanel <= 0) && (p->ndiel <= 0)) return 0;
@@ -1320,6 +1475,8 @@ int wire_build(peec_t *p, FILE *fp_log)
 			}
 		}
 	}
+
+	mesh_warn(p, fp_log);
 
 	fprintf(fp_log, "geometry : %d wires + %d plates + %d panels + %d dielectric bricks -> %d cells, %d charge cells, %d nodes\n",
 		p->nwire, p->nplate, p->npanel, p->ndiel, p->nseg, p->nchg, p->ngnode);
