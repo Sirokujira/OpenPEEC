@@ -336,7 +336,7 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
 	int    ctl = 0, cexcit = 0, csb = 0, cml = 0;
-	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cnf = 0, chelix = 0;
+	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cmb = 0, cnf = 0, chelix = 0;
 
 	// initialize (既定値 : キー省略時は従来動作)
 	memset(p, 0, sizeof(peec_t));
@@ -1042,6 +1042,43 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			}
 			p->ndbody++;
 		}
+		else if (!strcmp(strkey, "mball") || !strcmp(strkey, "mrod")) {
+			// mball = cx cy cz 半径 分割  μr [tanδμ]
+			// mrod  = x1 y1 z1 x2 y2 z2 半径 内半径 分割(軸 周 端面)  μr [tanδμ]   (内半径 > 0 = 環状の芯)
+			const int ball = !strcmp(strkey, "mball");
+			const int it = ball ? 7 : 13;          // μr の位置
+			APPEND(p->mbody, p->nmbody, cmb, dbody_t);
+			dbody_t *b = &p->mbody[p->nmbody];
+			memset(b, 0, sizeof(dbody_t));
+			if (ntoken <= it) err = 1;
+			else {
+				b->kind = ball ? DBODY_BALL : DBODY_ROD;
+				b->grade = !ball;
+				for (int k = 0; k < 3; k++) {
+					b->c1[k] = num(strkey, token[2 + k], &err);
+					if (!ball) b->c2[k] = num(strkey, token[5 + k], &err);
+				}
+				b->r = num(strkey, token[ball ? 5 : 8], &err);
+				if (!ball) b->ri = num(strkey, token[9], &err);
+				for (int k = 0; k < (ball ? 1 : 3); k++) b->n[k] = count(strkey, token[(ball ? 6 : 10) + k], &err);
+				b->mat.epsr = num(strkey, token[it], &err);
+				b->mat.tand = (ntoken > it + 1) ? num(strkey, token[it + 1], &err) : 0;
+				if ((b->r <= 0) || (b->ri < 0) || (b->ri >= b->r) || (b->mat.epsr < 1) || (b->mat.epsr > 1e6) || (b->mat.tand < 0)) err = 1;
+				if ((b->n[0] < 1) || (b->n[0] > 1000)) err = 1;
+				if (!ball && ((b->n[1] < 6) || (b->n[1] > 1000) || (b->n[2] < 1) || (b->n[2] > 1000)
+				 || ((b->c1[0] == b->c2[0]) && (b->c1[1] == b->c2[1]) && (b->c1[2] == b->c2[2])))) err = 1;
+				if (!err && (ntoken > it + 2)) {
+					printf("*** %s : frequency dispersion is not supported (constant mu_r and tan(delta) only)\n", strkey);
+					return 1;
+				}
+			}
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			// μr = 1 で損失も無ければ空気と同じ (物体を作らない)。χ が 1e-8 以下は丸めと区別できない (N/χ に V が埋もれる)
+			if ((b->mat.epsr - 1 > 1e-8) || (b->mat.tand > 1e-8)) p->nmbody++;
+		}
 		else if (!strcmp(strkey, "quad")) {
 			// quad = x1 y1 z1  x2 y2 z2  x3 y3 z3  x4 y4 z4  厚さ 導電率 分割a 分割b [分割t]
 			// 凸な一般四辺形 (頂点は一周順)。双一次写像の構造格子で分割する。
@@ -1679,6 +1716,26 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			return 1;
 		}
 	}
+	// 磁性体 (msurf.c) は準静的な密行列の Lp に足すだけなので、検証した組み合わせ以外は断る
+	if (p->nmbody > 0) {
+		const char *why = NULL;
+		if (p->retardation) why = "retardation = 0";
+		else if (p->compress) why = "compression = 0";
+		else if (p->basis) why = "basis = 0";
+		else if (p->gp) why = "no groundplane";
+		else if (p->npw > 0) why = "no planewave";
+		else if (p->ffnth > 0) why = "no farfield";
+		else if (p->nnf > 0) why = "no nearfield";
+		else if ((p->ndiel > 0) || (p->ndbody > 0)) why = "no dielectric / dball / drod";
+		else if ((p->nwire + p->nplate + p->npanel) <= 0) why = "conductor geometry (wire/bar/plate/quad/disk)";
+		for (int b = 0; (why == NULL) && p->spice && (b < p->nmbody); b++) {
+			if (p->mbody[b].mat.tand > 0) why = "tan(delta) = 0 with spice = 1";
+		}
+		if (why != NULL) {
+			printf("*** mball / mrod requires %s\n", why);
+			return 1;
+		}
+	}
 	// acceleration は密 LU の再利用が前提なので圧縮とは併用できない
 	if (p->compress && p->accel) {
 		printf("%s\n", "*** compression = 1 and acceleration = 1 are mutually exclusive");
@@ -1764,6 +1821,7 @@ void peec_free(peec_t *p)
 	free(p->diel);
 	free(p->dbody);
 	dsurf_free(p->dsf);
+	free(p->mbody);
 	free(p->res);
 	free(p->cap);
 	free(p->ind);

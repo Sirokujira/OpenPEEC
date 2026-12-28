@@ -219,7 +219,8 @@ typedef struct {
 	double c1[3], c2[3];          // 球の中心 / 円柱の軸の両端
 	double r, ri;                 // 半径、円筒の内半径 (0 = 中実)
 	int    n[3];                  // 球 : 正二十面体の辺の分割 / 円柱 : 軸・周・端面の半径方向の分割
-	diel_t mat;                   // 材料 (epsr / tand / 分散だけを使う)
+	int    grade;                 // 1 = 円柱の軸・端面の分割を縁に寄せる (磁性体)
+	diel_t mat;                   // 材料 (epsr / tand / 分散だけを使う)。磁性体 (mball / mrod) は epsr が比透磁率、tand が tanδμ
 } dbody_t;
 
 // 分割後の 1 セル。導体電流 (枝) にも電荷セルにも使う。
@@ -308,6 +309,8 @@ typedef struct {
 	int    ndbody;                // 曲面の誘電体 (dball / drod)
 	dbody_t *dbody;
 	struct dsurf_t *dsf;          // その表面パネル (dsurf_build)
+	int    nmbody;                // 磁性体 (mball / mrod、msurf.c)
+	dbody_t *mbody;
 	rc_t   *res, *cap;
 	ind_t  *ind;
 	mut_t  *mut;
@@ -517,6 +520,7 @@ double bar_pair(const seg_t *s1, const seg_t *s2);
 int  cell_qpts(const seg_t *s, int nsub, int n7, double *px, double *wt);
 double poly_area(const seg_t *s);
 double poly_potential(const seg_t *s, const double *pt);
+double cell_potential(const seg_t *s, const double *pt);
 double poly_static(const seg_t *s1, const seg_t *s2, int nsub, int n7);
 d_complex_t poly_corr(const seg_t *s1, const seg_t *s2, double kw);
 
@@ -576,6 +580,13 @@ int  dsurf_lossy(const peec_t *p);
 int  dsurf_build(peec_t *p, FILE *fp_log);
 int  dsurf_pot(const peec_t *p, double f, const d_complex_t *ig, d_complex_t *pmat);
 void dsurf_free(struct dsurf_t *d);
+// 表面の分割 (msurf.c と共通)
+struct dsurf_t *surf_mesh(const peec_t *p, const dbody_t *body, int nb, const char *key);
+const seg_t *surf_panels(const struct dsurf_t *d, const int **first);
+int  surf_nested(const struct dsurf_t *d);
+int  surf_touch(const struct dsurf_t *d, const seg_t *s, int skip, int *near);
+double solid_angle(const seg_t *s, const double *r);
+double rod_frame(const dbody_t *b, double *t, double *u, double *w);
 int  dsurf_lowrank(const peec_t *p, double f);
 d_complex_t dsurf_invenv(const peec_t *p, int h);
 d_complex_t dsurf_entry(const peec_t *p, int i, int j);
@@ -585,6 +596,9 @@ int  dsurf_vinc(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw
 const seg_t *dsurf_panels(const peec_t *p, int *np);
 void dsurf_dipole(const peec_t *p, const d_complex_t *x, d_complex_t *mom);
 void dsurf_ff_add(const peec_t *p, const d_complex_t *mom, double omega, double kw, const double rh[3], d_complex_t nv[3]);
+
+// msurf.c
+int  msurf_lp(peec_t *p, FILE *fp_log);
 
 // potential.c
 int  pot_fill(peec_t *p, double f, FILE *fp_log);

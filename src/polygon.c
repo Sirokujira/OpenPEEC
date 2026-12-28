@@ -268,7 +268,7 @@ int cell_qpts(const seg_t *s, int nsub, int n7, double *px, double *wt)
 }
 
 // 内側の解析ポテンシャル (多角形 / 矩形リボンを振り分け)
-static double cell_potential(const seg_t *s, const double *pt)
+double cell_potential(const seg_t *s, const double *pt)
 {
 	return (s->npv > 0) ? poly_potential(s, pt) : rect_potential(s, pt);
 }

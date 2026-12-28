@@ -11,7 +11,7 @@
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
-ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、誘電体ブリック (`dielectric`、
+ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯、準静的)、誘電体ブリック (`dielectric`、
 Ruehli の過剰容量)、遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`)、近傍界後処理
 (`nearfield` → `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射
 (`planewave` → `pw.csv`、EMC イミュニティ)、過渡応答 (`transient` →
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、494 判定)
+# 検証 (解析解・文献値との比較、510 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 494 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 510 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -64,6 +64,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/polygon.c` | 多角形セル (quad/disk パネル) の幾何二重積分 (多角形閉形式) |
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ |
 | `src/dsurf.c` | 曲面の誘電体 (`dball` / `drod`) の表面の束縛電荷を消去した電位係数 (準静的) |
+| `src/msurf.c` | 線形の磁性体 (`mball` / `mrod`) が部分インダクタンスに足す ΔLp (準静的、表面の Galerkin 法のエネルギーの形、環状の芯の循環) |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) の結合 K / X、平面波の右辺と遠方界の傾斜関数の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
 | `src/mtl.c` | 多導体の伝送線路 (mtl) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
@@ -465,6 +466,17 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     元の形で決め (`body_rel()` / `brick_overlap()`)、多面体どうしの交差は `mesh_cross()` で拒否する。
     (`drod flush electrodes` / `drod surface wire (Gauss)` / `drod on gp far = mirror` / `dball thin coat = core` / `dball exact overlap` /
     `drod filled coax` / `drod embedded wire`)
+28. **磁性体の ΔLp はエネルギーの形 (F^T M⁻¹ F) と厳密な循環で組む (mball / mrod)** — 源の界を H_j = ∇g_j + c_j h と分け、
+    ΔLp_ij = μ0 [g_iᵀ (N/χ + V)⁻¹ g_j + Σ χ Q c_i c_j]。V = 単層、N = 内部の Neumann → Dirichlet = P S⁻¹ Pᵀ、S = W + Bᵀ V⁻¹ B (Galerkin 法)。
+    V と S を Cholesky 分解して使うので、分割の粗さや求積の誤差によらず ΔL'・ΔL'' とも対称で半正定値 (受動)。重心の選点と
+    (FᵀΓ + ΓᵀF)/2 の対称化では、粗い細長い棒で負の抵抗が出る (実際に踏んだ)。1/χ は物体ごとに実部も虚部も 0 以上、χ の虚部は −μ' tanδ
+    ((μ' − 1) ではない)。磁荷の総和は物体ごとに 0。磁性体の mrod の軸・端面の分割は縁に寄せる (`rod_pos()`、誘電体は等間隔のまま)。
+    c は枝ごとの Gauss の積分 (立体角) を節点から節点までの折れ線で取り、閉じた回路の和を厳密に整数にする
+    (μr が大きいほど ΔLp はこの項で決まる)。端の開いた枝では rot H ≠ 0 なので、c は芯の断面で平均し、h と直交する残りは捨てる。
+    ΔLp は lp_fill の後に 1 回だけ足す (`main.c`)。
+    (`mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
+    `mrod N turns, 2 windings` / `mrod linked cores` / `mrod open wire` / `mball bar/plate/quad` / `mrod subdivided turn` /
+    `mrod passive (coarse)` / `mrod short, high mu` / `mrod thin disc` / `mball spice reimport` / `mball noop / threads` / `mball guard`)
 
 ## メモリ
 
@@ -477,7 +489,7 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
 OpenMP で並列化しているのは `lp_fill` (partial.c)、`pot_fill` (potential.c)、
 `lu_decomp` の残余行列更新 (lu.c)、GMRES の行列ベクトル積 (iterative.c)、
 H 行列のブロック充填と matvec (hmatrix.c)、前処理の葉 LU (precond.c)、
-近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c)、誘電体の表面パネル (dsurf.c) の 9 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
+近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c)、誘電体の表面パネル (dsurf.c)、磁性体の表面 (msurf.c) の 10 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
 (リダクション) を持たない** (GMRES の内積・Gram-Schmidt は直列。H 行列の
 matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化する。ブロックの
 行区間は木の階層をまたいで重なるので、行クラスタ単位の並列化は競合する —
@@ -514,6 +526,8 @@ matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化�
    実装との相互検証。コード自身の出力を期待値にすると回帰テストにしかならない。
 4. スクリプトは POSIX sh + awk/grep/sed のみ。CI は Windows でも同じスクリプトを
    Git Bash (`shell: bash`) で走らせる。
+   **`$( … )` の中に `case … 値) …` を書かない** : macOS の sh は bash 3.2 で、パターンの
+   `)` を置換の終わりと誤読する (実際に踏んだ : Linux / Windows では通る)。
 5. **awk は実装差に注意 (CI は gawk、ローカルは mawk のことがある)**。gawk は
    0 除算で停止し、mawk は inf / NaN を黙って返す。NaN は `if (e > mx) mx = e`
    の最大値から**黙って抜け落ちる**ので、その点の比較が無かったことになる
@@ -595,6 +609,8 @@ Touchstone 2.0 の `peec.ts` も書き、全ポートの基準抵抗を `[Refere
   面の手前の半空間を φ の台形則 (面上は重み 1/2) で積分するので、φ 分割数は
   4 の倍数にして面上を格子点に載せる。
 - 曲面の誘電体 (`dball` / `drod`) は準静的で、遅延と併用できず、ブリックと重ねられない。近傍界の H は導体の電流の分だけ。
+- 磁性体 (`mball` / `mrod`) は線形・準静的・分散なし。導体・ほかの物体と接触できず、遅延・圧縮・basis・地板・平面波・遠方界・近傍界・誘電体とは
+  併用できない。SPICE は tanδμ = 0 だけ。芯の中を通る変位電流は入らない。
 - 分散のあるブリックの過剰容量は SPICE では R / L / C の枝で厳密に書く (`src/spice.c` の `sp_excess()`、`spice reimport (disp.)`)。
   分散の無い tanδ は因果的でないので拒否する。
 - 誘電体 (`dielectric`) の単位は直交直方体。ほかの形は格子を揃えたブリックを並べる (`dielectric dC (L shape)` /

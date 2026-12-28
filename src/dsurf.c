@@ -31,6 +31,10 @@ q_d を消去すると、導体どうしの電位係数は
 #include "peec.h"
 
 struct dsurf_t {
+	const dbody_t *body;          // 物体 (誘電体は p->dbody、磁性体は p->mbody) と、その数、メッセージに出すキーの名前
+	int    nb;
+	const char *key;
+	int    nest;                  // 入れ子にできる物体 (メッセージの助言だけに使う)
 	int    np;                    // パネルの数
 	seg_t  *pan;
 	int    *in, *out;             // パネルの内側・外側の物体 (-1 = 空気)
@@ -105,7 +109,7 @@ int dsurf_lossy(const peec_t *p)
 }
 
 // 点 r から見た多角形パネルの立体角 (外向き法線の側へ抜けるときが正)
-static double solid_angle(const seg_t *s, const double *r)
+double solid_angle(const seg_t *s, const double *r)
 {
 	double sum = 0, a[3], b[3], c[3], bc[3];
 	for (int i = 0; i < 3; i++) a[i] = s->papex[i] - r[i];
@@ -230,7 +234,7 @@ static void rod_vert(const double *c, const double *t, const double *u, const do
 }
 
 // 円柱の軸 t と、それに垂直な u, w (単位ベクトル)。長さを返す
-static double rod_frame(const dbody_t *b, double *t, double *u, double *w)
+double rod_frame(const dbody_t *b, double *t, double *u, double *w)
 {
 	double e[3] = {0, 0, 0};
 	for (int i = 0; i < 3; i++) t[i] = b->c2[i] - b->c1[i];
@@ -248,6 +252,22 @@ static double rod_frame(const dbody_t *b, double *t, double *u, double *w)
 	return l;
 }
 
+/*
+長さ l を n 分割した i 番目の点。grade = 0 なら等間隔
+
+grade = 1 (磁性体) : 縁 (one なら終わりの側だけ、そうでなければ両側) から s の範囲で、間隔を縁からの距離の 1/3 乗で細かくする
+(直角の縁の面密度 r^-1/3 に合わせる)。s より内側は等間隔なので、長い棒の中央は粗くならない
+*/
+static double rod_pos(int grade, int i, int n, double l, double s, int one)
+{
+	if (!grade || (i <= 0) || (i >= n)) return l * i / n;
+	const double h = one ? l : (0.5 * l), c = fmin(s, h);
+	const int e = one || (2 * i > n);                       // 終わりの縁から測る
+	const double x = (one ? 1 : 2) * (h + (0.5 * c)) * (e ? (n - i) : i) / n;       // 縁から数えた (間隔で割った) 長さ
+	const double d = (x < 1.5 * c) ? (c * pow(x / (1.5 * c), 1.5)) : (x - (0.5 * c));
+	return e ? (l - d) : d;
+}
+
 // 円柱・円筒。周を n[1] 等分した角柱で、断面積が円と同じになる半径にする
 static void mesh_rod(struct dsurf_t *d, int ib, const dbody_t *b)
 {
@@ -260,7 +280,7 @@ static void mesh_rod(struct dsurf_t *d, int ib, const dbody_t *b)
 		const double a1 = af * j, a2 = af * ((j + 1) % nf);
 		double q[12];
 		for (int i = 0; i < nz; i++) {
-			const double z1 = l * i / nz, z2 = l * (i + 1) / nz;
+			const double z1 = rod_pos(b->grade, i, nz, l, b->r, 0), z2 = rod_pos(b->grade, i + 1, nz, l, b->r, 0);
 			rod_vert(b->c1, t, u, w, q, 0, ro, a1, z1);
 			rod_vert(b->c1, t, u, w, q, 1, ro, a2, z1);
 			rod_vert(b->c1, t, u, w, q, 2, ro, a2, z2);
@@ -274,7 +294,7 @@ static void mesh_rod(struct dsurf_t *d, int ib, const dbody_t *b)
 			add_panel(d, ib, 4, q);
 		}
 		for (int i = 0; i < nr; i++) {
-			const double r1 = ri + ((ro - ri) * i / nr), r2 = ri + ((ro - ri) * (i + 1) / nr);
+			const double r1 = ri + rod_pos(b->grade, i, nr, ro - ri, b->r, ri <= 0), r2 = ri + rod_pos(b->grade, i + 1, nr, ro - ri, b->r, ri <= 0);
 			const int nv = (r1 > 0) ? 4 : 3;
 			rod_vert(b->c1, t, u, w, q, 0, r2, a1, l);
 			rod_vert(b->c1, t, u, w, q, 1, r2, a2, l);
@@ -719,17 +739,17 @@ static int body_rel(const dbody_t *a, const dbody_t *b)
 }
 
 // 入れ子の親を決める。触れる・交差する・重複する物体は拒否する
-static int nest_bodies(const peec_t *p, struct dsurf_t *d)
+static int nest_bodies(struct dsurf_t *d)
 {
-	const int nb = p->ndbody;
+	const int nb = d->nb;
 	for (int b = 0; b < nb; b++) d->depth[b] = 0;
 	for (int ps = 0; ps < 2; ps++) {
 		for (int b = 0; b < nb; b++) d->parent[b] = -1;
 		for (int a = 0; a < nb; a++) {
 			for (int b = 0; b < a; b++) {
-				const int r = body_rel(&p->dbody[a], &p->dbody[b]), in = (r == 1) ? a : b, out = (r == 1) ? b : a;
+				const int r = body_rel(&d->body[a], &d->body[b]), in = (r == 1) ? a : b, out = (r == 1) ? b : a;
 				if (r < 0) {
-					printf("*** dball / drod #%d touches or crosses #%d (nest them or keep them apart)\n", a + 1, b + 1);
+					printf("*** %s #%d touches or crosses #%d (%s)\n", d->key, a + 1, b + 1, d->nest ? "nest them or keep them apart" : "keep them apart");
 					return 1;
 				}
 				if (r == 0) continue;
@@ -774,10 +794,10 @@ static int edge_hit(const seg_t *s, int k, const seg_t *t, const double *n, doub
 }
 
 // 元の形は離れていても、分割した多面体は表面の近くで食い違う。多面体の関係が元の形と違えば拒否する
-static int mesh_cross(const peec_t *p, const struct dsurf_t *d)
+static int mesh_cross(const struct dsurf_t *d)
 {
-	for (int a = 0; a < p->ndbody; a++) {
-		for (int b = 0; b < p->ndbody; b++) {
+	for (int a = 0; a < d->nb; a++) {
+		for (int b = 0; b < d->nb; b++) {
 			if (a == b) continue;
 			// a が b の中にあるべきか
 			int c = d->parent[a], bad = 0;
@@ -793,7 +813,7 @@ static int mesh_cross(const peec_t *p, const struct dsurf_t *d)
 				}
 				for (int j = d->first[b]; !bad && (j < d->first[b + 1]); j++) {
 					const seg_t *t = &d->pan[j];
-					const double *n = &d->pl[4 * j], tol = 1e-13 * (sqrt(dot(t->papex, t->papex)) + p->dbody[b].r);
+					const double *n = &d->pl[4 * j], tol = 1e-13 * (sqrt(dot(t->papex, t->papex)) + d->body[b].r);
 					double r[3];
 					for (int q = 0; q < 3; q++) r[q] = s->papex[q] - t->papex[q];
 					if (fabs(dot(r, n)) > rs + tol) continue;
@@ -801,12 +821,133 @@ static int mesh_cross(const peec_t *p, const struct dsurf_t *d)
 				}
 			}
 			if (bad) {
-				printf("*** dball / drod #%d and #%d : the meshed surfaces cross (refine or change the divisions; nested bodies fit best with the same ones)\n", a + 1, b + 1);
+				printf("*** %s #%d and #%d : the meshed surfaces cross (refine or change the divisions%s)\n", d->key, a + 1, b + 1, d->nest ? "; nested bodies fit best with the same ones" : "");
 				return 1;
 			}
 		}
 	}
 	return 0;
+}
+
+// セル s の中立面 (幅のないセルは線分) を q に、その単位法線を n に、面からの厚み (丸線は半径) を ht に入れる
+static void cell_face(const seg_t *s, seg_t *q, double *n, double *ht)
+{
+	double wv[3], w = s->wid;
+	*q = *s;
+	*ht = 0.5 * s->thick;
+	if (s->npv <= 0) {
+		memcpy(wv, s->wv, sizeof(wv));
+		if ((w <= 0) && (s->shape == SHAPE_ROUND)) *ht = s->radius;
+		else if (w <= 0) {
+			// 断面を分けない角線 : 幅方向は z x 軸 (軸が z と平行なら x)、wire.c と同じ
+			wv[0] = s->x1[1] - s->x2[1];
+			wv[1] = s->x2[0] - s->x1[0];
+			wv[2] = 0;
+			const double l = sqrt(dot(wv, wv));
+			for (int i = 0; i < 2; i++) wv[i] = (l < 1e-9 * s->len) ? ((i == 0) ? 1 : 0) : (wv[i] / l);
+			w = s->width;
+		}
+		q->npv = (w > 0) ? 4 : 2;
+		for (int i = 0; i < 3; i++) {
+			q->pv[i] = s->x1[i] - ((w > 0) ? (0.5 * w * wv[i]) : 0);
+			q->pv[3 + i] = s->x2[i] - ((w > 0) ? (0.5 * w * wv[i]) : 0);
+			q->pv[6 + i] = s->x2[i] + (0.5 * w * wv[i]);
+			q->pv[9 + i] = s->x1[i] + (0.5 * w * wv[i]);
+		}
+	}
+	n[0] = n[1] = n[2] = 0;
+	for (int i = 0; i < 3; i++) q->papex[i] = 0;
+	for (int k = 0; k < q->npv; k++) {
+		double u[3];
+		cross(&q->pv[3 * k], &q->pv[3 * ((k + 1) % q->npv)], u);
+		for (int i = 0; i < 3; i++) {
+			n[i] += u[i];
+			q->papex[i] += q->pv[(3 * k) + i] / q->npv;
+		}
+	}
+	const double a = sqrt(dot(n, n));
+	for (int i = 0; (a > 0) && (i < 3); i++) n[i] /= a;
+}
+
+// 点 x と cell_face() の面 (線分) の距離
+static double face_dist(const seg_t *q, const double *n, const double *x)
+{
+	double g = 1e300, r[3], h = 0;
+	int in = (q->npv > 2);
+	for (int k = 0; k < ((q->npv > 2) ? q->npv : 1); k++) {
+		const double *v = &q->pv[3 * k], *w = &q->pv[3 * ((k + 1) % q->npv)];
+		double e[3], c[3];
+		for (int i = 0; i < 3; i++) {
+			e[i] = w[i] - v[i];
+			r[i] = x[i] - v[i];
+		}
+		const double l2 = dot(e, e), t = (l2 > 0) ? fmin(1, fmax(0, dot(r, e) / l2)) : 0;
+		cross(e, r, c);
+		if (dot(c, n) < 0) in = 0;
+		if (k == 0) h = fabs(dot(r, n));
+		for (int i = 0; i < 3; i++) r[i] -= t * e[i];
+		g = fmin(g, sqrt(dot(r, r)));
+	}
+	return in ? h : g;
+}
+
+static double face_size(const seg_t *q)
+{
+	double g = 0;
+	for (int k = 0; k < q->npv; k++) {
+		double r[3];
+		for (int i = 0; i < 3; i++) r[i] = q->pv[(3 * k) + i] - q->papex[i];
+		g = fmax(g, sqrt(dot(r, r)));
+	}
+	return g;
+}
+
+/*
+導体のセル s が触れる (中にある) 物体の番号 (-1 = 無し)。元の形と、分割した多面体の両方で見る
+
+near : 面の近くにセルがあり、パネルが粗ければ 1 にする (パネルの重心からセルの中心線・中立面までの距離が、パネルの最も長い辺の DS_NEAR 倍未満)。
+skip (>= 0) の物体は見ない (物体どうしの近さを、パネルをセルとして調べるため)
+*/
+#define DS_NEAR 0.75
+int surf_touch(const struct dsurf_t *d, const seg_t *s, int skip, int *near)
+{
+	seg_t q;
+	double n[3], ht;
+	cell_face(s, &q, n, &ht);
+	const double rq = face_size(&q);
+	for (int b = 0; b < d->nb; b++) {
+		const dbody_t *e = &d->body[b];
+		if (b == skip) continue;
+		if (e->kind == DBODY_BALL) {
+			if (face_dist(&q, n, e->c1) <= (e->r + ht) * (1 + 1e-9)) return b;
+		}
+		else {
+			shape_t t;
+			rod_shape(e, &t);
+			if (seg_clear(&t, s->x1, s->x2, 0) <= ht + (1e-9 * shape_scale(&t))) return b;
+		}
+		for (int i = d->first[b]; i < d->first[b + 1]; i++) {
+			const seg_t *t = &d->pan[i];
+			const double *m = &d->pl[4 * i];
+			double r[3], el = 0;
+			for (int k = 0; k < 3; k++) r[k] = t->papex[k] - q.papex[k];
+			for (int k = 0; k < t->npv; k++) {
+				double u[3];
+				for (int c = 0; c < 3; c++) u[c] = t->pv[(3 * ((k + 1) % t->npv)) + c] - t->pv[(3 * k) + c];
+				el = fmax(el, sqrt(dot(u, u)));
+			}
+			if (sqrt(dot(r, r)) > rq + el + (2 * ht)) continue;       // パネルの重心から頂点までは el より短い
+			if (face_dist(&q, n, t->papex) < DS_NEAR * el) *near = 1;
+			const double tol = ht + (1e-12 * (rq + el));
+			for (int k = 0; k < ((q.npv > 2) ? q.npv : 1); k++) {
+				if (edge_hit(&q, k, t, m, tol)) return b;
+			}
+			for (int k = 0; (q.npv > 2) && (k < t->npv); k++) {
+				if (edge_hit(t, k, &q, n, tol)) return b;
+			}
+		}
+	}
+	return -1;
 }
 
 // ブリックは物体の外に置く (外にあればブリックの電荷セルは空気中の電荷と同じに扱える)。接するのはよい
@@ -852,57 +993,46 @@ static int brick_overlap(const peec_t *p)
 	return 0;
 }
 
-int dsurf_build(peec_t *p, FILE *fp_log)
+// 物体 nb 個の表面を分割する (dsurf.c と msurf.c で共通)。位置関係・多面体の交差も調べ、使えなければ理由を表示して NULL を返す
+struct dsurf_t *surf_mesh(const peec_t *p, const dbody_t *body, int nb, const char *key)
 {
 	struct dsurf_t *d = (struct dsurf_t *)calloc(1, sizeof(struct dsurf_t));
-	const int nh = p->nchg;
 	size_t mx = 0;
-	for (int b = 0; b < p->ndbody; b++) {
-		const int *n = p->dbody[b].n;
-		mx += (p->dbody[b].kind == DBODY_BALL) ? ((size_t)20 * n[0] * n[0]) : ((size_t)2 * n[1] * (n[0] + n[2]));
+	for (int b = 0; b < nb; b++) {
+		const int *n = body[b].n;
+		mx += (body[b].kind == DBODY_BALL) ? ((size_t)20 * n[0] * n[0]) : ((size_t)2 * n[1] * (n[0] + n[2]));
 	}
-	p->dsf = d;
-	if (d == NULL) return 1;
+	if (d == NULL) return NULL;
+	d->body = body;
+	d->nb = nb;
+	d->key = key;
+	d->nest = (body == p->dbody);
 	if (mx > DS_MAXPAN) {
-		printf("*** dball / drod : too many surface panels (%.0f > %d)\n", (double)mx, DS_MAXPAN);
-		return 1;
+		printf("*** %s : too many surface panels (%.0f > %d)\n", key, (double)mx, DS_MAXPAN);
+		goto fail;
 	}
 	d->pan = (seg_t *)malloc(mx * sizeof(seg_t));
 	d->in = (int *)malloc(mx * sizeof(int));
 	d->out = (int *)malloc(mx * sizeof(int));
-	d->poff = (int *)calloc((size_t)nh + 1, sizeof(int));
-	d->ie = (d_complex_t *)malloc((size_t)nh * sizeof(d_complex_t));
-	d->first = (int *)malloc((size_t)(p->ndbody + 1) * sizeof(int));
-	d->parent = (int *)malloc((size_t)p->ndbody * sizeof(int));
-	d->depth = (int *)malloc((size_t)p->ndbody * sizeof(int));
-	if ((d->pan == NULL) || (d->in == NULL) || (d->out == NULL) || (d->poff == NULL) || (d->ie == NULL)) return 1;
-	if ((d->first == NULL) || (d->parent == NULL) || (d->depth == NULL)) return 1;
-	if (nest_bodies(p, d)) return 1;
-	if (brick_overlap(p)) {
-		printf("%s\n", "*** dball / drod overlaps a dielectric brick");
-		return 1;
+	d->first = (int *)malloc((size_t)(nb + 1) * sizeof(int));
+	d->parent = (int *)malloc((size_t)nb * sizeof(int));
+	d->depth = (int *)malloc((size_t)nb * sizeof(int));
+	d->nv = (double *)calloc((size_t)3 * mx, sizeof(double));
+	d->pl = (double *)malloc((size_t)4 * mx * sizeof(double));
+	if ((d->pan == NULL) || (d->in == NULL) || (d->out == NULL) || (d->first == NULL) || (d->parent == NULL)
+	 || (d->depth == NULL) || (d->nv == NULL) || (d->pl == NULL)) {
+		printf("*** %s : malloc\n", key);
+		goto fail;
 	}
-	for (int b = 0; b < p->ndbody; b++) {
-		const dbody_t *e = &p->dbody[b];
-		const int k0 = d->np;
-		d->first[b] = k0;
-		if (e->kind == DBODY_BALL) mesh_ball(d, b, e);
-		else mesh_rod(d, b, e);
-		for (int k = k0; k < d->np; k++) {
-			d->out[k] = d->parent[b];
-			for (int q = 0; q < d->pan[k].npv; q++) {
-				if (above_planes(p, &d->pan[k].pv[3 * q])) continue;
-				printf("*** dball / drod #%d is below the ground plane\n", b + 1);
-				return 1;
-			}
-		}
+	if (nest_bodies(d)) goto fail;
+	for (int b = 0; b < nb; b++) {
+		d->first[b] = d->np;
+		if (body[b].kind == DBODY_BALL) mesh_ball(d, b, &body[b]);
+		else mesh_rod(d, b, &body[b]);
+		for (int k = d->first[b]; k < d->np; k++) d->out[k] = d->parent[b];
 	}
-	const int np = d->np;
-	d->first[p->ndbody] = np;
-	d->nv = (double *)calloc((size_t)3 * np, sizeof(double));
-	d->pl = (double *)malloc((size_t)4 * np * sizeof(double));
-	if ((d->nv == NULL) || (d->pl == NULL)) return 1;
-	for (int i = 0; i < np; i++) {
+	d->first[nb] = d->np;
+	for (int i = 0; i < d->np; i++) {
 		const seg_t *s = &d->pan[i];
 		for (int k = 0; k < s->npv; k++) {
 			double u[3];
@@ -913,7 +1043,48 @@ int dsurf_build(peec_t *p, FILE *fp_log)
 		for (int c = 0; c < 3; c++) d->pl[(4 * i) + c] = d->nv[(3 * i) + c] / a;
 		d->pl[(4 * i) + 3] = surf_tol(p, s->wid) + (4e-15 * sqrt(dot(s->papex, s->papex)));
 	}
-	if (mesh_cross(p, d)) return 1;
+	if (!mesh_cross(d)) return d;
+fail:
+	dsurf_free(d);
+	return NULL;
+}
+
+// surf_mesh() の表面パネル (物体 b の分は first[b] .. first[b + 1] - 1)
+const seg_t *surf_panels(const struct dsurf_t *d, const int **first)
+{
+	*first = d->first;
+	return d->pan;
+}
+
+int surf_nested(const struct dsurf_t *d)
+{
+	for (int b = 0; b < d->nb; b++) {
+		if (d->parent[b] >= 0) return 1;
+	}
+	return 0;
+}
+
+int dsurf_build(peec_t *p, FILE *fp_log)
+{
+	const int nh = p->nchg;
+	struct dsurf_t *d = surf_mesh(p, p->dbody, p->ndbody, "dball / drod");
+	p->dsf = d;
+	if (d == NULL) return 1;
+	const int np = d->np;
+	if (brick_overlap(p)) {
+		printf("%s\n", "*** dball / drod overlaps a dielectric brick");
+		return 1;
+	}
+	for (int k = 0; k < np; k++) {
+		for (int q = 0; q < d->pan[k].npv; q++) {
+			if (above_planes(p, &d->pan[k].pv[3 * q])) continue;
+			printf("*** dball / drod #%d is below the ground plane\n", d->in[k] + 1);
+			return 1;
+		}
+	}
+	d->poff = (int *)calloc((size_t)nh + 1, sizeof(int));
+	d->ie = (d_complex_t *)malloc((size_t)nh * sizeof(d_complex_t));
+	if ((d->poff == NULL) || (d->ie == NULL)) return 1;
 	d->odd = (double *)calloc((size_t)np * np, sizeof(double));
 	const int nm = p->ndbody + 1;
 	double **col = (double **)calloc((size_t)nh, sizeof(double *));      // セルごとの (割合 [nm]、列 [nm x np])
