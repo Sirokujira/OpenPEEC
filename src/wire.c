@@ -12,6 +12,8 @@ wire.c
                         の帯 (一般四辺形)、電荷セルは格子点まわりの双対
                         多角形 (辺中点とセル中心を巡る環)。どちらも面を
                         重複なく張り、矩形格子では plate のセルに一致する。
+- 地板の面に載ったブリックの節点は接地 (ノード 0) とし、面上の電荷セルと面に
+  沿う枝は作らない。面内に寝た面導体は地板の一部とみなす (gp_on / ground_id)。
 - node = で束縛された座標を種として、端点/格子点/メッシュ頂点を nodetol
   以内で照合し、一致しない点には maxid+1 から決定的に自動採番する
   (ファイル記載順)。
@@ -49,6 +51,7 @@ static int find_gnode(const peec_t *p, const double *x)
 static void add_gnode(peec_t *p, int id, const double *x)
 {
 	p->gid[p->ngnode] = id;
+	p->guse[p->ngnode] = 0;
 	for (int k = 0; k < 3; k++) {
 		p->gxyz[3 * p->ngnode + k] = x[k];
 	}
@@ -59,12 +62,119 @@ static void add_gnode(peec_t *p, int id, const double *x)
 static int node_at(peec_t *p, const double *x, int *autoid)
 {
 	const int found = find_gnode(p, x);
-	if (found >= 0) return p->gid[found];
+	if (found >= 0) {
+		p->guse[found] = 1;
+		return p->gid[found];
+	}
 
 	const int id = ++(*autoid);
 	add_gnode(p, id, x);
+	p->guse[p->ngnode - 1] = 1;
 
 	return id;
+}
+
+// 点 x が載っている地板の集合 (ビット k = 面 k、平行な 2 枚目はビット 3)。
+// 特異になるのは鏡像と重なるときだけなので、見るのは座標の丸めだけ : nodetol を大きくしても、浮いた導体は接地しない
+static int gp_on(const peec_t *p, const double *x)
+{
+	const double tol = fmin(p->nodetol, 1e-8);
+	int m = 0;
+	if (!p->gp) return 0;
+	for (int k = 0; k < p->ngp; k++) {
+		const double h = x[p->gpax[k]] - p->gpc[k];
+		if (fabs(h) <= tol) m |= 1 << k;
+		if ((k == p->gppair) && (fabs(h - p->gpd) <= tol)) m |= 8;
+	}
+	for (int k = 0; (p->ngimg > 0) && (k < p->ngo); k++) {
+		if (fabs(dotn(p->gon[k], x) - p->gon[k][3]) <= tol) m |= 1 << k;
+	}
+	return m;
+}
+
+static void sub_id(int *id, int from)
+{
+	if (*id == from) *id = 0;
+}
+
+// 節点 id を接地する : 素子・ポート・作成済みのセルが指す id を 0 に書き換える
+static void ground_id(peec_t *p, int id, FILE *fp_log)
+{
+	if (id == 0) return;
+	if (id <= p->maxid) fprintf(fp_log, "node %d is on the ground plane : connected to node 0\n", id);
+	for (int i = 0; i < p->nres; i++) {
+		sub_id(&p->res[i].n1, id);
+		sub_id(&p->res[i].n2, id);
+	}
+	for (int i = 0; i < p->ncap; i++) {
+		sub_id(&p->cap[i].n1, id);
+		sub_id(&p->cap[i].n2, id);
+	}
+	for (int i = 0; i < p->nind; i++) {
+		sub_id(&p->ind[i].n1, id);
+		sub_id(&p->ind[i].n2, id);
+	}
+	for (int i = 0; i < p->nsrc; i++) {
+		sub_id(&p->src[i].n1, id);
+		sub_id(&p->src[i].n2, id);
+	}
+	for (int i = 0; i < p->ntl; i++) {
+		sub_id(&p->tl[i].n1, id);
+		sub_id(&p->tl[i].n2, id);
+		sub_id(&p->tl[i].n3, id);
+		sub_id(&p->tl[i].n4, id);
+	}
+	for (int b = 0; b < p->nsb; b++) {
+		for (int i = 0; i < 2 * p->sb[b].np; i++) sub_id(&p->sb[b].node[i], id);
+	}
+	for (int b = 0; b < p->nml; b++) {
+		for (int i = 0; i < (2 * p->ml[b].n) + 2; i++) sub_id(&p->ml[b].node[i], id);
+	}
+	for (int i = 0; i < p->nport; i++) {
+		sub_id(&p->port[i].n1, id);
+		sub_id(&p->port[i].n2, id);
+	}
+	for (int i = 0; i < p->nseg; i++) {
+		sub_id(&p->seg[i].n1, id);
+		sub_id(&p->seg[i].n2, id);
+	}
+	for (int i = 0; i < p->nchg; i++) sub_id(&p->chgnode[i], id);
+	for (int i = 0; i < p->ngnode; i++) sub_id(&p->gid[i], id);
+}
+
+// 節点 id がポート・電源で地板 (ノード 0) と結ばれた給電点か : 接地すると給電が短絡されるので残す
+static int fed(const peec_t *p, int id)
+{
+	for (int i = 0; i < p->nport; i++) {
+		if (((p->port[i].n1 == id) && (p->port[i].n2 == 0)) || ((p->port[i].n2 == id) && (p->port[i].n1 == 0))) return 1;
+	}
+	for (int i = 0; i < p->nsrc; i++) {
+		if (((p->src[i].n1 == id) && (p->src[i].n2 == 0)) || ((p->src[i].n2 == id) && (p->src[i].n1 == 0))) return 1;
+	}
+	return 0;
+}
+
+// 面導体の格子点 x が地板の面内 (容量性 PEEC のときだけ使う) : そこにある節点を接地して 0 を返す
+static int ground_at(peec_t *p, const double *x, FILE *fp_log)
+{
+	const int g = find_gnode(p, x);
+	if (g < 0) add_gnode(p, 0, x);
+	else if (!fed(p, p->gid[g])) ground_id(p, p->gid[g], fp_log);
+	return 0;
+}
+
+// 地板に載ったブリックの格子点 x : 導体が使っている節点 (地板とのすき間の給電点など) はそのまま残す
+static int diel_ground(peec_t *p, const double *x, FILE *fp_log)
+{
+	const int g = find_gnode(p, x);
+	const int id = (g >= 0) ? p->gid[g] : 0;
+	if (id == 0) return 0;
+	int cond = fed(p, id);
+	for (int i = 0; (i < p->nseg) && !cond; i++) {
+		cond = !p->seg[i].diel && ((p->seg[i].n1 == id) || (p->seg[i].n2 == id));
+	}
+	if (!cond) ground_id(p, id, fp_log);
+	return 0;
 }
 
 // 誘電体の体積セル (枝) を追加する。断面 wid x thk、横方向 wv。
@@ -402,31 +512,32 @@ int wire_build(peec_t *p, FILE *fp_log)
 	if ((p->nwire <= 0) && (p->nplate <= 0) && (p->npanel <= 0) && (p->ndiel <= 0)) return 0;
 
 	// 上限の見積り
-	int npoint = p->nnodexyz;
-	int nseg = 0;
-	int nchg = 0;
+	// (個々の分割数が上限内でも積は int をあふれるので double で数える)
+	double npoint = p->nnodexyz;
+	double nseg = 0;
+	double nchg = 0;
 	for (int i = 0; i < p->nwire; i++) {
 		const wire_t *w = &p->wire[i];
 		// 丸線の断面分割は n x n 格子の部分集合なので n^2 を上限にする
-		const int nsub = (w->shape == SHAPE_BAR)
-			? (((w->ndivw > 1) ? w->ndivw : 1) * ((w->ndivt > 1) ? w->ndivt : 1))
-			: ((w->ndivw > 1) ? (w->ndivw * w->ndivw) : 1);
-		npoint += w->ndiv + 1;
+		const double nsub = (w->shape == SHAPE_BAR)
+			? (((w->ndivw > 1) ? (double)w->ndivw : 1) * ((w->ndivt > 1) ? w->ndivt : 1))
+			: ((w->ndivw > 1) ? ((double)w->ndivw * w->ndivw) : 1);
+		npoint += w->ndiv + 1.0;
 		nseg += w->ndiv * nsub;
-		nchg += 2 * w->ndiv;
+		nchg += 2.0 * w->ndiv;
 	}
 	for (int i = 0; i < p->nplate; i++) {
-		const int na = p->plate[i].ndiva;
-		const int nb = p->plate[i].ndivb;
-		const int nt = (p->plate[i].ndivt > 1) ? p->plate[i].ndivt : 1;
+		const double na = p->plate[i].ndiva;
+		const double nb = p->plate[i].ndivb;
+		const double nt = (p->plate[i].ndivt > 1) ? p->plate[i].ndivt : 1;
 		npoint += (na + 1) * (nb + 1);
 		nseg += nt * ((na * (nb + 1)) + ((na + 1) * nb));
 		nchg += (na + 1) * (nb + 1);
 	}
 	for (int i = 0; i < p->npanel; i++) {
-		const int na = p->panel[i].ndiva;
-		const int nb = p->panel[i].ndivb;
-		const int nt = (p->panel[i].ndivt > 1) ? p->panel[i].ndivt : 1;
+		const double na = p->panel[i].ndiva;
+		const double nb = p->panel[i].ndivb;
+		const double nt = (p->panel[i].ndivt > 1) ? p->panel[i].ndivt : 1;
 		if (p->panel[i].kind == PANEL_QUAD) {
 			npoint += (na + 1) * (nb + 1);
 			nseg += nt * ((na * (nb + 1)) + ((na + 1) * nb));
@@ -439,20 +550,25 @@ int wire_build(peec_t *p, FILE *fp_log)
 		}
 	}
 	for (int i = 0; i < p->ndiel; i++) {
-		const int na = p->diel[i].ndiva;
-		const int nb = p->diel[i].ndivb;
-		const int nt = p->diel[i].ndivt;
+		const double na = p->diel[i].ndiva;
+		const double nb = p->diel[i].ndivb;
+		const double nt = p->diel[i].ndivt;
 		npoint += (na + 1) * (nb + 1) * (nt + 1);
 		nseg += (na * (nb + 1) * (nt + 1)) + ((na + 1) * nb * (nt + 1))
 		      + ((na + 1) * (nb + 1) * nt);
 		nchg += (na + 1) * (nb + 1) * (nt + 1);
 	}
+	if ((npoint > MAXCELL) || (nseg > MAXCELL) || (nchg > MAXCELL)) {
+		printf("*** too many cells (%.3g nodes, %.3g current cells, %.3g charge cells)\n", npoint, nseg, nchg);
+		return 1;
+	}
 	p->gid = (int *)malloc((size_t)npoint * sizeof(int));
+	p->guse = (char *)malloc((size_t)npoint * sizeof(char));
 	p->gxyz = (double *)malloc((size_t)npoint * 3 * sizeof(double));
 	p->seg = (seg_t *)malloc((size_t)nseg * sizeof(seg_t));
 	p->chg = (seg_t *)malloc((size_t)nchg * sizeof(seg_t));
 	p->chgnode = (int *)malloc((size_t)nchg * sizeof(int));
-	if ((p->gid == NULL) || (p->gxyz == NULL) || (p->seg == NULL)
+	if ((p->gid == NULL) || (p->guse == NULL) || (p->gxyz == NULL) || (p->seg == NULL)
 	 || (p->chg == NULL) || (p->chgnode == NULL)) {
 		printf("%s\n", "*** memory allocation error (geometry)");
 		return 1;
@@ -656,6 +772,8 @@ int wire_build(peec_t *p, FILE *fp_log)
 		double *xa = (double *)malloc((size_t)(na + 1) * sizeof(double));
 		double *xb = (double *)malloc((size_t)(nb + 1) * sizeof(double));
 		int *nid = (int *)malloc((size_t)(na + 1) * (nb + 1) * sizeof(int));
+		// 地板の面内に寝た板 (容量性 PEEC では P が特異になる) は地板の一部とする
+		int flat = p->capacitance && (pl->ndivt <= 1);
 		if ((xa == NULL) || (xb == NULL) || (nid == NULL)) {
 			printf("%s\n", "*** memory allocation error (plate)");
 			free(xa); free(xb); free(nid);
@@ -668,6 +786,13 @@ int wire_build(peec_t *p, FILE *fp_log)
 			xb[ib] = p->grading ? (0.5 * lb * (1 - cos(PI * ib / nb))) : (ib * hb);
 		}
 
+		for (int k = 0, m = 15; flat && (k < 4); k++) {
+			double x[3];
+			for (int c = 0; c < 3; c++) x[c] = pl->org[c] + ((k & 1) * pl->ea[c]) + ((k >> 1) * pl->eb[c]);
+			m &= gp_on(p, x);
+			flat = (m != 0);
+		}
+
 		// 格子点のノード id (行優先 [ia*(nb+1)+ib])
 		for (int ia = 0; ia <= na; ia++) {
 			for (int ib = 0; ib <= nb; ib++) {
@@ -675,8 +800,15 @@ int wire_build(peec_t *p, FILE *fp_log)
 				for (int c = 0; c < 3; c++) {
 					x[c] = pl->org[c] + (xa[ia] * ta[c]) + (xb[ib] * tb[c]);
 				}
-				nid[(ia * (nb + 1)) + ib] = node_at(p, x, &autoid);
+				nid[(ia * (nb + 1)) + ib] = flat ? ground_at(p, x, fp_log) : node_at(p, x, &autoid);
 			}
+		}
+		if (flat) {
+			fprintf(fp_log, "*** warning : plate #%d lies in the ground plane and is treated as part of it (node 0, no cells)\n", i + 1);
+			free(xa);
+			free(xb);
+			free(nid);
+			continue;
 		}
 
 		// 電流セルの雛形 (面導体は厚さ thick、幅はセルごとに決まる)
@@ -774,6 +906,27 @@ int wire_build(peec_t *p, FILE *fp_log)
 		const panel_t *pa = &p->panel[ip];
 		const int na = pa->ndiva;
 		const int nb = pa->ndivb;
+
+		// 地板の面内に寝たパネル (plate と同じ扱い)
+		int flat = (p->capacitance && (pa->ndivt <= 1)) ? 15 : 0;
+		for (int i = 0; flat && (i <= na); i++) {
+			for (int j = 0; flat && (j <= nb); j++) {
+				double x[3];
+				panel_node(pa, i, j, x);
+				flat &= gp_on(p, x);
+			}
+		}
+		if (flat) {
+			for (int i = 0; i <= na; i++) {
+				for (int j = 0; j <= nb; j++) {
+					double x[3];
+					panel_node(pa, i, j, x);
+					ground_at(p, x, fp_log);
+				}
+			}
+			fprintf(fp_log, "*** warning : panel #%d (quad / disk) lies in the ground plane and is treated as part of it (node 0, no cells)\n", ip + 1);
+			continue;
+		}
 
 		if (pa->kind == PANEL_QUAD) {
 			int *nid = (int *)malloc((size_t)(na + 1) * (nb + 1) * sizeof(int));
@@ -887,6 +1040,10 @@ int wire_build(peec_t *p, FILE *fp_log)
 	// t 面上) を束縛電荷セルとして電位係数に参加させる (内部ノードの
 	// 束縛電荷は一様場でほぼ 0 なので、面パネル近似は表面電荷が支配的な
 	// 配置で正確)。
+	const int ncond = p->ngnode;                  // ここまでの節点のうち gcond が立つものが導体の節点
+	char *gcond = (char *)malloc((size_t)ncond + 1);
+	if (gcond == NULL) return 1;
+	if (ncond > 0) memcpy(gcond, p->guse, (size_t)ncond);
 	for (int idl = 0; idl < p->ndiel; idl++) {
 		const diel_t *dl = &p->diel[idl];
 		const int na = dl->ndiva;
@@ -906,12 +1063,20 @@ int wire_build(peec_t *p, FILE *fp_log)
 		nv[1] = (ta[2] * tb[0]) - (ta[0] * tb[2]);
 		nv[2] = (ta[0] * tb[1]) - (ta[1] * tb[0]);
 
+		// 地板に載った節点 (gon != 0) は電位 0。鏡像と合わせた構造は面について奇対称なので、
+		// 面上の節点の束縛電荷と面に沿う分極電流は 0 : そのセルは作らない (作ると、面内の
+		// 電荷セルは自分の鏡像と打ち消し合って P が特異になる)。鏡像を陽に置いた格子と厳密に一致する。
 		int *nid = (int *)malloc((size_t)(na + 1) * (nb + 1) * (nt + 1) * sizeof(int));
-		if (nid == NULL) {
+		int *gon = (int *)malloc((size_t)(na + 1) * (nb + 1) * (nt + 1) * sizeof(int));
+		if ((nid == NULL) || (gon == NULL)) {
+			free(nid);
+			free(gcond);
+			free(gon);
 			printf("%s\n", "*** memory allocation error (dielectric)");
 			return 1;
 		}
 #define DNID(ia, ib, it) nid[((((ia) * (nb + 1)) + (ib)) * (nt + 1)) + (it)]
+#define DGON(ia, ib, it) gon[((((ia) * (nb + 1)) + (ib)) * (nt + 1)) + (it)]
 		for (int ia = 0; ia <= na; ia++) {
 		for (int ib = 0; ib <= nb; ib++) {
 			for (int it = 0; it <= nt; it++) {
@@ -920,7 +1085,8 @@ int wire_build(peec_t *p, FILE *fp_log)
 					x[c] = dl->org[c] + (ia * ha * ta[c]) + (ib * hb * tb[c])
 					     + (it * ht * nv[c]);
 				}
-				DNID(ia, ib, it) = node_at(p, x, &autoid);
+				DGON(ia, ib, it) = gp_on(p, x);
+				DNID(ia, ib, it) = DGON(ia, ib, it) ? diel_ground(p, x, fp_log) : node_at(p, x, &autoid);
 			}
 		}
 		}
@@ -933,6 +1099,7 @@ int wire_build(peec_t *p, FILE *fp_log)
 			const double wt = dualw(it, nt, ht);
 			const double ot = dualo(it, nt, ht);
 			for (int k = 0; k < na; k++) {
+				if (DGON(k, ib, it) & DGON(k + 1, ib, it)) continue;
 				double x1[3], x2[3];
 				for (int c = 0; c < 3; c++) {
 					const double base = dl->org[c] + (((ib * hb) + ob) * tb[c])
@@ -953,6 +1120,7 @@ int wire_build(peec_t *p, FILE *fp_log)
 			const double wt = dualw(it, nt, ht);
 			const double ot = dualo(it, nt, ht);
 			for (int k = 0; k < nb; k++) {
+				if (DGON(ia, k, it) & DGON(ia, k + 1, it)) continue;
 				double x1[3], x2[3];
 				for (int c = 0; c < 3; c++) {
 					const double base = dl->org[c] + (((ia * ha) + oa) * ta[c])
@@ -973,6 +1141,7 @@ int wire_build(peec_t *p, FILE *fp_log)
 			const double wb = dualw(ib, nb, hb);
 			const double ob = dualo(ib, nb, hb);
 			for (int k = 0; k < nt; k++) {
+				if (DGON(ia, ib, k) & DGON(ia, ib, k + 1)) continue;
 				double x1[3], x2[3];
 				for (int c = 0; c < 3; c++) {
 					const double base = dl->org[c] + (((ia * ha) + oa) * ta[c])
@@ -998,6 +1167,13 @@ int wire_build(peec_t *p, FILE *fp_log)
 			const double wb = dualw(ib, nb, hb);
 			const double ob = dualo(ib, nb, hb);
 			for (int it = 0; it <= nt; it++) {
+				if (DGON(ia, ib, it)) continue;
+				// 導体の節点の電荷は導体のセルだけに置く。ブリックの大きなセルにもばらまくと、εr -> 1 でも
+				// 導体だけの値に戻らない (線が貫くと、分割するほど外れる)
+				double x[3];
+				for (int c = 0; c < 3; c++) x[c] = dl->org[c] + (ia * ha * ta[c]) + (ib * hb * tb[c]) + (it * ht * nv[c]);
+				const int g = find_gnode(p, x);
+				if ((g >= 0) && (g < ncond) && gcond[g]) continue;
 				double x1[3], x2[3];
 				for (int c = 0; c < 3; c++) {
 					const double c0 = dl->org[c] + (((ia * ha) + oa) * ta[c])
@@ -1010,15 +1186,45 @@ int wire_build(peec_t *p, FILE *fp_log)
 		}
 		}
 #undef DNID
+#undef DGON
 		free(nid);
+		free(gon);
+	}
+	free(gcond);
+
+	// 両端が同じ節点に併合されたセルは短絡され、R も L も黙って失われる
+	// (2 nodetol より長いセルの両端が同じ番号なのは、両端を接地した導体などの正しい入力)
+	for (int i = 0; i < p->nseg; i++) {
+		const seg_t *s = &p->seg[i];
+		if ((s->n1 != s->n2) || (s->len > 2 * p->nodetol)) continue;
+		for (int k = 0; k < 2; k++) {
+			fprintf(k ? fp_log : stdout, "*** the %.3e m long cell at (%.6g, %.6g, %.6g) is shorted : both ends merge into node %d (nodetol = %g)\n",
+				s->len, s->x1[0], s->x1[1], s->x1[2], s->n1, p->nodetol);
+		}
+		return 1;
+	}
+
+	for (int i = 0; i < p->nport; i++) {
+		if (p->port[i].n1 != p->port[i].n2) continue;
+		printf("*** port #%d is shorted : both terminals are on the ground plane\n", i + 1);
+		return 1;
 	}
 
 	p->maxid = autoid;
+	if (p->nseg == 0) p->compress = 0;            // 導体が全部地板の面内 : 圧縮するセルが無い
 
 	// 地板 (groundplane) : すべてのセルが各地板の + 側 (x_a >= c) にあること。
 	// 鏡像法は導体側の空間 (面 1 枚で半空間、2 枚で 1/4、3 枚で 1/8) でのみ
 	// 有効なので、はみ出す導体はエラーにする。
 	if (p->gp) {
+		// 面内に寝た線導体は自分の鏡像と打ち消し合う (P が特異)
+		for (int i = 0; p->capacitance && (i < p->nchg); i++) {
+			const seg_t *s = &p->chg[i];
+			if ((s->npv > 0) || (s->wid > 0) || !(gp_on(p, s->x1) & gp_on(p, s->x2))) continue;
+			printf("*** groundplane : a wire / bar runs in the ground plane at (%g, %g, %g) (raise its axis above the plane)\n",
+				s->x1[0], s->x1[1], s->x1[2]);
+			return 1;
+		}
 		// side = 1 は平行な 2 枚目の面 (符号を反転して同じ判定に掛ける)
 		for (int ks = 0; ks < 2 * p->ngp; ks++) {
 			const int k = ks / 2, side = ks % 2;

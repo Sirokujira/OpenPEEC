@@ -101,6 +101,9 @@ double rect_potential(const seg_t *s, const double *pt)
 */
 double ribbon_static(const seg_t *s1, const seg_t *s2, int nsub, int nq)
 {
+	// 内側は幅のあるセル (細線を内側にすると 0/0 になる。結果はセルの順序によらない)
+	if (!(s2->wid > 0) && (s1->wid > 0)) return ribbon_static(s2, s1, nsub, nq);
+
 	const double *xg = (nq >= 8) ? xg8 : (nq >= 4) ? xg4 : xg2;
 	const double *wg = (nq >= 8) ? wg8 : (nq >= 4) ? wg4 : wg2;
 	const int n = (nq >= 8) ? 8 : (nq >= 4) ? 4 : 2;

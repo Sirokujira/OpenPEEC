@@ -97,7 +97,7 @@ static int scan_numbers(char *s, double **v, int *nv, int *cv)
 		if (*p == '\0') break;
 		char *endp = NULL;
 		const double x = strtod(p, &endp);
-		if ((endp == p) || (*endp && !isspace((unsigned char)*endp))) return 1;
+		if ((endp == p) || (*endp && !isspace((unsigned char)*endp)) || !isfinite(x)) return 1;
 		if (*nv >= *cv) {
 			*cv = *cv ? (2 * *cv) : 1024;
 			*v = (double *)realloc(*v, (size_t)*cv * sizeof(double));
@@ -106,6 +106,13 @@ static int scan_numbers(char *s, double **v, int *nv, int *cv)
 		p = endp;
 	}
 	return 0;
+}
+
+// キーワードの引数が 1 個の非負整数でなければ 1
+static int arg_int(char *arg, int *v)
+{
+	char *tok[2];
+	return (tokenize(arg, " \t", tok, 2) != 1) || !str_int(tok[0], v) || (*v < 0);
 }
 
 // ファイル名の拡張子 .sNp / .yNp / .zNp / .hNp / .gNp の N (無ければ 0)
@@ -117,7 +124,7 @@ static int ext_ports(const char *fn)
 	if ((c != 's') && (c != 'y') && (c != 'z') && (c != 'h') && (c != 'g')) return 0;
 	const char *q = dot + 2;
 	int n = 0, nd = 0;
-	while (isdigit((unsigned char)*q)) {
+	while (isdigit((unsigned char)*q) && (nd < 9)) {
 		n = (10 * n) + (*q - '0');
 		q++;
 		nd++;
@@ -248,6 +255,7 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 				seenopt = 1;
 				char *tok[16];
 				const int nt = tokenize(p + 1, " \t", tok, 16);
+				if (nt == 16) err = "too many tokens in the option line";
 				for (int i = 0; (i < nt) && (err == NULL); i++) {
 					if (ieq(tok[i], "Hz")) unit = 1;
 					else if (ieq(tok[i], "kHz")) unit = 1e3;
@@ -262,8 +270,7 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 					else if (ieq(tok[i], "DB")) fmt = 1;
 					else if (ieq(tok[i], "RI")) fmt = 2;
 					else if (ieq(tok[i], "R") && (i + 1 < nt)) {
-						rdef = atof(tok[++i]);
-						if (!(rdef > 0)) err = "reference resistance must be positive";
+						if (!str_real(tok[++i], &rdef) || !(rdef > 0)) err = "reference resistance must be positive";
 					}
 					else err = "unknown token in the option line";
 				}
@@ -274,19 +281,23 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 			char *close = strchr(p, ']');
 			char *arg = (close != NULL) ? (close + 1) : p;
 			if (ihead(p, "[Version]")) {
-				if (atof(arg) < 2) err = "unsupported [Version]";
+				if (!(atof(arg) >= 2)) err = "unsupported [Version]";
 				v2 = 1;
 			}
-			else if (ihead(p, "[Number of Ports]")) nports2 = atoi(arg);
+			else if (ihead(p, "[Number of Ports]")) {
+				if (arg_int(arg, &nports2)) err = "invalid [Number of Ports]";
+			}
 			else if (ihead(p, "[Two-Port Data Order]")) {
 				char *tok[4];
 				const int nt = tokenize(arg, " \t", tok, 4);
 				hasorder = 1;
-				if ((nt >= 1) && !strcmp(tok[0], "12_21")) order = 1;
-				else if ((nt >= 1) && !strcmp(tok[0], "21_12")) order = 0;
+				if ((nt == 1) && !strcmp(tok[0], "12_21")) order = 1;
+				else if ((nt == 1) && !strcmp(tok[0], "21_12")) order = 0;
 				else err = "invalid [Two-Port Data Order]";
 			}
-			else if (ihead(p, "[Number of Frequencies]")) nfreq2 = atoi(arg);
+			else if (ihead(p, "[Number of Frequencies]")) {
+				if (arg_int(arg, &nfreq2)) err = "invalid [Number of Frequencies]";
+			}
 			else if (ihead(p, "[Number of Noise Frequencies]")) { }
 			else if (ihead(p, "[Reference]")) {
 				refopen = 1;
@@ -295,9 +306,9 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 			else if (ihead(p, "[Matrix Format]")) {
 				char *tok[4];
 				const int nt = tokenize(arg, " \t", tok, 4);
-				if ((nt >= 1) && ieq(tok[0], "Full")) mform = 0;
-				else if ((nt >= 1) && ieq(tok[0], "Lower")) mform = 1;
-				else if ((nt >= 1) && ieq(tok[0], "Upper")) mform = 2;
+				if ((nt == 1) && ieq(tok[0], "Full")) mform = 0;
+				else if ((nt == 1) && ieq(tok[0], "Lower")) mform = 1;
+				else if ((nt == 1) && ieq(tok[0], "Upper")) mform = 2;
 				else err = "invalid [Matrix Format]";
 			}
 			else if (ihead(p, "[Mixed-Mode Order]")) {
@@ -421,6 +432,7 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 				sv = d_rmul(scale, sv);
 				// H / G (1.1) : 11 と 22 だけ規格化されている (H : 11 が Ω、22 が S。G は逆)
 				if ((ptype >= 3) && !v2 && (i == j)) sv = d_rmul(((ptype == 3) == (i == 0)) ? rdef : (1 / rdef), sv);
+				if (!isfinite(sv.r) || !isfinite(sv.i) || !isfinite(b->freq[k])) err = "non-finite data";
 				b->s[((size_t)k * np + i) * np + j] = sv;
 				// Lower / Upper は対称に埋める
 				if (mform != 0) b->s[((size_t)k * np + j) * np + i] = sv;

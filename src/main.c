@@ -11,21 +11,20 @@ OpenPEEC Version 1.0.0
 #include <omp.h>
 #endif
 
-static void args(int, char *[], int *, char []);
+static const char *args(int, char *[], int *);
 static void monitor(FILE *fp, const char *str);
 static double walltime(void);
 
 int main(int argc, char *argv[])
 {
 	const char errfmt[] = "*** file %s open error.\n";
-	char str[BUFSIZ];
+	char str[8192];               // BUFSIZ は MSVC で 512 (8 導体の行列の行が入らない)
 	FILE *fp_in = NULL, *fp_log = NULL;
 	peec_t peec;
 
 	// arguments
 	int nthread = 1;
-	char fn_in[BUFSIZ] = "";
-	args(argc, argv, &nthread, fn_in);
+	const char *fn_in = args(argc, argv, &nthread);
 
 	// set number of threads
 #ifdef _OPENMP
@@ -59,7 +58,7 @@ int main(int argc, char *argv[])
 	monitor(fp_log, str);
 
 	// input
-	if (input_data(fp_in, &peec)) {
+	if (input_data(fp_in, fp_log, &peec)) {
 		fprintf(fp_log, "%s\n", "*** input data error");
 		peec_free(&peec);
 		fclose(fp_log);
@@ -107,10 +106,23 @@ int main(int argc, char *argv[])
 		fclose(fp_log);
 		exit(1);
 	}
+	// 導体形状が無ければ遠方界・近傍界・分布は書けない (ログのファイル名の一覧も揃える)
+	if ((peec.nseg <= 0) && ((peec.ffnth > 0) || (peec.nnf > 0) || peec.dist)) {
+		snprintf(str, sizeof(str), "%s", "*** warning : farfield / nearfield / distribution need conductor geometry, ignored");
+		monitor(fp_log, str);
+		peec.ffnth = peec.nnf = peec.dist = 0;
+	}
 	// 準静的な部分要素をここで 1 回作る (容量セル数は MNA 番号付けに必要)。
 	// 遅延ありのときは solve() が周波数ごとに作り直す。
 	// compression = 1 は密な Lp を作らない (H 行列は solve() が組む)。
 	if (!peec.compress) {
+		if ((peec.nseg > 0) &&
+		    ((peec.lp = (d_complex_t *)malloc((size_t)peec.nseg * peec.nseg * sizeof(d_complex_t))) == NULL)) {
+			printf("*** memory allocation error (partial inductance, %d cells)\n", peec.nseg);
+			peec_free(&peec);
+			fclose(fp_log);
+			exit(1);
+		}
 		lp_fill(&peec, 0, fp_log);
 	}
 	if (pot_fill(&peec, 0, fp_log) || basis_fill(&peec, 0, fp_log)) {
@@ -232,8 +244,9 @@ int main(int argc, char *argv[])
 }
 
 
-static void args(int argc, char *argv[], int *nthread, char fn_in[])
+static const char *args(int argc, char *argv[], int *nthread)
 {
+	const char *fn_in = NULL;
 	const char usage[] = "Usage : peec [-n <thread>] <datafile>";
 
 	if (argc < 2) {
@@ -245,7 +258,10 @@ static void args(int argc, char *argv[], int *nthread, char fn_in[])
 		++argv;
 		if (!strcmp(*argv, "-n")) {
 			if (--argc) {
-				*nthread = atoi(*++argv);
+				if (!str_int(*++argv, nthread) || (*nthread > 1024)) {
+					printf("*** invalid number of threads : %s\n", *argv);
+					exit(1);
+				}
 				if (*nthread < 1) *nthread = 1;
 			}
 			else {
@@ -261,14 +277,16 @@ static void args(int argc, char *argv[], int *nthread, char fn_in[])
 			exit(0);
 		}
 		else {
-			strcpy(fn_in, *argv);
+			fn_in = *argv;
 		}
 	}
 
-	if (fn_in[0] == '\0') {
+	if ((fn_in == NULL) || (fn_in[0] == '\0')) {
 		printf("%s\n", usage);
 		exit(0);
 	}
+
+	return fn_in;
 }
 
 

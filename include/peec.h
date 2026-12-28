@@ -55,6 +55,9 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 
 #define NAMELEN 32
 
+// セル・節点・観測点の総数の上限 (int の添字と size_t の確保量があふれない範囲)
+#define MAXCELL 100000000
+
 // 集中定数素子 (ノード id は非負整数、0 = GND)
 typedef struct {int n1, n2; double val;} rc_t;                                // resistor / capacitor
 typedef struct {char name[NAMELEN]; int n1, n2; double val;} ind_t;           // inductor
@@ -352,6 +355,7 @@ typedef struct {
 	// 形状ノード表 (座標マージ用)
 	int    ngnode;
 	int    *gid;
+	char   *guse;                 // 節点を導体・ブリックの格子が使っている [ngnode]
 	double *gxyz;                 // フラット [3*i]
 
 	// MNA 番号付け
@@ -483,13 +487,16 @@ const char *xs_matrices(mtl_t *e);
 const char *xs_bars(mtl_t *e);
 const char *xs_barskin(mtl_t *e);
 void xs_zs(const struct xskin_t *k, double f, d_complex_t *zs);
+int  xs_toobig(const mtl_t *e, double f);
 void xs_free(struct xskin_t *k);
 
 // utils.c
 int  tokenize(char *str, const char *tokensep, char *token[], int maxtoken);
+int  str_real(const char *s, double *v);     // 語全体が有限の実数なら 1
+int  str_int(const char *s, int *v);         // 語全体が int に入る整数 (1e3 も可) なら 1
 
 // input_data.c
-int  input_data(FILE *fp, peec_t *p);
+int  input_data(FILE *fp, FILE *fp_log, peec_t *p);
 void peec_free(peec_t *p);   // peec_t の動的配列を一括解放する
 
 // wire.c
@@ -672,6 +679,7 @@ int  output_touchstone(const peec_t *p);
 int  output_touchstone2(const peec_t *p, const char *fn);
 int  output_passivity(const peec_t *p, const char *fn, FILE *fp_log);
 // vfit.c
+double sym_eig(double *a, int n, double *v);         // 実対称行列の固有値 (巡回 Jacobi 法、最小値を返す。vfit.c)
 int  output_vectfit(const peec_t *p, const char *fn, FILE *fp_log);
 int  output_mixed(const peec_t *p, const char *fn, FILE *fp_log);
 int  output_dist(const peec_t *p, const char *fn);

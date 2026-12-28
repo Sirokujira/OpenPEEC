@@ -532,7 +532,7 @@ static int vf_recip(const d_complex_t *hs, int n, int nk, char par, const char *
 
 // 実対称行列 a [n x n] を巡回 Jacobi 法で対角化し、最小固有値を返す。
 // a の対角に固有値が残る。v != NULL なら列に固有ベクトル
-static double sym_eig(double *a, int n, double *v)
+double sym_eig(double *a, int n, double *v)
 {
 	if (v != NULL) {
 		for (int q = 0; q < n * n; q++) v[q] = ((q % (n + 1)) == 0) ? 1 : 0;
