@@ -6128,6 +6128,26 @@ paste -d, "$csv" "$WORK/mb_f.csv" | tr -d '\r' | awk -F, '
 		lr = ($11 - $4) / w; li = -($10 - $3) / w; d = sqrt(((lr - sr) ^ 2) + ((li - si) ^ 2)) / sqrt((sr * sr) + (si * si)); printf "%.4e f=%g L=%.5e%+.5ej\n", d, f, lr, li
 	}
 	END {if (!neg || !hi) print "1 the sweep misses the resonance"}' | mbchk "ferrite cores (exact)" 1e-4 21 || status=1
+# (2e) 透磁率の表 (ferrite_table.peec) : 表の点と、対数の中点 (2 行の平均)。もう 1 個、表と同じ芯 (材料が 1 種類) と、
+#      極で書いた芯 (2 種類) を足しても、それぞれの閉形式の和
+cp "$SRC/ferrite_table.peec" "$SRC/ferrite_table.txt" "$WORK/"
+for b in '' 'mrod = 0 0 0.002 0 0 0.008 0.015 0.008 2 24 2 table ferrite_table.txt kHz' 'mrod = 0 0 0.002 0 0 0.008 0.015 0.008 2 24 2 125 0 5 2e7 90 3e8 30'; do
+	sed "s/^port/$b\nport/" "$SRC/ferrite_table.peec" > "$MR"
+	run mb.peec
+	cp "$csv" "$WORK/mb_t.csv"
+	sed '/^mrod/d' "$SRC/ferrite_table.peec" > "$MR"
+	run mb.peec
+	paste -d, "$csv" "$WORK/mb_t.csv" | tr -d '\r' | awk -F, -v b="$b" '
+		NR > 1 {
+			split("2300 2350 1900 -20 0.8", re, " "); split("5 60 900 300 12", im, " ");
+			f = $2; w = 8 * atan2(1, 1) * f; i = int(NR / 2); j = i + (NR % 2);
+			mr = (re[i] + re[j]) / 2; mi = -(im[i] + im[j]) / 2; k = 2e-7 * 0.01 * log(2); sr = k * (mr - 1); si = k * mi;
+			k = 2e-7 * 0.006 * log(15 / 8);
+			if (b ~ /table/) {sr += k * (mr - 1); si += k * mi}
+			else if (b != "") {x = f / 2e7; y = f / 3e8; sr += k * (4 + (90 / (1 + (x * x))) + (30 / (1 + (y * y)))); si -= k * ((90 * x / (1 + (x * x))) + (30 * y / (1 + (y * y))))}
+			lr = ($11 - $4) / w; li = -($10 - $3) / w; printf "%.4e f=%g L=%.5e%+.5ej\n", sqrt(((lr - sr) ^ 2) + ((li - si) ^ 2)) / sqrt((sr * sr) + (si * si)), f, lr, li
+		}'
+done | mbchk "ferrite table (exact)" 1e-4 27 || status=1
 : > "$WORK/mb_path.txt"
 # (2d) 2 つの解き方 (材料が 1 種類 = 三重対角、2 種類 = 周波数ごとの LU) : 遠くに小さい別の材料の球を置いても同じ。
 #      損失の小さい共振の近く (μ' = -1 〜 -30) では三重対角の消去に行の交換が要る
@@ -6347,6 +6367,24 @@ mbg 's/^mball = .*/&\nplate = 4 -2 -2 0 4 0 0 0 4 1e-3 5.8e7 1 1\nmrod = 3.5 0.5
 mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 2 12 2 10\nmrod = 0 0 -0.999 0 0 1 0.9 0 4 12 2 10/' '#1 : 2 axial divisions .* use 4 or more'
 mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 4 12 2 10\nmrod = 0 0 -0.999 0 0 1 0.9 0 3 12 2 10/' '#2 : 3 axial divisions .* use 4 or more'
 mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 4 12 2 10\nmrod = 0 0 -0.99995 0 0 1 0.9 0 4 12 2 10/' 'too narrow'
+# 透磁率の表 : mbt <表の内容> <メッセージ> [<deck の追加の語>]。掃引は 1 kHz の 1 点
+mbt() {
+	printf "$1" > "$WORK/mb_tab.txt"
+	mbg "s/^mball = .*/mball = 0 0 0 1 3 table mb_tab.txt $3/" "$2"
+}
+mbt '1e2 10 1\n9e2 10 1\n' 'outside the permeability table'
+mbt '1e2 10 1\n1e4 10 1\n' 'outside the permeability table' MHz
+mbt '1e2 10 1\n1e4 10 1\n' '' mhz
+mbt '1e2 10 1\n1e4 10 -1\n' 'line 2 : mu.* negative'
+mbt '1e4 10 1\n1e2 10 1\n' 'line 2 : frequencies'
+mbt '1e2 10\n1e4 10 1\n' 'line 1 : three columns'
+mbt '1e2 10 1 3\n1e4 10 1\n' 'line 1 : three columns'
+mbt '1O2 10 1\n1e4 10 1\n' 'line 1 : not a finite'
+mbt 'f mu mu\n' 'no data'
+mbg 's/^mball = .*/mball = 0 0 0 1 3 table no_such_file.txt/' 'cannot open'
+mbg 's/^mball = .*/mball = 0 0 0 1 3 table/'
+printf '1e2 10 1\n1e4 10 1\n' > "$WORK/mb_tab.txt"
+mbg 's/^title/spice = 1\ntitle/; s/^mball = .*/mball = 0 0 0 1 3 table mb_tab.txt/' 'no dispersion with spice'
 # 軸 1 分割の棒 (薄い円板でない)
 sed 's/^mball = .*/mrod = 0 0 -0.4 0 0 0.4 1 0 1 12 2 10/' "$SRC/mball.peec" > "$MR"
 (cd "$WORK" && "$PEEC" -n 2 mb.peec > mb.out 2>&1) || true

@@ -1038,8 +1038,9 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   (1 自由度を落とした後の番号)。材料が 1 種類なら χ y_i・(T + χI)⁻¹ y_j (T = 三重対角)、2 種類以上なら周波数ごとの LU で、両者は一致する。
   Lorentz 極の共振より上では μ' < 1 で M の実部が正定値でなくなるので Cholesky は使えない (LU と枢軸選択)。受動性は Im(1/χ) ≥ 0 から
   ΔL'' ≥ 0 だけが残る (ΔL' は負になり得る)。drude / sigma は透磁率の式ではないので拒否する。
+  表 (`table`) は μ'' ≥ 0 を読むときに確かめ、μ'・μ'' を log f について線形に補間する (凸結合なので μ'' ≥ 0 が保たれる)。外挿はしない。
 
-**番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
+**番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
 `mrod N turns, 2 windings` / `mrod linked cores` / `mrod open wire` / `mball bar/plate/quad` / `mrod subdivided turn` /
 `mrod passive (coarse)` / `mrod short, high mu` / `mrod thin disc` / `mball spice reimport` / `mball noop / threads` / `mball guard`
