@@ -253,7 +253,15 @@ int pot_fill(peec_t *p, double f, FILE *fp_log)
 			pmat[id] = d_add(pmat[id], ig[(size_t)h1 * nh + h2]);
 		}
 	}
-	for (int i = 0; i < nc; i++) {
+	if (p->ndbody > 0) {
+		// 曲面の誘電体 : 表面の束縛電荷を消去した P' に置き換える (main.c の f = 0 では最初の周波数の材料を使う)
+		if (((p->dsf == NULL) && dsurf_build(p, fp_log)) || dsurf_pot(p, (f > 0) ? f : freq_at(p, 0), ig, pmat)) {
+			free(ig);
+			free(pmat);
+			return 1;
+		}
+	}
+	for (int i = 0; (p->ndbody == 0) && (i < nc); i++) {
 		for (int j = 0; j < nc; j++) {
 			pmat[(size_t)i * nc + j] = d_rmul(
 				1 / (4 * PI * EPS0 * p->carea[i] * p->carea[j]), pmat[(size_t)i * nc + j]);

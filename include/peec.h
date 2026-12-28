@@ -207,6 +207,18 @@ typedef struct {
 	int    ndiva, ndivb, ndivt;
 } diel_t;
 
+// 曲面の誘電体 (dsurf.c)。表面を平面のパネルに分け、束縛電荷を未知数にする (準静的)
+#define DBODY_BALL 0
+#define DBODY_ROD  1
+#define DS_MAXPAN  8000               // 表面パネルの総数の上限
+typedef struct {
+	int    kind;
+	double c1[3], c2[3];          // 球の中心 / 円柱の軸の両端
+	double r, ri;                 // 半径、円筒の内半径 (0 = 中実)
+	int    n[3];                  // 球 : 正二十面体の辺の分割 / 円柱 : 軸・周・端面の半径方向の分割
+	diel_t mat;                   // 材料 (epsr / tand / 分散だけを使う)
+} dbody_t;
+
 // 分割後の 1 セル。導体電流 (枝) にも電荷セルにも使う。
 // wid = 0 なら細線フィラメント、wid > 0 なら幅 wid の帯 (リボン)。
 // リボンは x1->x2 を軸、wv を面内の横方向単位ベクトルとする矩形。
@@ -290,6 +302,9 @@ typedef struct {
 	plate_t *plate;
 	panel_t *panel;
 	diel_t *diel;
+	int    ndbody;                // 曲面の誘電体 (dball / drod)
+	dbody_t *dbody;
+	struct dsurf_t *dsf;          // その表面パネル (dsurf_build)
 	rc_t   *res, *cap;
 	ind_t  *ind;
 	mut_t  *mut;
@@ -540,6 +555,13 @@ d_complex_t neumann_self_k(const seg_t *s, double a, double kw);
 d_complex_t neumann_pair_k(const seg_t *s1, const seg_t *s2, double a1, double a2, double kw);
 double lp_self(double l, double a);
 void lp_fill(peec_t *p, double f, FILE *fp_log);
+
+// dsurf.c
+d_complex_t diel_eps(const diel_t *dl, double f);
+int  dsurf_lossy(const peec_t *p);
+int  dsurf_build(peec_t *p, FILE *fp_log);
+int  dsurf_pot(const peec_t *p, double f, const d_complex_t *ig, d_complex_t *pmat);
+void dsurf_free(struct dsurf_t *d);
 
 // potential.c
 int  pot_fill(peec_t *p, double f, FILE *fp_log);

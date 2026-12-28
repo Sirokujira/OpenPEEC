@@ -3582,6 +3582,135 @@ else
 	status=1
 fi
 
+echo "--- curved dielectric surfaces (dball / drod)"
+# dbz <ファイル> : 解いて Re Im を出す
+dbz() {
+	run "$1"
+	awk -F, '$1 + 0 > 0 {print $3, $4; exit}' "$WORK/zin.csv"
+}
+db='s/^dball = .*//'
+dbo='s/ 0\.3 0 -0\.05/ 1.6 0 -0.05/g; s/ 0\.3 0 0\.05/ 1.6 0 0.05/g; s/ -0\.2 0\.4 0\.1/ -0.2 1.4 0.1/g; s/ -0\.1 0\.4 0\.1/ -0.1 1.4 0.1/g'
+cp "$SRC/dball.peec" "$WORK/"
+{
+	k=0
+	# 中 / 外 / 中 (tanδ = 0.1)。それぞれ 誘電体なし、分割 3、分割 6
+	for c in ' 4' ' 4 ' ' 4 0.1'; do
+		k=$((k + 1))
+		mv=''; if [ $k = 2 ]; then mv="$dbo"; fi
+		for n in 0 3 6; do
+			sed -e "$mv" -e "s/^dball = .*/$([ $n = 0 ] || echo "dball = 0 0 0 1 $n$c")/" "$SRC/dball.peec" > "$WORK/db_1.peec"
+			echo "$k $n $(dbz db_1.peec)"
+		done
+	done
+} > "$WORK/db_ser.txt"
+set -- $(awk '
+	function legendre(c, n,   k) {pl[0] = 1; pl[1] = c; for (k = 2; k <= n; k++) pl[k] = (((2 * k - 1) * c * pl[k - 1]) - ((k - 1) * pl[k - 2])) / k}
+	# 線 i と線 j の ΔP (4 点 Gauss)。ε = er - j ei。結果は sr, si に w を掛けて足す
+	function add(k, i, j, w,   a, b, m, n, r1, r2, c, u, v, t, dr, di, ur, ui, nr, ni, q) {
+		for (a = 1; a <= 4; a++) for (b = 1; b <= 4; b++) {
+			r1 = r2 = c = 0;
+			for (m = 1; m <= 3; m++) {u = x[k,i,m] + (gx[a] * d[i,m]); v = x[k,j,m] + (gx[b] * d[j,m]); r1 += u * u; r2 += v * v; c += u * v}
+			r1 = sqrt(r1); r2 = sqrt(r2); legendre(c / (r1 * r2), 60);
+			for (n = 0; n <= 60; n++) {
+				dr = (er * n) + n + 1; di = -ei * n;
+				if (k == 2) {t = -n / ((r1 * r2) ^ (n + 1)); ur = er - 1; ui = -ei}
+				else {
+					t = (n + 1) * ((r1 * r2) ^ n);                      # (ε-1)/ε
+					q = (er * er) + (ei * ei); ur = 1 - (er / q); ui = -ei / q
+				}
+				q = (dr * dr) + (di * di); nr = ((ur * dr) + (ui * di)) / q; ni = ((ui * dr) - (ur * di)) / q;
+				sr += w * gw[a] * gw[b] * t * pl[n] * nr * K; si += w * gw[a] * gw[b] * t * pl[n] * ni * K
+			}
+		}
+	}
+	{re[$1,$2] = $3; im[$1,$2] = $4; nn++}
+	END {
+		PI = 4 * atan2(1, 1); K = 1 / (4 * PI * 8.8541878128e-12); w = 2 * PI * 1e3;
+		split("-0.8611363115940526 -0.3399810435848563 0.3399810435848563 0.8611363115940526", gx, " ");
+		split("0.1739274225687269 0.3260725774312731 0.3260725774312731 0.1739274225687269", gw, " ");
+		for (k = 1; k <= 3; k++) {
+			x[k,1,1] = (k == 2) ? 1.6 : 0.3; x[k,1,2] = 0; x[k,1,3] = 0; x[k,2,1] = -0.15; x[k,2,2] = (k == 2) ? 1.4 : 0.4; x[k,2,3] = 0.1
+		}
+		d[1,1] = 0; d[1,2] = 0; d[1,3] = 0.05; d[2,1] = 0.05; d[2,2] = 0; d[2,3] = 0;
+		for (k = 1; k <= 3; k++) {
+			er = 4; ei = (k == 3) ? 0.4 : 0; sr = si = 0;
+			add(k, 1, 1, 1); add(k, 2, 2, 1); add(k, 1, 2, -2);
+			# Z = P/(jω) なので P = jω Z。分割 3 と 6 から補外し、誘電体なしの寄与 (中なら 1/ε 倍) を引く
+			pr = -w * ((4 * im[k,6]) - im[k,3]) / 3; pi = w * ((4 * re[k,6]) - re[k,3]) / 3;
+			fr = -w * im[k,0]; fi = w * re[k,0]; q = (er * er) + (ei * ei);
+			if (k != 2) {t = ((fr * er) - (fi * ei)) / q; fi = ((fi * er) + (fr * ei)) / q; fr = t}
+			e = sqrt((((pr - fr - sr) ^ 2) + ((pi - fi - si) ^ 2)) / ((sr * sr) + (si * si)));
+			printf "%d %.3e ", nn, e
+		}
+		print ""
+	}' "$WORK/db_ser.txt")
+tlok "dball inside (series)" "$1" 9 "$2" 5e-4
+tlok "dball outside (series)" "$3" 9 "$4" 2e-3
+tlok "dball loss (series)" "$5" 9 "$6" 5e-4
+# (3) 入れ子 : 半径 0.6 の芯 (Debye、f = 緩和周波数で ε = 6 - 3j) + ε = 3 の殻。中心の線の長さ 0.04
+sed -e 's/^node = 1 .*/node = 1 0 0 -0.02/; s/^node = 2 .*/node = 2 0 0 0.02/; /^node = [34]/d' -e 's/^wire = 0\.3 .*/wire = 0 0 -0.02 0 0 0.02 1e-5 5.8e7 2/; /^wire = -/d' -e 's/^port = .*/port = 1 0 50/' "$SRC/dball.peec" > "$WORK/db_c.peec"
+sed "$db" "$WORK/db_c.peec" > "$WORK/db_c0.peec"
+sed 's/^dball = .*/dball = 0 0 0 1 4 3\ndball = 0 0 0 0.6 4 9 0 3 1e3/' "$WORK/db_c.peec" > "$WORK/db_c1.peec"
+set -- $(echo "$(dbz db_c0.peec) $(dbz db_c1.peec)" | awk '{
+		PI = 4 * atan2(1, 1); K = 1 / (4 * PI * 8.8541878128e-12); w = 2 * PI * 1e3; q = 36 + 9;
+		# 1/ε = (6 + 3j)/45。P = P0/ε + K ((1/3 - 1/ε)/0.6 + (1 - 1/3)/1)
+		p0 = -w * $2; pr = (p0 * 6 / q) + (K * (((1 / 3) - (6 / q)) / 0.6 + (2 / 3))); pi = (p0 * 3 / q) - (K * (3 / q) / 0.6);
+		# 線の損失 (導体) は無視できる
+		e = sqrt((((-w * $4) - pr) ^ 2 + ((w * $3) - pi) ^ 2) / ((pr * pr) + (pi * pi))); printf "%d %.3e\n", NF, e
+	}')
+tlok "dball nested (exact)" "$1" 4 "$2" 1e-5
+# (4) 地板 = 鏡映 (線と鏡像の線の間は 2 倍)
+sed -e 's/^node = 1 .*/node = 1 0.5 0 1.2/; s/^node = 2 .*/node = 2 0.7 0.1 1.3/; /^node = [34]/d' -e 's/^wire = 0\.3 .*/wire = 0.5 0 1.2 0.7 0.1 1.3 1e-5 5.8e7 2/; /^wire = -/d' -e 's/^port = .*/port = 1 0 50/' -e 's/^dball = .*/dball = 0 0 1.1 1 4 5\ngroundplane = 0/' "$SRC/dball.peec" > "$WORK/db_g.peec"
+sed -e 's/^node = 1 .*/&\nnode = 3 0.5 0 -1.2\nnode = 4 0.7 0.1 -1.3/' -e 's/^wire = .*/&\nwire = 0.5 0 -1.2 0.7 0.1 -1.3 1e-5 5.8e7 2/' -e 's/^port = .*/port = 1 3 50/' -e 's/^groundplane = .*/dball = 0 0 -1.1 1 4 5/' "$WORK/db_g.peec" > "$WORK/db_m.peec"
+set -- $(echo "$(dbz db_g.peec) $(dbz db_m.peec)" | awk '{e = (2 * $2 / $4) - 1; if (e < 0) e = -e; printf "%d %.3e\n", NF, e}')
+tlok "dball over gp = mirror" "$1" 4 "$2" 1e-6
+# (5) 同軸に入れた棒と筒
+{
+	for c in '' 'drod = 0 0 0 0 0 L 0.6 0 N 12 3 10' 'drod = 0 0 0 0 0 L 0.8 0.4 N 12 2 10'; do
+		for x in 3 5; do
+			{
+				printf 'OpenPEEC 1 0\ntitle = coax\ncapacitance = 1\nnode = 1 0 0 0\nnode = 3 1 0 0\nwire = 0 0 0 0 0 %s 0.1 5.8e7 %d\n' $x $((2 * x))
+				printf 'tube = 0 0 0 0 0 %s 1 0 0 1e-4 5.8e7 12 %d\n' $x $((2 * x))
+				echo "$c" | sed "s/ L / $x /; s/ N / $((2 * x)) /"
+				printf 'port = 1 3 50\nfrequency = 1 1 0\nend\n'
+			} > "$WORK/db_x.peec"
+			dbz db_x.peec
+		done
+	done
+} > "$WORK/db_cx.txt"
+set -- $(awk '{c[NR] = -1 / (8 * atan2(1, 1) * $2)} END {
+		k = 2 * 4 * atan2(1, 1) * 8.8541878128e-12; c0 = (c[2] - c[1]) / 2; a = k / c0;       # ln(外半径/0.1) を空気の値から
+		e1 = ((c[4] - c[3]) / 2 * ((log(6) / 10) + (a - log(6))) / k) - 1; e2 = ((c[6] - c[5]) / 2 * ((log(2) / 10) + (a - log(2))) / k) - 1;
+		a = (a / log(10)) - 1; if (a < 0) a = -a; if (e1 < 0) e1 = -e1; if (e2 < 0) e2 = -e2;
+		printf "%d %.3e %.3e\n", NR * (a < 0.02), e1, e2
+	}' "$WORK/db_cx.txt")
+tlok "drod in coax (exact)" "$1" 6 "$2" 2e-3
+tlok "drod tube in coax" "$1" 6 "$3" 2e-3
+# 損失が無ければ束縛電荷を消去した C は実数なので、SPICE にもそのまま書ける
+sed -e 's/^capacitance = 1/&\nspice = 1/' -e 's/^frequency = .*/frequency = 1e4 1e5 1/' -e 's/ 50$/ 1e6/' "$SRC/dball.peec" > "$WORK/db_sp.peec"
+run db_sp.peec
+# cirsim は相互誘導 (K) を読まないので、インダクタンスが効かない周波数で容量だけを確かめる
+grep -v '^K' "$WORK/peec.cir" > "$WORK/db_sp.cir"
+set -- $(cirsim "$WORK/db_sp.cir" "$WORK/peec.s1p")
+tlok "dball spice S" "$1" 2 "$2" 1e-6
+# 使えない指定 : 分割 0、εr < 1、交差、地板の下、内半径 > 外半径、eps_inf だけ、遅延、容量なし、ブリック・圧縮・遠方界・平面波との併用、分散 + spice
+dbbad=0
+n=0
+for ed in 's/ 1 6 4$/ 1 0 4/' 's/ 1 6 4$/ 1 6 0.5/' 's/^dball = .*/&\ndball = 0.8 0 0 0.5 3 2/' 's/^dball = .*/&\ngroundplane = -0.5/' 's/^dball = .*/drod = 0 0 -1 0 0 1 0.4 0.5 4 8 2 3/' \
+          's/ 1 6 4$/ 1 6 4 0 2/' 's/^capacitance = 1/&\nretardation = 1/' 's/^capacitance = 1/capacitance = 0/' 's/^dball = .*/&\ndielectric = 3 0 0 1 0 0 0 1 0 0.1 2 1 1 1/' 's/^capacitance = 1/&\ncompression = 1/' \
+          's/^dball = .*/&\nfarfield = 8 8/' 's/^dball = .*/&\nplanewave = 90 0 1 1/' 's/ 1 6 4$/ 1 6 4 0 2 1e3/; s/^capacitance = 1/&\nspice = 1/'; do
+	sed "$ed" "$SRC/dball.peec" > "$WORK/db_bad.peec"
+	n=$((n + 1))
+	(cd "$WORK" && "$PEEC" -n 1 db_bad.peec > db_bad.out 2>&1) && dbbad=1
+	grep -q '\*\*\*.*\(dball\|drod\)' "$WORK/db_bad.out" || dbbad=1
+done
+if [ "$dbbad" = 0 ]; then
+	printf "%-24s -> OK (%d/13 unusable bodies rejected)\n" "dball guard" $n
+else
+	printf "%-24s -> NG\n" "dball guard" >&2
+	status=1
+fi
+
 # (cg) 円筒・円錐台の面導体 (tube)。tube_dc.peec の先頭コメント (1) - (4)
 echo "--- curved surfaces (tube)"
 cp "$SRC/tube_dc.peec" "$WORK/"

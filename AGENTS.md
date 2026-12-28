@@ -11,7 +11,7 @@
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
-ほかに無限 PEC 地板 (`groundplane`、鏡像法)、誘電体ブリック (`dielectric`、
+ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、誘電体ブリック (`dielectric`、
 Ruehli の過剰容量)、遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`)、近傍界後処理
 (`nearfield` → `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射
 (`planewave` → `pw.csv`、EMC イミュニティ)、過渡応答 (`transient` →
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、420 判定)
+# 検証 (解析解・文献値との比較、429 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 420 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 429 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -63,6 +63,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/volume.c` | 体積セル (矩形バー) の Hoer–Love 閉形式 (plate の厚み分割) |
 | `src/polygon.c` | 多角形セル (quad/disk パネル) の幾何二重積分 (多角形閉形式) |
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ |
+| `src/dsurf.c` | 曲面の誘電体 (`dball` / `drod`) の表面の束縛電荷を消去した電位係数 (準静的) |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) の結合 K / X、平面波の右辺と遠方界の傾斜関数の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
 | `src/mtl.c` | 多導体の伝送線路 (mtl) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
@@ -435,6 +436,10 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     応答が始まり、安定な極では表せない。
     (`vfit V loop (d/dt)` / `vfit V resonant loop` / `vfit V translation` /
     `vfit V PEEC dipole` / `vfit V guard`)
+27. **曲面の誘電体は全電荷で組み、電束は立体角で書く (dball / drod)** — 導体の電荷は囲む媒質の ε で割って P に
+    掛ける。パネルを貫く電束は立体角の閉形式 (自分自身は 0) なので束縛電荷の総和が分割によらない。損失・分散が
+    あれば周波数ごとに P' を作り直す。(`dball inside (series)` / `dball outside (series)` / `dball loss (series)` /
+    `dball nested (exact)` / `dball over gp = mirror` / `drod in coax (exact)` / `drod tube in coax` / `dball spice S` / `dball guard`)
 
 ## メモリ
 
@@ -447,7 +452,7 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
 OpenMP で並列化しているのは `lp_fill` (partial.c)、`pot_fill` (potential.c)、
 `lu_decomp` の残余行列更新 (lu.c)、GMRES の行列ベクトル積 (iterative.c)、
 H 行列のブロック充填と matvec (hmatrix.c)、前処理の葉 LU (precond.c)、
-近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c) の 8 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
+近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c)、誘電体の表面パネル (dsurf.c) の 9 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
 (リダクション) を持たない** (GMRES の内積・Gram-Schmidt は直列。H 行列の
 matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化する。ブロックの
 行区間は木の階層をまたいで重なるので、行クラスタ単位の並列化は競合する —
@@ -560,6 +565,7 @@ Touchstone 2.0 の `peec.ts` も書き、全ポートの基準抵抗を `[Refere
   増えない。導体は各面の + 側に置く (はみ出しはエラー)。x / y 面の遠方界は
   面の手前の半空間を φ の台形則 (面上は重み 1/2) で積分するので、φ 分割数は
   4 の倍数にして面上を格子点に載せる。
+- 曲面の誘電体 (`dball` / `drod`) は準静的で、遅延・遠方界・近傍界・平面波・圧縮・ブリックと併用できない。
 - 誘電体 (`dielectric`) の単位は直交直方体。ほかの形は格子を揃えたブリックを並べる (`dielectric dC (L shape)` /
   `dielectric split = one`)。損失は一定 tanδ または多極分散
   (Debye 極 `f de`、Lorentz 極 `lorentz f0 de g`、導電性の Drude 項

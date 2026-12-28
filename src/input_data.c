@@ -123,6 +123,83 @@ static int helix_expand(peec_t *p, helix_t *h, double a, double sigma, int ndiv,
 	return 0;
 }
 
+// 誘電体の分散 : token[it0] = eps_inf、その後ろに極の並び (書式は dielectric の説明)。
+// 書式の誤りは *err = 1、メッセージを出したときは 1 を返す
+static int diel_poles(char **token, int ntoken, int it0, const char *key, diel_t *e, int *err)
+{
+	e->epsinf = atof(token[it0]);
+	const int nrest = ntoken - it0 - 1;   // eps_inf の後ろの語数
+	if (nrest == 1) {
+		// 単極 (従来の書き方) : 強度は epsr - eps_inf
+		e->npole = 1;
+		e->pf[0] = atof(token[it0 + 1]);
+		e->pde[0] = e->epsr - e->epsinf;
+	}
+	else {
+		// 多極 : Debye 極 (f_k de_k) と Lorentz 極
+		// (lorentz f_k de_k g_k) の並び。語が余ったら誤り
+		int it = it0 + 1;
+		while (!*err && (it < ntoken)) {
+			if (e->npole >= DIEL_MAXPOLE) {
+				printf("*** %s : too many poles\n", key);
+				return 1;
+			}
+			// 種類 : lorentz f0 de g / drude fp g / sigma s / (既定) Debye f de
+			int kind = POLE_DEBYE;
+			if (!strcmp(token[it], "lorentz")) kind = POLE_LORENTZ;
+			else if (!strcmp(token[it], "drude")) kind = POLE_DRUDE;
+			else if (!strcmp(token[it], "sigma")) kind = POLE_SIGMA;
+			if (kind != POLE_DEBYE) it++;
+			const int nw = (kind == POLE_LORENTZ) ? 3 : (kind == POLE_SIGMA) ? 1 : 2;
+			if ((it + nw) > ntoken) {
+				*err = 1;
+				break;
+			}
+			const int k = e->npole;
+			e->pkind[k] = kind;
+			if (kind == POLE_SIGMA) {
+				e->pde[k] = atof(token[it]);
+			}
+			else if (kind == POLE_DRUDE) {
+				e->pf[k] = atof(token[it]);
+				e->pg[k] = atof(token[it + 1]);
+			}
+			else {
+				e->pf[k] = atof(token[it]);
+				e->pde[k] = atof(token[it + 1]);
+				if (kind == POLE_LORENTZ) e->pg[k] = atof(token[it + 2]);
+			}
+			e->npole++;
+			it += nw;
+		}
+	}
+
+	// eps_inf は 1 以上 epsr 以下 (強度 de_k > 0 の和だけ下がる)。
+	// 定数 tand と分散の併用は損失の二重計上なので拒否する
+	if ((e->epsinf < 1) || (e->epsinf > e->epsr) || (e->tand != 0)) *err = 1;
+	// 各項の正値性。Drude / 導電率は直流で発散するので直流極限の和に入れない
+	double sde = 0;
+	for (int k = 0; k < e->npole; k++) {
+		const int kind = e->pkind[k];
+		if (kind == POLE_SIGMA) {
+			if (e->pde[k] <= 0) *err = 1;
+			continue;
+		}
+		if (e->pf[k] <= 0) *err = 1;
+		if (((kind == POLE_LORENTZ) || (kind == POLE_DRUDE)) && (e->pg[k] <= 0)) *err = 1;
+		if (kind == POLE_DRUDE) continue;
+		if (e->pde[k] <= 0) *err = 1;
+		sde += e->pde[k];
+	}
+	// 直流極限の整合 : eps_inf + sum de_k = epsr
+	// (単極では定義上厳密に成り立つ。多極は書き間違いの番人)
+	if (!*err && (fabs(sde - (e->epsr - e->epsinf)) > 1e-9 * e->epsr)) {
+		printf("*** %s : sum of pole strengths must equal epsr - eps_inf\n", key);
+		return 1;
+	}
+	return 0;
+}
+
 int input_data(FILE *fp, peec_t *p)
 {
 	int    nline = 0;
@@ -132,7 +209,7 @@ int input_data(FILE *fp, peec_t *p)
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
 	int    ctl = 0, cexcit = 0, csb = 0, cml = 0;
-	int    cplate = 0, cpanel = 0, cdiel = 0, cnf = 0, chelix = 0;
+	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cnf = 0, chelix = 0;
 
 	// initialize (既定値 : キー省略時は従来動作)
 	memset(p, 0, sizeof(peec_t));
@@ -758,78 +835,7 @@ int input_data(FILE *fp, peec_t *p)
 				e->ndivt = atoi(token[15]);
 				e->tand = (ntoken >= 17) ? atof(token[16]) : 0;
 				if (e->tand < 0) err = 1;
-				if (ntoken >= 19) {
-					e->epsinf = atof(token[17]);
-					const int nrest = ntoken - 18;   // eps_inf の後ろの語数
-					if (nrest == 1) {
-						// 単極 (従来の書き方) : 強度は epsr - eps_inf
-						e->npole = 1;
-						e->pf[0] = atof(token[18]);
-						e->pde[0] = e->epsr - e->epsinf;
-					}
-					else {
-						// 多極 : Debye 極 (f_k de_k) と Lorentz 極
-						// (lorentz f_k de_k g_k) の並び。語が余ったら誤り
-						int it = 18;
-						while (!err && (it < ntoken)) {
-							if (e->npole >= DIEL_MAXPOLE) {
-								printf("%s\n", "*** dielectric : too many poles");
-								return 1;
-							}
-							// 種類 : lorentz f0 de g / drude fp g / sigma s / (既定) Debye f de
-							int kind = POLE_DEBYE;
-							if (!strcmp(token[it], "lorentz")) kind = POLE_LORENTZ;
-							else if (!strcmp(token[it], "drude")) kind = POLE_DRUDE;
-							else if (!strcmp(token[it], "sigma")) kind = POLE_SIGMA;
-							if (kind != POLE_DEBYE) it++;
-							const int nw = (kind == POLE_LORENTZ) ? 3 : (kind == POLE_SIGMA) ? 1 : 2;
-							if ((it + nw) > ntoken) {
-								err = 1;
-								break;
-							}
-							const int k = e->npole;
-							e->pkind[k] = kind;
-							if (kind == POLE_SIGMA) {
-								e->pde[k] = atof(token[it]);
-							}
-							else if (kind == POLE_DRUDE) {
-								e->pf[k] = atof(token[it]);
-								e->pg[k] = atof(token[it + 1]);
-							}
-							else {
-								e->pf[k] = atof(token[it]);
-								e->pde[k] = atof(token[it + 1]);
-								if (kind == POLE_LORENTZ) e->pg[k] = atof(token[it + 2]);
-							}
-							e->npole++;
-							it += nw;
-						}
-					}
-
-					// eps_inf は 1 以上 epsr 以下 (強度 de_k > 0 の和だけ下がる)。
-					// 定数 tand と分散の併用は損失の二重計上なので拒否する
-					if ((e->epsinf < 1) || (e->epsinf > e->epsr) || (e->tand != 0)) err = 1;
-					// 各項の正値性。Drude / 導電率は直流で発散するので直流極限の和に入れない
-					double sde = 0;
-					for (int k = 0; k < e->npole; k++) {
-						const int kind = e->pkind[k];
-						if (kind == POLE_SIGMA) {
-							if (e->pde[k] <= 0) err = 1;
-							continue;
-						}
-						if (e->pf[k] <= 0) err = 1;
-						if (((kind == POLE_LORENTZ) || (kind == POLE_DRUDE)) && (e->pg[k] <= 0)) err = 1;
-						if (kind == POLE_DRUDE) continue;
-						if (e->pde[k] <= 0) err = 1;
-						sde += e->pde[k];
-					}
-					// 直流極限の整合 : eps_inf + sum de_k = epsr
-					// (単極では定義上厳密に成り立つ。多極は書き間違いの番人)
-					if (!err && (fabs(sde - (e->epsr - e->epsinf)) > 1e-9 * e->epsr)) {
-						printf("%s\n", "*** dielectric : sum of pole strengths must equal epsr - eps_inf");
-						return 1;
-					}
-				}
+				if ((ntoken >= 19) && diel_poles(token, ntoken, 17, "dielectric", e, &err)) return 1;
 				const double la = sqrt((e->ea[0] * e->ea[0]) + (e->ea[1] * e->ea[1]) + (e->ea[2] * e->ea[2]));
 				const double lb = sqrt((e->eb[0] * e->eb[0]) + (e->eb[1] * e->eb[1]) + (e->eb[2] * e->eb[2]));
 				const double ab = (e->ea[0] * e->eb[0]) + (e->ea[1] * e->eb[1]) + (e->ea[2] * e->eb[2]);
@@ -851,6 +857,39 @@ int input_data(FILE *fp, peec_t *p)
 				printf(errfmt2, "dielectric");
 				return 1;
 			}
+		}
+		else if (!strcmp(strkey, "dball") || !strcmp(strkey, "drod")) {
+			// dball = cx cy cz 半径 分割  epsr [tand [eps_inf 分散]]
+			// drod  = x1 y1 z1 x2 y2 z2 半径 内半径 分割(軸 周 端面)  epsr [tand [eps_inf 分散]]
+			const int ball = !strcmp(strkey, "dball");
+			const int it = ball ? 7 : 13;          // epsr の位置
+			APPEND(p->dbody, p->ndbody, cdb, dbody_t);
+			dbody_t *b = &p->dbody[p->ndbody];
+			memset(b, 0, sizeof(dbody_t));
+			if (ntoken <= it) err = 1;
+			else {
+				b->kind = ball ? DBODY_BALL : DBODY_ROD;
+				for (int k = 0; k < 3; k++) {
+					b->c1[k] = atof(token[2 + k]);
+					if (!ball) b->c2[k] = atof(token[5 + k]);
+				}
+				b->r = atof(token[ball ? 5 : 8]);
+				if (!ball) b->ri = atof(token[9]);
+				for (int k = 0; k < (ball ? 1 : 3); k++) b->n[k] = atoi(token[(ball ? 6 : 10) + k]);
+				b->mat.epsr = atof(token[it]);
+				b->mat.tand = (ntoken > it + 1) ? atof(token[it + 1]) : 0;
+				if ((b->r <= 0) || (b->ri < 0) || (b->ri >= b->r) || (b->mat.epsr < 1) || (b->mat.tand < 0)) err = 1;
+				if ((b->n[0] < 1) || (b->n[0] > 1000)) err = 1;
+				if (!ball && ((b->n[1] < 3) || (b->n[1] > 1000) || (b->n[2] < 1) || (b->n[2] > 1000)
+				 || ((b->c1[0] == b->c2[0]) && (b->c1[1] == b->c2[1]) && (b->c1[2] == b->c2[2])))) err = 1;
+				if (ntoken == it + 3) err = 1;         // eps_inf だけで極が無い
+				if ((ntoken > it + 3) && diel_poles(token, ntoken, it + 2, strkey, &b->mat, &err)) return 1;
+			}
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			p->ndbody++;
 		}
 		else if (!strcmp(strkey, "quad")) {
 			// quad = x1 y1 z1  x2 y2 z2  x3 y3 z3  x4 y4 z4  厚さ 導電率 分割a 分割b [分割t]
@@ -1450,6 +1489,24 @@ int input_data(FILE *fp, peec_t *p)
 		printf("%s\n", "*** dielectric requires capacitance = 1");
 		return 1;
 	}
+	// 曲面の誘電体は束縛電荷だけの準静的な扱い (dsurf.c)
+	if (p->ndbody > 0) {
+		const char *why = NULL;
+		if (!p->capacitance) why = "capacitance = 1";
+		else if (p->retardation) why = "retardation = 0 (use dielectric bricks for full wave)";
+		else if (p->compress) why = "compression = 0";
+		else if (p->basis) why = "basis = 0";
+		else if (p->ndiel > 0) why = "no dielectric brick";
+		else if (p->ffnth > 0) why = "no farfield";
+		else if (p->nnf > 0) why = "no nearfield";
+		else if (p->npw > 0) why = "no planewave";
+		else if (p->gppair >= 0) why = "no parallel ground planes";
+		else if (p->spice && dsurf_lossy(p)) why = "lossless non-dispersive dielectric with spice = 1";
+		if (why != NULL) {
+			printf("*** dball / drod requires %s\n", why);
+			return 1;
+		}
+	}
 	// acceleration は密 LU の再利用が前提なので圧縮とは併用できない
 	if (p->compress && p->accel) {
 		printf("%s\n", "*** compression = 1 and acceleration = 1 are mutually exclusive");
@@ -1533,6 +1590,8 @@ void peec_free(peec_t *p)
 	free(p->plate);
 	free(p->panel);
 	free(p->diel);
+	free(p->dbody);
+	dsurf_free(p->dsf);
 	free(p->res);
 	free(p->cap);
 	free(p->ind);

@@ -280,6 +280,10 @@ int solve(peec_t *p, FILE *fp_log)
 				if (basis_fill(p, f, fp_log)) goto done;
 			}
 		}
+		else if ((p->ndbody > 0) && dsurf_lossy(p)) {
+			// 曲面の誘電体の損失・分散 : 電位係数が周波数による
+			if (pot_fill(p, f, fp_log)) goto done;
+		}
 
 		if (comp) {
 			// H 行列は静的なら初回だけ、遅延ありなら周波数ごとに作る

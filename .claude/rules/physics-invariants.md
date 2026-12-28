@@ -922,6 +922,20 @@ Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default
 `vfit V resonant loop` / `vfit V translation` (到達時刻の補正) / `vfit V PEEC dipole` /
 `vfit V guard`
 
+## (28) 曲面の誘電体は全電荷で組み、電束は立体角で書く (dball / drod)
+
+- **P に掛けるのは自由電荷ではなく全電荷** : 導体を囲む媒質の ε で割る (q_c/ε_c)。割るのを忘れると、中に埋めた導体だけが
+  静かにずれる (外の導体では気付かない)。囲む物体の判定は軸上の点の丸めで漏れやすい (実際に踏んだ : 中実の棒の軸上で
+  r² が −1e-17 になり「内半径以上」を外れて空気中と扱われ、容量が 34 % ずれた)。
+- **電束は E·n の求積ではなく立体角の閉形式** : 閉じた面で Σ Ω = 4π / 2π / 0 が厳密に成り立つので束縛電荷の総和が分割に
+  よらない。パネルが自分自身を貫く分は 0 (平面の主値)。面の向き (頂点の巻き方) は外から見て反時計回り。
+- **損失・分散があれば周波数ごとに P' を作り直す** (solve.c)。main.c の f = 0 の呼び出しでは σ や Drude の項が発散するので
+  最初の周波数の材料を使う。
+- 分極電流は回路に無いので、遅延・遠方界・近傍界・平面波とは併用させない (`input_data.c` が拒否する)。
+
+**番人**: `dball inside (series)` / `dball outside (series)` / `dball loss (series)` / `dball nested (exact)` /
+`dball over gp = mirror` / `drod in coax (exact)` / `drod tube in coax` / `dball spice S` / `dball guard`
+
 ## 並列化
 
 `lp_fill` / `pot_fill` / 近傍界の観測点ループは OpenMP 並列。並列ループ内で

@@ -34,6 +34,7 @@ add_executable(peec
     src/volume.c
     src/polygon.c
     src/potential.c
+    src/dsurf.c
     src/basis.c
     src/spice.c
     src/sparam.c

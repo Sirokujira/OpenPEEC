@@ -177,29 +177,7 @@ static d_complex_t zint_diel(const peec_t *p, const seg_t *s, double omega, doub
 {
 	const diel_t *dl = &p->diel[s->didx];
 	if (dl->npole > 0) {
-		d_complex_t er = d_complex(dl->epsinf, 0);
-		for (int k = 0; k < dl->npole; k++) {
-			if (dl->pkind[k] == POLE_LORENTZ) {
-				const double q = f / dl->pf[k];
-				const double r = dl->pg[k] / dl->pf[k];
-				er = d_add(er, d_div(d_complex(dl->pde[k], 0),
-					d_complex(1 - (q * q), q * r)));
-				continue;
-			}
-			if (dl->pkind[k] == POLE_DRUDE) {
-				// -fp^2/(f^2 - j f g) = -(fp/f)^2/(1 - j g/f) (f > 0)
-				const double u = dl->pf[k] / f;
-				er = d_add(er, d_div(d_complex(-(u * u), 0),
-					d_complex(1, -dl->pg[k] / f)));
-				continue;
-			}
-			if (dl->pkind[k] == POLE_SIGMA) {
-				er = d_add(er, d_complex(0, -dl->pde[k] / (omega * EPS0)));
-				continue;
-			}
-			er = d_add(er, d_div(d_complex(dl->pde[k], 0),
-				d_complex(1, f / dl->pf[k])));
-		}
+		const d_complex_t er = diel_eps(dl, f);
 		return d_inv(d_complex(omega * s->gfac * (-er.i),
 		                       omega * s->gfac * (er.r - 1)));
 	}
