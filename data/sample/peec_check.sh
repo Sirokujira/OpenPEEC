@@ -6132,9 +6132,9 @@ for b in '' 'mball = 0 0 0 1 4 20'; do
 	done
 done | awk '{x[NR] = $3} END {for (i = 7; i <= 10; i++) printf "%.4e %.5e %.5e\n", ((x[i] - x[i-5]) / (x[6] - x[1])) - 1, x[i] - x[i-5], x[6] - x[1]}' | mbchk "mball bar/plate/quad" 2e-3 4 || status=1
 # 1 巻きを角線の断面分割で作っても、まつわり数は厳密に 1 (節点を経由する循環)
-for c in '1e-4 5.8e7 1' '2e-3 2e-3 5.8e7 1 2 2'; do
+for c in 'wire 1e-4 5.8e7 1' 'bar 2e-3 2e-3 5.8e7 1 2 2'; do
 	for b in '' "$mbcore 1e5"; do
-		{ printf 'OpenPEEC 1 0\ntitle = turn\n'; mbrect 0.005 0.03 0.012 1 | sed "s/^wire\(.*\) 1e-4 5.8e7 1\$/$(case "$c" in 2*) echo bar;; *) echo wire;; esac)\1 $c/"; printf '%s\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n' "$b"; } > "$MR"
+		{ printf 'OpenPEEC 1 0\ntitle = turn\n'; mbrect 0.005 0.03 0.012 1 | sed "s/^wire\(.*\) 1e-4 5.8e7 1\$/${c%% *}\1 ${c#* }/"; printf '%s\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n' "$b"; } > "$MR"
 		mbz x
 	done
 done | awk '{x[NR] = $3} END {g = 2e5 * 4 * atan2(1, 1) * 2e-7 * 0.01 * log(2) * 99999; printf "%.4e\n%.4e %.6f %.6f\n", ((x[2] - x[1]) / g) - 1, ((x[4] - x[3]) / g) - 1, (x[2] - x[1]) / g, (x[4] - x[3]) / g}' | mbchk "mrod subdivided turn" 5e-4 2 || status=1
