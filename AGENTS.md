@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、492 判定)
+# 検証 (解析解・文献値との比較、493 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 492 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 493 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -200,7 +200,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
    面に載ったブリックは、面上の節点をノード 0 にし、その電荷セルと両端が同じ面にある枝を作らない (鏡像と
    合わせて奇対称)。面内に寝た面導体は接地してセルを作らない。面上のノード番号は `ground_id()` (wire.c) が
    0 に書き換える : 素子の種類を足したらここにも足す。導体と共有する節点にはブリックの電荷セルを作らない
-   (導体の電荷がブリックの大きなセルに広がり、εr → 1 でも導体だけに戻らない : `brick er -> 1 = none`)
+   (導体の電荷がブリックの大きなセルに広がり、εr → 1 でも導体だけに戻らない : `brick er -> 1 = none`)。体積セルと細線・リボンの M は
+   体積セルの厚み方向にも平均する (無視すると 2 倍になり Lp が正定値でなくなる : `spice wire in brick M`)
    (`brick on gp = mirror` / `brick in a gp corner` / `node number on gp` / `plate in the gp plane`)。複数面は
    `corner3 L (7 images)` / `corner3 C (2 cells)` / `x-plane dipole far` /
    `monopole x-plane = z` / コーナーの `recip`)

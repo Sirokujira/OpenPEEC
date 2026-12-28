@@ -210,6 +210,9 @@ M は等長変換かつ対合なので I(s₁, M s₂) = I(M s₁, s₂) が成�
 **導体と共有する節点にはブリックの電荷セルを作らない** : 作ると導体の電荷がブリックの大きなセルにも広がり、パッチの容量が粗い
 格子で 2 倍、ブリックを貫く線では分割するほど外れる (実際に踏んだ)。導体の節点は座標で見る (`guse`。番号は離れた点でも
 共有できる)。番人は `brick er -> 1 = none`。
+**体積セルと細線・1 層のリボンの M は体積セルの厚み方向にも平均する** (`thick_static()`) : 中立面のリボンで代用すると、ブリックを
+貫く線との M が 2 倍近くになって Lp が不定値になり、SPICE の過渡解析が発散する (実際に踏んだ。Zin には見えない)。
+番人は `spice wire in brick M`。
 面に載ったかの許容は座標の丸めだけ (1e-8 まで) で、`nodetol` を大きくしても浮いた導体は接地しない (`gp plane tolerance`)。素子の種類を足したら `ground_id()` にも足すこと。
 (`brick on gp = mirror` / `brick in a gp corner` / `brick on oblique gps` / `brick on lower gp dC` /
 `node number on gp` / `plate in the gp plane`)

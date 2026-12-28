@@ -423,7 +423,7 @@ same portability rules, no external numerical libraries.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値と比較、492 判定。許容は判定ごとに 1e-12 〜 3%)
+# 検証 (解析解・文献値と比較、493 判定。許容は判定ごとに 1e-12 〜 3%)
 # 実行ファイルは相対パスでもよい (スクリプトが絶対パスに直す)
 sh data/sample/peec_check.sh bin/peec /tmp/peec-check
 
@@ -627,7 +627,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `capacitance` | `capacitance = 1` | 1 で容量性 PEEC (電位係数) を有効化 (省略時 0) |
 | `retardation` | `retardation = 1` | 1 で遅延 (フルウェーブ PEEC) を有効化 (省略時 0) |
 | `acceleration` | `acceleration = 1` | 1 で掃引 LU 再利用の GMRES (省略時 0 = 毎周波数 LU)。結果は密 LU と実質同一 |
-| `spice` | `spice = 1 [kmin [分割数]]` | 1 で準静的な PEEC 等価回路を `peec.cir` (SPICE) に書き出す。|k| ≤ kmin の相互結合は省く (省略時 0 = すべて)。`分割数` は損失のある線路 (`tline` / `mtl`) を分ける区間の数 (省略すると損失のある線路は拒否)。入力のインダクタは `LU1`, `LU2`, ... と番号で書き、元の名前は直前の注釈行に残す。`compression`・`basis = 1`・分散の無い tanδ のブリックとは併用不可 (Debye / Lorentz / Drude / σ は R・L・C の枝で厳密に書く) |
+| `spice` | `spice = 1 [kmin [分割数]]` | 1 で準静的な PEEC 等価回路を `peec.cir` (SPICE) に書き出す。|k| ≤ kmin の相互結合は省く (省略時 0 = すべて)。`分割数` は損失のある線路 (`tline` / `mtl`) を分ける区間の数 (省略すると損失のある線路は拒否)。入力のインダクタは `LU1`, `LU2`, ... と番号で書き、元の名前は直前の注釈行に残す。書き出す結合係数の行列が正定値でなければ警告する (過渡解析が発散するため)。`compression`・`basis = 1`・分散の無い tanδ のブリックとは併用不可 (Debye / Lorentz / Drude / σ は R・L・C の枝で厳密に書く) |
 | `touchstone` | `touchstone = 1 \| 2` | 2 で `peec.sNp` (1.1) に加えて Touchstone 2.0 の `peec.ts` も書く (ポートごとの基準抵抗を記録)。省略時 1 |
 | `passivity` | `passivity = 0 \| 1` | 1 で S の受動性 (最大特異値 σ_max ≤ 1) と相反性 (max\|S − Sᵀ\|/max\|S\|) を周波数ごとに `passivity.csv` と `peec.log` に出し、σ_max > 1 + 1e-9 の周波数があれば警告する (遅延ありの PEEC の高周波での受動性の喪失や、`sparam` で読んだデータの確認用)。省略時 0 |
 | `vectfit` | `vectfit = npoles [S\|Y\|Z\|V] [iterations]` | 掃引した S (既定) / Y / Z の全要素を共通の npoles 個の極の有理関数 Σ r/(s − a) + d (+ s e : Y / Z / V) に当てはめ (vector fitting、緩和版 + fast VF、不安定な極は折り返す)、`vfit.csv` と `peec.log` (反復ごとの rms 誤差と極の表) に出す。V は平面波 (`planewave`) の誘起端子電圧で、`vftran` と組み合わせるとイミュニティ波形が得られる。iterations は極の同定の反復回数 (省略時 10)。周波数点は npoles + 2 以上必要。省略時は無効 |
@@ -722,7 +722,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `dipole_near.peec` 近傍界 vs 遠方界 | r = 50 m (24λ) で \|E\| = \|rE\|/r。漸近形 (farfield.c) と全項の数値求積 (nearfield.c) の相互検証、θ = 90°/45° | 0.1% |
 | `gp_near.peec` 地板上の境界条件 | PEC 面で接線 E と法線 H が 0 (鏡像の符号の番人、実測 2.8e-16) | 1e-12 |
 | `skew_lines.peec` 近接した平行でない線 | 往復線の端を 0.1 µm だけ傾けた Zin が平行線の閉形式の値に連続 (8.5e-6、遅延ありも)。1 mm 傾けた L が 1 分割と 40 分割で一致 (1.3e-8)。地板の上の傾いた線の L = 鏡像との二重積分 (awk の Simpson 則) | 1e-4 / 1e-6 / 1e-6 |
-| `gp_brick.peec` 地板に載ったブリック | 鏡像を陽に置いた構造 (2 倍の厚さ、地板なし) の Zin の 1/2、遠方界・近傍界も一致 (1.5e-10、密・圧縮・遅延)。直交 2 面の隅 = 鏡像 4 個、任意に回した斜めの 2 面とも一致。平行な 2 面の間で ΔC = (εr−1)ε0A/d。SPICE の読み戻し。導体と節点を共有する εr → 1 のブリック = 導体だけ (1.5e-7) | 1e-6 / 1e-5 / 1e-6 |
+| `gp_brick.peec` 地板に載ったブリック | 鏡像を陽に置いた構造 (2 倍の厚さ、地板なし) の Zin の 1/2、遠方界・近傍界も一致 (1.5e-10、密・圧縮・遅延)。直交 2 面の隅 = 鏡像 4 個、任意に回した斜めの 2 面とも一致。平行な 2 面の間で ΔC = (εr−1)ε0A/d。SPICE の読み戻し。ブリックを貫く線の M = 平行なフィラメントの式の断面平均 (0.1 %)、結合の行列が正定値。導体と節点を共有する εr → 1 のブリック = 導体だけ (1.5e-7) | 1e-6 / 1e-5 / 3e-3 / 1e-6 |
 | 幅のあるセルの相反定理 | 板 (1 層 / 2 層)、断面分割した角線、ブリック付きの板、地板の上の傾いた板で `Voc = -E₀(ê·l_eff)` (1 波長に数セルの粗い格子、実測 6e-10 以下) | 1e-7 |
 | `dipole_near.peec` スレッド数不変性 | 近傍界も `-n 1` と `-n 4` の `near.csv` が完全一致 | 完全一致 |
 | `pw_standing.peec` 地板上の定在波 (平面波の近傍界) | 入射 + 反射の厳密解 E_y = 2jE0 sin kz、H_x = 2(E0/η0) cos kz を z = 0, λ/8, λ/4, λ/2 で。散乱体は e·t = 0 で結合しない向き | 1e-6 |

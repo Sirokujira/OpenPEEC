@@ -335,6 +335,46 @@ static int ribbon_nq(const seg_t *s1, const seg_t *s2)
 	return (r <= 2.5) ? 8 : (r <= 10) ? 4 : 2;
 }
 
+/*
+体積セル s2 と、細線・1 層のリボン s1 の静的部 : s2 を厚み方向にも平均する
+
+厚みを無視して中立面のリボンにすると、線がブリックの中を通る対で M が 2 倍近くになり、Lp が正定値でなくなる
+(SPICE の過渡解析が発散する)。厚み方向の関数は s1 の高さで折れるので、そこで 2 つに分けて求積する。
+厚みの 10 倍より遠ければ 1 点 (誤差 (t/R)²/24)。
+*/
+static double thick_static(const seg_t *s1, const seg_t *s2, int nsub, int nq)
+{
+	static const double x4[4] = {-0.8611363115940526, -0.3399810435848563, 0.3399810435848563, 0.8611363115940526};
+	static const double w4[4] = {0.3478548451374538, 0.6521451548625461, 0.6521451548625461, 0.3478548451374538};
+	double t[3], n[3], h = 0, r2 = 0;
+	for (int i = 0; i < 3; i++) t[i] = (s2->x2[i] - s2->x1[i]) / s2->len;
+	for (int i = 0; i < 3; i++) {
+		const int j = (i + 1) % 3, k = (i + 2) % 3;
+		const double d = 0.5 * ((s1->x1[i] + s1->x2[i]) - (s2->x1[i] + s2->x2[i]));
+		n[i] = (t[j] * s2->wv[k]) - (t[k] * s2->wv[j]);
+		h += d * n[i];
+		r2 += d * d;
+	}
+	const double th = s2->thick;
+	if (!(th > 0) || (r2 > 100 * th * th)) return ribbon_static(s1, s2, nsub, nq);
+	h = fmax(-0.5 * th, fmin(0.5 * th, h));
+	double sum = 0;
+	for (int ps = 0; ps < 2; ps++) {
+		const double a = ps ? h : (-0.5 * th), b = ps ? (0.5 * th) : h;
+		if (!(b - a > 1e-12 * th)) continue;
+		for (int q = 0; q < 4; q++) {
+			const double z = (0.5 * (a + b)) + (0.5 * (b - a) * x4[q]);
+			seg_t s = *s2;
+			for (int i = 0; i < 3; i++) {
+				s.x1[i] += z * n[i];
+				s.x2[i] += z * n[i];
+			}
+			sum += 0.5 * (b - a) * w4[q] * ribbon_static(s1, &s, nsub, nq);
+		}
+	}
+	return sum / th;
+}
+
 // 遅延を含む幾何二重積分 (kw = 0 なら静的値がそのまま返る)
 //
 // 放射抵抗は L 項と P 項の大きな値どうしの差として現れるため、静的部に
@@ -387,7 +427,9 @@ d_complex_t neumann_pair_k(const seg_t *s1, const seg_t *s2, double a1, double a
 
 	if (is_ribbon(s1, s2)) {
 		const int nsub = ribbon_nsub(s1, s2, kw);
-		const d_complex_t is = d_complex(ribbon_static(s1, s2, nsub, ribbon_nq(s1, s2)), 0);
+		const int nq = ribbon_nq(s1, s2);
+		const d_complex_t is = d_complex((s1->vol == s2->vol) ? ribbon_static(s1, s2, nsub, nq)
+			: s2->vol ? thick_static(s1, s2, nsub, nq) : thick_static(s2, s1, nsub, nq), 0);
 		if (kw <= 0) return is;
 		return d_add(is, ribbon_corr(s1, s2, kw, nsub));
 	}

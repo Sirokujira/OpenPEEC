@@ -411,6 +411,28 @@ static int sp_excess(FILE *fp, const diel_t *dl, double c0, int k, const char *a
 	return nx;
 }
 
+// 書き出す結合係数の行列 (|k| <= kmin は 0) が正定値か (Cholesky 分解。負の固有値があると SPICE の過渡解析が発散する)
+static int k_posdef(const peec_t *p)
+{
+	const int n = p->nseg;
+	double *a = (double *)malloc((size_t)n * n * sizeof(double));
+	int ok = (a != NULL);
+	for (int i = 0; ok && (i < n); i++) {
+		double *ai = &a[(size_t)i * n];
+		for (int j = 0; ok && (j <= i); j++) {
+			const double *aj = &a[(size_t)j * n];
+			double v = p->lp[((size_t)j * n) + i].r / sqrt(p->lp[((size_t)i * n) + i].r * p->lp[((size_t)j * n) + j].r);
+			if ((i != j) && (fabs(v) <= p->spkmin)) v = 0;
+			for (int k = 0; k < j; k++) v -= ai[k] * aj[k];
+			if (i != j) ai[j] = v / aj[j];
+			else if (v > 0) ai[i] = sqrt(v);
+			else ok = 0;
+		}
+	}
+	free(a);
+	return ok;
+}
+
 int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 {
 	if (!p->spice) return 0;
@@ -629,6 +651,11 @@ int output_spice(const peec_t *p, const char *fn, FILE *fp_log)
 
 	fprintf(fp_log, "spice : %s (%d cells, %d couplings, %d dropped with |k| <= %g, %d capacitors)\n",
 		fn, ns, nk, ndrop, p->spkmin, ncap);
+	if ((ns > 0) && !k_posdef(p)) {
+		for (int k = 0; k < 2; k++) {
+			fprintf(k ? fp_log : stdout, "%s\n", "*** warning : the partial inductance matrix in the spice netlist is not positive definite (.tran may diverge); reduce kmin or refine the cells");
+		}
+	}
 	if (p->retardation || p->skin) {
 		fprintf(fp_log, "*** warning : spice netlist holds quasi-static DC elements (retardation / skin effect not represented)\n");
 	}

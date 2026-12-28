@@ -1319,6 +1319,19 @@ set -- "$(gpx "$v1")" "$(gpx "$v1\nnodetol = 1e-3")" "$(gpx "$v2\nport = 1 0 50"
 	"$(gpx "$v3")" "$(gpx "$v3\nplate = 0 0 0 .012 0 0 0 .012 0 1e-5 5.8e7 3 3")"
 echo "$*" | awk '{ n = 0; m = 0; for (i = 1; i < NF; i += 2) { n++; d = ($(i + 1) - $i) / $i; if (d < 0) d = -d; if (d > m) m = d } ok = (NF == 6) && (m <= 1e-5);
 	printf "%-24s %d pairs max rel err=%.1e -> %s (<= 1e-5)\n", "gp plane tolerance", n, m, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' || status=1
+# ブリックを貫く線とブリックの枝の M = 平行なフィラメントの相互インダクタンスを断面 4 x 4 mm で平均した値。
+# 厚みを無視すると 1.9 倍になり、結合の行列が正定値でなくなる (過渡解析が発散する。そのときは警告を出す)
+printf 'OpenPEEC 1 0\nspice = 1\ncapacitance = 1\nwire = 5e-4 0 0 5e-4 0 1e-3 1e-4 5.8e7 1\nnode = 1 5e-4 0 0\nresistor = 1 0 1\nport = 1 0 50\ndielectric = -.004 -.004 0 .008 0 0 0 .008 0 1e-3 4 2 2 1\nfrequency = 1e8 1e8 0\nend\n' > "$WORK/kvia.peec"
+run kvia.peec
+kvbad=0; grep -q 'not positive definite' "$log" && kvbad=1
+awk -v bad="$kvbad" 'function asinh(x) { return log(x + sqrt((x * x) + 1)) }
+	/^LS/ { split($1, a, "S"); l[a[2] + 0] = $4 }
+	/^KS1_/ { split($1, a, "_"); k[a[2] + 0] = $4 }
+	END { for (i in k) { m = k[i] * sqrt(l[1] * l[i]); if (m > mx) mx = m } n = 200; h = 4e-3 / n; z = 1e-3;
+		for (i = 0; i < n; i++) for (j = 0; j < n; j++) { x = ((i + 0.5) * h) - 2.5e-3; y = ((j + 0.5) * h) - 2e-3; d = sqrt((x * x) + (y * y));
+			s += 2e-7 * ((z * asinh(z / d)) - sqrt((z * z) + (d * d)) + d) }
+		s /= n * n; e = (mx - s) / s; if (e < 0) e = -e; ok = (bad == 0) && (e <= 3e-3);
+		printf "%-24s M=%.4e expected=%.4e H, K positive definite -> %s (<= 0.3%%)\n", "spice wire in brick M", mx, s, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$WORK/peec.cir" || status=1
 # 面内を走る線は断る (自分の鏡像と打ち消し合う)
 printf 'OpenPEEC 1 0\ncapacitance = 1\ngroundplane = 0\nwire = 0 0 0 0.1 0 0 1e-3 0 2\nnode = 1 0 0 0\nport = 1 0 50\nfrequency = 1e6 1e6 0\nend\n' > "$WORK/gpw.peec"
 if (cd "$WORK" && "$PEEC" -n 1 gpw.peec) > "$WORK/gpw.out" 2>&1 || ! grep -q 'runs in the ground plane' "$WORK/gpw.out"; then
