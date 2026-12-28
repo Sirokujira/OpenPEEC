@@ -539,6 +539,7 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		p->nnf, np, p->nfreq, dopw ? " (+ plane-wave total field)" : "");
 	fflush(fp_log);
 
+	if (ret) printf("%s\n", "*** memory allocation error (nearfield + dball / drod)");
 	nfq_free(&qp);
 	free(xb);
 	nfq_free(&qi);

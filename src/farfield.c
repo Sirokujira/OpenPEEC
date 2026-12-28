@@ -86,7 +86,12 @@ static d_complex_t *ff_dipole(const peec_t *p, double f, const d_complex_t *q, c
 	dsurf_panels(p, &np);
 	d_complex_t *x = (d_complex_t *)malloc((size_t)(p->nchg + np) * sizeof(d_complex_t));
 	d_complex_t *mom = (d_complex_t *)calloc((size_t)3 * p->ndbody, sizeof(d_complex_t));
-	if ((x != NULL) && (mom != NULL) && !dsurf_bound(p, f, q, w, nw, kw, x)) dsurf_dipole(p, x, mom);
+	if ((x == NULL) || (mom == NULL) || dsurf_bound(p, f, q, w, nw, kw, x)) {
+		printf("%s\n", "*** memory allocation error (farfield + dball / drod)");
+		free(mom);
+		mom = NULL;
+	}
+	else dsurf_dipole(p, x, mom);
 	free(x);
 	return mom;
 }
@@ -151,6 +156,7 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 
 	fprintf(fp, "frequency[Hz],theta[deg],phi[deg],rEtheta_real[V],rEtheta_imag[V],rEphi_real[V],rEphi_imag[V],D[dBi],G[dBi]\n");
 
+	int bad = 0;
 	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
 		const double f = freq_at(p, ifreq);
 		const double kw = 2 * PI * f / C0;
@@ -160,6 +166,10 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 			? exc_mix(p, &p->cellq[QIDX(p, ifreq, 0, 0)], p->ncell, qbuf) : NULL;
 		// 曲面の誘電体 : 束縛電荷の双極子 (無ければ NULL)
 		d_complex_t *mom = (p->ndbody > 0) ? ff_dipole(p, f, qcur, NULL, 0, 0) : NULL;
+		if ((p->ndbody > 0) && (mom == NULL)) {
+			bad = 1;
+			break;
+		}
 
 		// 方向ごとの遠方界と放射強度 U
 		for (int it = 0; it <= nth; it++) {
@@ -249,7 +259,7 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 	free(qbuf);
 	fclose(fp);
 
-	return 0;
+	return bad;
 }
 
 
@@ -319,6 +329,7 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 	fprintf(fp, "frequency[Hz],theta[deg],phi[deg],rEtheta_real[V],rEtheta_imag[V],rEphi_real[V],rEphi_imag[V],RCS[m^2],RCS[dBsm]\n");
 
 	d_complex_t *mom = NULL;                       // 曲面の誘電体の双極子
+	int bad = 0;
 	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
 		const double f = freq_at(p, ifreq);
 		const double kw = 2 * PI * f / C0;
@@ -332,6 +343,10 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 			pw_wave_t w[PW_WMAX];
 			const int nw = pw_waves(p, kw, w);
 			mom = ff_dipole(p, f, qcur, w, nw, kw);
+			if (mom == NULL) {
+				bad = 1;
+				break;
+			}
 		}
 
 		for (int it = 0; it <= nth; it++) {
@@ -427,5 +442,5 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 	free(ep);
 	fclose(fp);
 
-	return 0;
+	return bad;
 }

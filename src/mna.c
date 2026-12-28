@@ -768,13 +768,13 @@ int pw_waves(const peec_t *p, double kw, pw_wave_t *w)
 	return nw;
 }
 
-void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
+int mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 {
 	const int n = p->nunknown;
 	const double kw = 2 * PI * f / C0;
 
 	memset(b, 0, (size_t)n * sizeof(d_complex_t));
-	if (!p->pw) return;
+	if (!p->pw) return 0;
 
 	pw_wave_t w[PW_WMAX];
 	const int nw = pw_waves(p, kw, w);
@@ -791,23 +791,27 @@ void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 		// 曲面の誘電体 : 分極が導体に作る電位 φ。電荷は q = C (V - φ) なので右辺に jω C φ
 		// (電荷が未知数なら電荷行 P q - V = -φ)
 		d_complex_t *v = (d_complex_t *)malloc((size_t)p->ncell * sizeof(d_complex_t));
-		if ((v != NULL) && !dsurf_vinc(p, f, w, nw, kw, v)) {
-			const int qexp = (p->offQ < p->nunknown);
-			for (int i = 0; i < p->ncell; i++) {
-				if (qexp) {
-					b[p->offQ + i] = d_sub(b[p->offQ + i], v[i]);
-					continue;
-				}
-				const int m = p->nodemap[p->cellid[i]];
-				for (int j = 0; (m >= 0) && (j < p->ncell); j++) {
-					b[m] = d_add(b[m], d_mul(d_complex(0, 2 * PI * f), d_mul(p->cmat[((size_t)i * p->ncell) + j], v[j])));
-				}
+		if ((v == NULL) || dsurf_vinc(p, f, w, nw, kw, v)) {
+			printf("%s\n", "*** memory allocation error (planewave + dball / drod)");
+			free(v);
+			return 1;
+		}
+		const int qexp = (p->offQ < p->nunknown);
+		for (int i = 0; i < p->ncell; i++) {
+			if (qexp) {
+				b[p->offQ + i] = d_sub(b[p->offQ + i], v[i]);
+				continue;
+			}
+			const int m = p->nodemap[p->cellid[i]];
+			for (int j = 0; (m >= 0) && (j < p->ncell); j++) {
+				b[m] = d_add(b[m], d_mul(d_complex(0, 2 * PI * f), d_mul(p->cmat[((size_t)i * p->ncell) + j], v[j])));
 			}
 		}
 		free(v);
 	}
 	// basis = 1 : 電荷行 (傾斜関数の試験) の右辺 + <chi_n, E_inc>
 	basis_rhs_planewave(p, kw, w, nw, b);
+	return 0;
 }
 
 /*

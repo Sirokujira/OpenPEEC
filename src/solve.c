@@ -172,7 +172,7 @@ static int z_to_s(peec_t *p, int ifreq, d_complex_t *m, d_complex_t *minv,
 圧縮経路では電荷が未知数そのものなので直接読む。密経路は q = C v
 (v は各セルのノード電位、基準ノードは 0 V)。ポート励振と平面波励振で共通。
 */
-static void cell_charges(const peec_t *p, int comp, double fpw, const d_complex_t *b, d_complex_t *q)
+static int cell_charges(const peec_t *p, int comp, double fpw, const d_complex_t *b, d_complex_t *q)
 {
 	// 平面波 (fpw > 0) + 曲面の誘電体 : 分極が作る電位 φ を引く (q = C (V - φ))
 	d_complex_t *phi = NULL;
@@ -181,7 +181,11 @@ static void cell_charges(const peec_t *p, int comp, double fpw, const d_complex_
 		const double kw = 2 * PI * fpw / C0;
 		const int nw = pw_waves(p, kw, w);
 		phi = (d_complex_t *)calloc((size_t)p->ncell, sizeof(d_complex_t));
-		if (phi != NULL) dsurf_vinc(p, fpw, w, nw, kw, phi);
+		if ((phi == NULL) || dsurf_vinc(p, fpw, w, nw, kw, phi)) {
+			printf("%s\n", "*** memory allocation error (cell charges)");
+			free(phi);
+			return 1;
+		}
 	}
 	for (int m = 0; m < p->ncell; m++) {
 		d_complex_t v = d_complex(0, 0);
@@ -199,6 +203,7 @@ static void cell_charges(const peec_t *p, int comp, double fpw, const d_complex_
 		q[m] = v;
 	}
 	free(phi);
+	return 0;
 }
 
 
@@ -392,7 +397,7 @@ int solve(peec_t *p, FILE *fp_log)
 			}
 			// セル電荷 (cell_charges : 圧縮経路は未知数、密経路は q = C v)
 			if (p->cellq != NULL) {
-				cell_charges(p, qexp, 0, b, &p->cellq[QIDX(p, ifreq, j, 0)]);
+				if (cell_charges(p, qexp, 0, b, &p->cellq[QIDX(p, ifreq, j, 0)])) goto done;
 			}
 		}
 
@@ -406,7 +411,7 @@ int solve(peec_t *p, FILE *fp_log)
 		// 平面波入射 : ポートには何もスタンプされていない (= 開放) ので、
 		// 端子間電圧がそのまま開放端電圧 Voc になる
 		if (p->voc != NULL) {
-			mna_rhs_planewave(p, f, b);
+			if (mna_rhs_planewave(p, f, b)) goto done;
 			if (lin_rhs(p, f, &cp, &ac, a, piv, b, fp_log)) goto done;
 			for (int i = 0; i < p->nport; i++) {
 				const int i1 = p->nodemap[p->port[i].n1];
@@ -423,7 +428,7 @@ int solve(peec_t *p, FILE *fp_log)
 			}
 			// 誘起電荷 (近傍界の -grad phi 項に使う)
 			if (p->cellqpw != NULL) {
-				cell_charges(p, qexp, f, b, &p->cellqpw[(size_t)ifreq * p->ncell]);
+				if (cell_charges(p, qexp, f, b, &p->cellqpw[(size_t)ifreq * p->ncell])) goto done;
 			}
 		}
 

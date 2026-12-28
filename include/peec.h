@@ -572,7 +572,7 @@ void dsurf_free(struct dsurf_t *d);
 int  dsurf_lowrank(const peec_t *p, double f);
 d_complex_t dsurf_invenv(const peec_t *p, int h);
 d_complex_t dsurf_entry(const peec_t *p, int i, int j);
-int  dsurf_apply(const peec_t *p, const d_complex_t *x, d_complex_t *y);
+void dsurf_apply(const peec_t *p, const d_complex_t *x, d_complex_t *y);
 int  dsurf_bound(const peec_t *p, double f, const d_complex_t *q, const pw_wave_t *w, int nw, double kw, d_complex_t *x);
 int  dsurf_vinc(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *v);
 const seg_t *dsurf_panels(const peec_t *p, int *np);
@@ -629,7 +629,7 @@ void mna_rhs_port(const peec_t *p, int iport, d_complex_t *b);
 void mna_rhs_sources(const peec_t *p, d_complex_t *b);
 // 平面波 (planewave) の 1 波 : E(r) = e0 ev exp(+j k rh・r)、伝搬方向は -rh
 int  pw_waves(const peec_t *p, double kw, pw_wave_t *w);   // w は PW_WMAX 個
-void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b);
+int  mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b);
 double pw_advance(const peec_t *p);
 
 // lu.c

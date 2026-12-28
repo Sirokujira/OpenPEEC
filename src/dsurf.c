@@ -44,6 +44,7 @@ struct dsurf_t {
 	double flu;
 	d_complex_t *ub, *vb;         // 束縛電荷の低ランク項 : 導体のセルの電位 U [ncell x np] と、セルの電荷 -> パネルの電荷 V [np x ncell]
 	double fvb;
+	d_complex_t *wk;              // dsurf_apply の作業領域 [2 np]
 };
 
 static void cross(const double *a, const double *b, double *c)
@@ -294,6 +295,7 @@ void dsurf_free(struct dsurf_t *d)
 	free(d->lu);
 	free(d->ub);
 	free(d->vb);
+	free(d->wk);
 	free(d->er);
 	free(d->piv);
 	free(d);
@@ -505,7 +507,8 @@ int dsurf_lowrank(const peec_t *p, double f)
 	if (d->vb == NULL) {
 		d->ub = (d_complex_t *)calloc((size_t)nc * np, sizeof(d_complex_t));
 		d->vb = (d_complex_t *)malloc((size_t)np * nc * sizeof(d_complex_t));
-		if ((d->ub == NULL) || (d->vb == NULL)) return 1;
+		d->wk = (d_complex_t *)malloc((size_t)2 * np * sizeof(d_complex_t));
+		if ((d->ub == NULL) || (d->vb == NULL) || (d->wk == NULL)) return 1;
 		for (int h = 0; h < nh; h++) {
 			const int c = p->cellof[h];
 			for (int i = 0; i < np; i++) d->ub[((size_t)c * np) + i].r += p->chg[h].len / p->carea[c] * d->pcd[((size_t)h * np) + i];
@@ -543,13 +546,12 @@ d_complex_t dsurf_entry(const peec_t *p, int i, int j)
 }
 
 // 低ランク項と x の積を y に足す (直列 : スレッド数に依らない)
-int dsurf_apply(const peec_t *p, const d_complex_t *x, d_complex_t *y)
+void dsurf_apply(const peec_t *p, const d_complex_t *x, d_complex_t *y)
 {
 	const struct dsurf_t *d = p->dsf;
 	const int np = d->np, nc = p->ncell;
-	d_complex_t *u = (d_complex_t *)calloc((size_t)2 * np, sizeof(d_complex_t));
-	if (u == NULL) return 1;
-	d_complex_t *t = &u[np];
+	d_complex_t *u = d->wk, *t = &d->wk[np];
+	for (int k = 0; k < 2 * np; k++) u[k] = d_complex(0, 0);
 	for (int k = 0; k < np; k++) {
 		for (int j = 0; j < nc; j++) u[k] = d_add(u[k], d_mul(d->vb[((size_t)k * nc) + j], x[j]));
 	}
@@ -564,8 +566,6 @@ int dsurf_apply(const peec_t *p, const d_complex_t *x, d_complex_t *y)
 	for (int k = 0; k < np; k++) {
 		for (int i = 0; i < nc; i++) y[i] = d_add(y[i], d_rmul(0.5, d_mul(d->vb[((size_t)k * nc) + i], t[k])));
 	}
-	free(u);
-	return 0;
 }
 
 // 平面波の電束 ε0 ∫E·n dS (パネルの重心で評価) を x に足す
