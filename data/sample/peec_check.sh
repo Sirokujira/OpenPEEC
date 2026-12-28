@@ -5946,6 +5946,332 @@ else
 	status=1
 fi
 
+echo "--- linear magnetic bodies (mball / mrod)"
+# 期待値はすべて閉形式か級数 (mball.peec の先頭コメント (1) - (11))
+cp "$SRC/mball.peec" "$WORK/"
+MR="$WORK/mb.peec"
+# mbz <タグ> <番号...> : $MR を解き、「タグ Re Im ...」(Z11 か、番号 11 12 22 ... の Z) を 1 行で出す
+mbz() {
+	run mb.peec
+	printf '%s' "$1"
+	shift
+	if [ $# = 0 ]; then awk -F, 'NR == 2 {print " " $3, $4}' "$csv"; return; fi
+	for mbk in "$@"; do awk -v k="Z$mbk" '$0 == k {f = 1; next} f && (++n == 2) {printf " %s %s", $2, $3; exit}' "$log"; done
+	echo
+}
+# mbchk <ラベル> <許容> <行数> : 標準入力の「相対誤差 値 期待値」の行を全部判定する (パイプの中は別のシェルなので、status は呼ぶ側で立てる)
+mbchk() {
+	awk -v lb="$1" -v tol="$2" -v n0="$3" '{n++; e = $1 + 0; if (e < 0) e = -e; if (!(e <= mx)) mx = e; l = $0; sub(/^[^ ]* */, "", l)}
+		END {ok = (n == n0) && (mx <= tol + 0); printf "%-24s n=%d max err=%.3e (%s) -> %s (<= %g)\n", lb, n, mx, l, ok ? "OK" : "NG", tol; exit ok ? 0 : 1}'
+}
+# (1) 同軸ループ 2 本と球 : μr = 10 と、損失のある μr = 1000 (1 - 0.3j)
+{
+	for n in 0 5; do
+		for m in '10' '1000 0.3'; do
+			if [ $n = 0 ]; then b=''; else b="mball = 0 0 0 1 $n $m"; fi
+			sed "s/^mball = .*/$b/" "$SRC/mball.peec" > "$MR"
+			mbz "$n ${m%% *}" 11 12 22
+		done
+	done
+} > "$WORK/mb_1.txt"
+mbser() {
+	awk -v m="$1" '
+	$2 == m {for (i = 1; i <= 6; i++) z[$1,i] = $(i + 2)}
+	function pn1(c, n,   k, p0, p1, t, d0, d1) {	# P_n^1 = sinθ dP_n/dc
+		p0 = 1; p1 = c; d0 = 0; d1 = 1;
+		for (k = 2; k <= n; k++) {t = (((2 * k - 1) * c * p1) - ((k - 1) * p0)) / k; p0 = p1; p1 = t; t = d0 + ((2 * k - 1) * p0); d0 = d1; d1 = t}
+		return sqrt(1 - (c * c)) * d1
+	}
+	END {
+		PI = 4 * atan2(1, 1); mu0 = 4e-7 * PI; w = 2 * PI * 1e3; td = (m == 1000) ? 0.3 : 0;
+		r[1] = 1.3; h[1] = 0.4; r[2] = 1.2; h[2] = -0.7;
+		for (q = 1; q <= 3; q++) {
+			i = (q == 3) ? 2 : 1; j = (q == 1) ? 1 : 2;
+			ri = sqrt((r[i] ^ 2) + (h[i] ^ 2)); rj = sqrt((r[j] ^ 2) + (h[j] ^ 2)); sr = si = 0;
+			for (n = 1; n <= 50; n++) {
+				g = PI * mu0 * (r[i] / ri) * (r[j] / rj) * pn1(h[i] / ri, n) * pn1(h[j] / rj, n) / (n * ((ri * rj) ^ n));
+				# χ/(n μr + n + 1)、χ = m - 1 - j m tanδ
+				a = m - 1; b = -m * td; c = (n * m) + n + 1; d = -n * m * td; e = (c * c) + (d * d);
+				sr += g * ((a * c) + (b * d)) / e; si += g * ((b * c) - (a * d)) / e
+			}
+			k = (2 * q) - 1;
+			xr = z[5,k] - z[0,k]; xi = z[5,k+1] - z[0,k+1];
+			# Z = jω (L\047 - j L\047\047)
+			lr = xi / w; li = -xr / w;
+			printf "%.4e %.4e %.4e\n", sqrt(((lr - sr) ^ 2) + ((li - si) ^ 2)) / sqrt((sr * sr) + (si * si)), lr, sr;
+			if (td > 0) printf "%.4e %.4e %.4e\n", (li - si) / si, li, si
+		}
+	}' "$WORK/mb_1.txt"
+}
+mbser 10 | mbchk "mball loops (series)" 5e-3 3 || status=1
+mbser 1000 | mbchk "mball loss (series)" 5e-3 6 || status=1
+# (2) 球 2 個 (損失は #1 だけ : 物体ごとの χ を取り違えると L'' が狂う)
+{
+	for n in 0 5; do
+		if [ $n = 0 ]; then b=''; else b="mball = 0 0 0 1 $n 10 0.3\nmball = 0 0 2.6 0.8 $n 50"; fi
+		sed -e "s/^mball = .*/$b/" -e 's/ 0 0 -0.7 / 0 0 1.9 /; s/ 1.2017157 0 -0.7 / 1.1015727 0 1.9 /' "$SRC/mball.peec" > "$MR"
+		mbz "$n" 11 12 22
+	done
+} > "$WORK/mb_2.txt"
+awk '
+	{for (i = 1; i <= 6; i++) z[$1,i] = $(i + 1)}
+	function pn1(c, n,   k, p0, p1, t, d0, d1) {
+		p0 = 1; p1 = c; d0 = 0; d1 = 1;
+		for (k = 2; k <= n; k++) {t = (((2 * k - 1) * c * p1) - ((k - 1) * p0)) / k; p0 = p1; p1 = t; t = d0 + ((2 * k - 1) * p0); d0 = d1; d1 = t}
+		return sqrt(1 - (c * c)) * d1
+	}
+	END {
+		PI = 4 * atan2(1, 1); mu0 = 4e-7 * PI; w = 2 * PI * 1e3; N = 24; D = 2.6;
+		zb[1] = 0; zb[2] = D; ab[1] = 1; ab[2] = 0.8; mb[1] = 10; mb[2] = 50; tb[1] = 0.3; tb[2] = 0;
+		r[1] = 1.3; h[1] = 0.4; r[2] = 1.1; h[2] = 1.9;
+		for (n = 0; n <= 2 * N; n++) {bc[n,0] = 1; for (k = 1; k <= n; k++) bc[n,k] = bc[n-1,k-1] + ((k < n) ? bc[n-1,k] : 0)}
+		for (j = 1; j <= 2; j++) for (b = 1; b <= 2; b++) for (n = 1; n <= N; n++) {
+			u = h[j] - zb[b]; R = sqrt((r[j] ^ 2) + (u ^ 2)); s = r[j] / R; A[j,b,n] = s * pn1(u / R, n) / (2 * n * (R ^ n)); B[j,b,n] = C[j,b,n] = 0
+		}
+		for (j = 1; j <= 2; j++) for (it = 0; it < 60; it++) {
+			for (b = 1; b <= 2; b++) for (n = 1; n <= N; n++) {
+				t = A[j,b,n]; v = 0;
+				# 相手の球 o の r^-(k+1) P_k を中心 b で展開 : 2 が +z 側なら (-1)^k C(n+k,k)/D^(n+k+1)、1 から見た 2 は (-1)^n
+				for (k = 1; k <= N; k++) {
+					e = bc[n+k,k] / (D ^ (n + k + 1)) * ((((b == 1) ? k : n) % 2) ? -1 : 1);
+					t += B[j,3-b,k] * e; v += C[j,3-b,k] * e
+				}
+				# χ/(n μr + n + 1) = (a + jb)/(c + jd)
+				a1 = mb[b] - 1; b1 = -mb[b] * tb[b]; c1 = (n * mb[b]) + n + 1; d1 = n * b1; e = (c1 * c1) + (d1 * d1);
+				fr = -n * (ab[b] ^ (2 * n + 1)) * ((a1 * c1) + (b1 * d1)) / e; fi = -n * (ab[b] ^ (2 * n + 1)) * ((b1 * c1) - (a1 * d1)) / e;
+				Bn[b,n] = (t * fr) - (v * fi); Cn[b,n] = (t * fi) + (v * fr)
+			}
+			for (b = 1; b <= 2; b++) for (n = 1; n <= N; n++) {B[j,b,n] = Bn[b,n]; C[j,b,n] = Cn[b,n]}
+		}
+		for (q = 1; q <= 3; q++) {
+			i = (q == 3) ? 2 : 1; j = (q == 1) ? 1 : 2; L = M = 0;
+			for (b = 1; b <= 2; b++) for (n = 1; n <= N; n++) {L -= 4 * PI * mu0 * A[i,b,n] * B[j,b,n]; M -= 4 * PI * mu0 * A[i,b,n] * C[j,b,n]}
+			x = (z[5,2*q] - z[0,2*q]) / w; y = -(z[5,2*q-1] - z[0,2*q-1]) / w;
+			printf "%.4e %.4e %.4e\n%.4e %.4e %.4e\n", (x - L) / L, x, L, (y - M) / M, y, M
+		}
+	}' "$WORK/mb_2.txt" | mbchk "mball two bodies" 5e-3 6 || status=1
+# (3) 中実の円柱 (半径 1、長さ 20、μr = 4) と、中央を囲む半径 2.2 のループ
+{
+	for n in 0 2; do
+		if [ $n = 0 ]; then b=''; else b="mrod = 0 0 -10.4 0 0 9.6 1 0 20 16 2 4"; fi
+		sed -e "s/^mball = .*/$b/" -e '/^helix = 0 0 -0.7/d; /^resistor = 4/d; /^port = 3/d' -e 's/^helix = 0 0 0.4/helix = 0 0 -0.4/; s/ 1.3018587 0 0.4 / 2.2031454 0 -0.4 /' "$SRC/mball.peec" > "$MR"
+		mbz $n
+	done
+} | awk '
+	{x[$1] = $3}
+	function bi(n, x,   k, t, s) {t = (n == 0) ? 1 : (x / 2); s = t; for (k = 1; k < 60; k++) {t *= (x * x / 4) / (k * (k + n)); s += t} return s}
+	function bk(n, x,   i, s, t, c) {s = 0; for (i = 0; i <= 120; i++) {t = i * 0.08; c = (exp(t) + exp(-t)) / 2; if (x * c > 600) break; s += ((i == 0) ? 0.04 : 0.08) * exp(-x * c) * ((n == 0) ? 1 : c)} return s}
+	END {
+		PI = 4 * atan2(1, 1); b = 2.2; m = 4; nk = 80; h = 6 / nk; s = 0;
+		# 端 (k = 0) の被積分関数は (μr - 1)/(2 b^2)。Simpson
+		for (i = 0; i <= nk; i++) {
+			k = i * h; if (i == 0) f = (m - 1) / (2 * b * b);
+			else {i0 = bi(0, k); i1 = bi(1, k); f = (bk(1, k * b) ^ 2) * (m - 1) * i0 * i1 / ((m * bk(0, k) * i1) + (bk(1, k) * i0))}
+			s += f * h / 3 * (((i == 0) || (i == nk)) ? 1 : (i % 2) ? 4 : 2)
+		}
+		L = 2 * 4e-7 * PI * b * b * s; y = (x[2] - x[0]) / (2 * PI * 1e3); printf "%.4e %.5e %.5e\n", (y - L) / L, y, L
+	}' | mbchk "mrod solid (Bessel)" 1e-2 1 || status=1
+# mbrect <x> <先の x> <高さの半分> <節点> [偏角] : 軸に平行な辺を x に持つ矩形の 1 巻き (隙間は帰りの辺の端に 1e-4)
+mbrect() {
+	awk -v x="$1" -v y="$2" -v h="$3" -v n="$4" -v a="${5:-0}" 'function p(r, z) {return sprintf("%.12g %.12g %.12g", r * cos(a), r * sin(a), z)}
+		BEGIN {
+			w = " 1e-4 5.8e7 1\n"; e = y + ((x - y) * 0.9999);
+			printf "node = %d %s\nnode = %d %s\n", n, p(x, -h), n + 1, p(e, -h);
+			printf "wire = %s %s%s", p(x, -h), p(x, h), w; printf "wire = %s %s%s", p(x, h), p(y, h), w;
+			printf "wire = %s %s%s", p(y, h), p(y, -h), w; printf "wire = %s %s%s", p(y, -h), p(e, -h), w
+		}'
+}
+mbcore='mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 2 24 2'
+# (4) 軸上の線 (1000 (1 - 0.2j)、100 Hz と 10.05 kHz と 20 kHz)。オプションと同時に
+for o in '' 'skineffect = 1\nacceleration = 1\n' 'capacitance = 1\n'; do
+	for b in '' "$mbcore 1000 0.2"; do
+		{ printf "OpenPEEC 1 0\ntitle = toroid core\n$o"; mbrect 0 2 2 1; printf '%s\nport = 1 2 50\nfrequency = 100 20000 2\nend\n' "$b"; } > "$MR"
+		run mb.peec
+		cp "$csv" "$WORK/mb_4$([ -z "$b" ] && echo 0).csv"
+	done
+	paste -d, "$WORK/mb_40.csv" "$WORK/mb_4.csv" | awk -F, 'NR > 1 {
+		w = 2 * 4 * atan2(1, 1) * $2; g = 2e-7 * 0.01 * log(2); r = ($10 - $3) / w; x = ($11 - $4) / w;
+		printf "%.4e L\047=%.6e\n%.4e L\047\047=%.6e\n", (x / (g * 999)) - 1, x, (r / (g * 200)) - 1, r}'
+done | mbchk "mrod toroid (exact)" 1e-4 18 || status=1
+# (5) 6 回と 4 回の巻線
+{
+	printf 'OpenPEEC 1 0\ntitle = two windings\n%s 1e5\n' "$mbcore"
+	i=0
+	while [ $i -lt 10 ]; do
+		mbrect 0.007 0.023 0.008 $((2 * i + 1)) "$(awk -v i=$i 'BEGIN {print i * 0.8 * atan2(1, 1)}')"
+		[ $i = 0 ] || [ $i = 6 ] || echo "resistor = $((2 * i)) $((2 * i + 1)) 1e-3"
+		i=$((i + 1))
+	done
+	printf 'resistor = 12 20 1\nresistor = 12 0 1\nport = 1 12 50\nport = 13 20 50\nfrequency = 1e5 1e5 0\nend\n'
+} > "$MR"
+mbz x 11 12 22 | awk '{w = 2e5 * 4 * atan2(1, 1); g = w * 2e-7 * 0.01 * log(2) * 99999; printf "%.4e N^2=%.4f\n%.4e N1N2=%.4f\n%.4e N^2=%.4f\n", ($3 / g / 36) - 1, $3 / g, ($5 / g / 24) - 1, $5 / g, ($7 / g / 16) - 1, $7 / g}' | mbchk "mrod N turns, 2 windings" 1e-3 3 || status=1
+# (6) 鎖のようにつながった芯 (軸 z と軸 y)。線 1 は芯 1 だけ、線 2 は芯 2 だけを通る (μr は 2e4 と 1e4)
+for m in '1 1' '2e4 1e4'; do
+	{
+	printf "OpenPEEC 1 0\ntitle = linked cores\nmrod = 0 0 -0.003 0 0 0.003 0.02 0.013 2 24 2 ${m% *}\nmrod = 0.0165 -0.003 0 0.0165 0.003 0 0.016 0.0095 2 24 2 ${m#* }\n"
+	mbrect -0.0055 -2 2 1
+	printf 'node = 3 0.0165 -2 0.006\nnode = 4 0.0165 -2 0.0061\nwire = 0.0165 -2 0.006 0.0165 2 0.006 1e-5 5.8e7 1\nwire = 0.0165 2 0.006 0.0165 2 2 1e-5 5.8e7 1\nwire = 0.0165 2 2 0.0165 -2 2 1e-5 5.8e7 1\nwire = 0.0165 -2 2 0.0165 -2 0.0061 1e-5 5.8e7 1\n'
+	printf 'resistor = 2 0 1\nresistor = 4 0 1\nport = 1 2 50\nport = 3 4 50\nfrequency = 1e3 1e3 0\nend\n'
+	} > "$MR"
+	mbz x 11 12 22
+done | awk 'NR == 1 {u = $3; v = $5; t = $7; next} {$3 -= u; $5 -= v; $7 -= t; w = 2e3 * 4 * atan2(1, 1); a = w * 2e-7 * 0.006 * 19999 * log(20 / 13); b = w * 2e-7 * 0.006 * 9999 * log(16 / 9.5); printf "%.4e\n%.4e\n%.4e L=%.5f/%.5f\n", ($3 / a) - 1, $5 / b, ($7 / b) - 1, $3 / a, $7 / b}' | mbchk "mrod linked cores" 3e-3 3 || status=1
+# (7) 端の開いた線 (長さ 0.03) と、断面を分けた角線の 1 巻き (μr = 1e5)
+for b in '' "$mbcore 1e4"; do
+	printf 'OpenPEEC 1 0\ntitle = open wire\nnode = 1 0 0 -0.015\nnode = 2 0 0 0.015\nwire = 0 0 -0.015 0 0 0.015 1e-4 5.8e7 1\n%s\nport = 1 2 50\nfrequency = 1e3 1e3 0\nend\n' "$b" > "$MR"
+	mbz x
+done | awk '{x[NR] = $3} END {
+	PI = 4 * atan2(1, 1); l = 0.015; N = 40; s = 0;
+	for (i = 0; i < N; i++) for (k = 0; k < N; k++) {r = 0.01 * exp(log(2) * (i + 0.5) / N); z = 0.01 * ((k + 0.5) / N - 0.5); s += (((z + l) / sqrt((r * r) + ((z + l) ^ 2))) - ((z - l) / sqrt((r * r) + ((z - l) ^ 2)))) / (4 * PI * N * N)}
+	e = 9999 * 4e-7 * PI * 2 * PI * 0.01 * log(2) * s * s; y = (x[2] - x[1]) / (2e3 * PI); printf "%.4e %.5e %.5e\n", (y / e) - 1, y, e}' | mbchk "mrod open wire" 1e-3 1 || status=1
+# (8) 導体の種類 : 球のそばの長さ 1、幅 0.04 の導体 = 同じ位置の細線
+for b in '' 'mball = 0 0 0 1 4 20'; do
+	for c in 'wire = 1.5 -0.5 0.3 1.5 0.5 0.3 1e-3 5.8e7 2' 'bar = 1.5 -0.5 0.3 1.5 0.5 0.3 0.04 0.02 5.8e7 2 2 2' 'plate = 1.48 -0.5 0.3 0.04 0 0 0 1 0 1e-3 5.8e7 2 4' \
+	         'quad = 1.48 -0.5 0.3 1.52 -0.5 0.3 1.52 0.5 0.3 1.48 0.5 0.3 1e-3 5.8e7 2 4' 'wire = 1.5 -0.5 0.3 1.5 0.5 0.3 0.02 5.8e7 2 3'; do
+		printf 'OpenPEEC 1 0\ntitle = strip\nnode = 1 1.5 -0.5 0.3\nnode = 2 1.5 0.5 0.3\n%s\n%s\nport = 1 2 50\nfrequency = 1e6 1e6 0\nend\n' "$c" "$b" > "$MR"
+		mbz x
+	done
+done | awk '{x[NR] = $3} END {for (i = 7; i <= 10; i++) printf "%.4e %.5e %.5e\n", ((x[i] - x[i-5]) / (x[6] - x[1])) - 1, x[i] - x[i-5], x[6] - x[1]}' | mbchk "mball bar/plate/quad" 2e-3 4 || status=1
+# 1 巻きを角線の断面分割で作っても、まつわり数は厳密に 1 (節点を経由する循環)
+for c in '1e-4 5.8e7 1' '2e-3 2e-3 5.8e7 1 2 2'; do
+	for b in '' "$mbcore 1e5"; do
+		{ printf 'OpenPEEC 1 0\ntitle = turn\n'; mbrect 0.005 0.03 0.012 1 | sed "s/^wire\(.*\) 1e-4 5.8e7 1\$/$(case "$c" in 2*) echo bar;; *) echo wire;; esac)\1 $c/"; printf '%s\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n' "$b"; } > "$MR"
+		mbz x
+	done
+done | awk '{x[NR] = $3} END {g = 2e5 * 4 * atan2(1, 1) * 2e-7 * 0.01 * log(2) * 99999; printf "%.4e\n%.4e %.6f %.6f\n", ((x[2] - x[1]) / g) - 1, ((x[4] - x[3]) / g) - 1, (x[2] - x[1]) / g, (x[4] - x[3]) / g}' | mbchk "mrod subdivided turn" 5e-4 2 || status=1
+# (9) 粗い分割の細長い棒 (長さ 30、軸の分割 4 と 6) のまわりの 6 本のループ : 棒の分の ΔR と ΔX がどちらも半正定値 (受動)
+for n in 0 4 6; do
+	{
+	printf 'OpenPEEC 1 0\ntitle = passive\n'
+	i=1
+	for c in '3.3 10.1 -0.91 0.41' '2.9 13.4 -0.64 0.77' '3.8 1.7 0.38 0.92' '3.3 10.5 0.56 0.83' '3.2 3.9 0.16 0.99' '3.3 7.9 -0.6 0.8'; do
+		echo "$c $i" | awk '{printf "helix = %s 0 %s  %s 0 %s  %s 0.9 %s  0 0.999  1e-2 5.8e12 8  %d %d\nresistor = %d 0 1e-3\nport = %d %d 50\n", $1, $2, $3, $4, $1, $2, $5, $5 + 1, $5 + 1, $5, $5 + 1}'
+		i=$((i + 2))
+	done
+	[ $n = 0 ] || echo "mrod = 0 0 -15 0 0 15 1 0 $n 12 2 1e4 0.01"
+	printf 'frequency = 1e6 1e6 0\nend\n'
+	} > "$MR"
+	mbz $n 11 12 13 14 15 16 21 22 23 24 25 26 31 32 33 34 35 36 41 42 43 44 45 46 51 52 53 54 55 56 61 62 63 64 65 66
+	[ $n != 4 ] || grep -c 'much longer' "$log" > "$WORK/mb_long.txt" || true
+done > "$WORK/mb_9.txt"
+awk '
+	{for (i = 1; i <= 72; i++) z[$1,i] = $(i + 1)}
+	END {
+		mn = 1; ok = (NR == 3);
+		for (n = 4; n <= 6; n += 2) for (q = 1; q <= 2; q++) {
+			tr = 0;
+			for (i = 1; i <= 6; i++) for (j = 1; j <= 6; j++) {k = 2 * (6 * (i - 1) + j - 1) + q; a[i,j] = z[n,k] - z[0,k]; if (i == j) tr += a[i,j]}
+			if (!(tr > 0)) ok = 0;
+			# Cholesky の対角 (ログの桁の丸めの分 1e-5 trace を足しておく)
+			for (j = 1; j <= 6; j++) {
+				d = a[j,j] + (1e-5 * tr); for (k = 1; k < j; k++) d -= l[j,k] * l[j,k];
+				if (d / tr < mn) mn = d / tr;
+				if (!(d > 0)) {ok = 0; d = tr}
+				l[j,j] = sqrt(d);
+				for (i = j + 1; i <= 6; i++) {t = a[i,j]; for (k = 1; k < j; k++) t -= l[i,k] * l[j,k]; l[i,j] = t / l[j,j]}
+			}
+		}
+		printf "%-24s min pivot/trace=%.2e -> %s (> 0 : dR, dX for 6 loops, 2 meshes)\n", "mrod passive (coarse)", mn, ok ? "OK" : "NG"; exit ok ? 0 : 1
+	}' "$WORK/mb_9.txt" || status=1
+# (10) 短い棒 (長さ 2、μr = 1000) と半径 1.5 の同軸ループ (中央 z = 0、端 z = 1.5)。値は軸対称の表面電流の積分方程式 (mball.peec の先頭)。
+# 3 番目は中央を 1.1e-4 のすき間で 2 つに割った棒 (すき間の起磁力は反磁界の 1/1000 以下なので同じ値。軸の分割が足りないと数割大きくなる)
+for z in 0 1.5; do
+	for b in '' 'mrod = 0 0 -1 0 0 1 1 0 6 24 4 1000'; do
+		sed -e "s/^mball = .*/$b/" -e '/^helix = 0 0 -0.7/d; /^resistor = 4/d; /^port = 3/d' -e "s/^helix = 0 0 0.4/helix = 0 0 $z/; s/ 1.3018587 0 0.4 / 1.5021446 0 $z /" "$SRC/mball.peec" > "$MR"
+		mbz $z
+	done
+done > "$WORK/mb_a.txt"
+grep -c 'much longer' "$log" >> "$WORK/mb_long.txt" || true
+sed -e 's/^mball = .*/mrod = 0 0 -1 0 0 -5.5e-5 1 0 4 20 3 1000\nmrod = 0 0 5.5e-5 0 0 1 1 0 4 20 3 1000/' -e '/^helix = 0 0 -0.7/d; /^resistor = 4/d; /^port = 3/d' \
+	-e "s/^helix = 0 0 0.4/helix = 0 0 0/; s/ 1.3018587 0 0.4 / 1.5021446 0 0 /" "$SRC/mball.peec" > "$MR"
+mbz gap >> "$WORK/mb_a.txt"
+awk '{x[NR] = $3} END {w = 2e3 * 4 * atan2(1, 1); a = (x[2] - x[1]) / w; b = (x[4] - x[3]) / w; c = (x[5] - x[1]) / w; printf "%.4e %.5e\n%.4e %.5e\n%.4e %.5e %.5e %.5e\n", (a / 3.4405e-6) - 1, a, (c / 3.4405e-6) - 1, c, (b / 5.1395e-7) - 1, a, b, c}' "$WORK/mb_a.txt" | mbchk "mrod short, high mu" 1.5e-2 3 || status=1
+# (11) 薄い円板 (厚さ 0.002、μr = 1e6) の面内の一様な界 (半径 50 のループの中心、H = 1/2R) : ΔL = μ0 (16/3) a^3 H^2
+: > "$WORK/mb_thin.txt"
+for b in '' 'mrod = 0 -0.001 0 0 0.001 0 1 0 1 24 5 1e6'; do
+	sed -e "s/^mball = .*/$b/" -e '/^helix = 0 0 -0.7/d; /^resistor = 4/d; /^port = 3/d' -e "s/^helix = 0 0 0.4/helix = 0 0 0/; s/ 1.3018587 0 0.4 / 50.071487 0 0 /" "$SRC/mball.peec" > "$MR"
+	mbz x
+	grep -c 'much longer' "$log" >> "$WORK/mb_thin.txt" || true
+done | awk '{x[NR] = $3} END {PI = 4 * atan2(1, 1); y = (x[2] - x[1]) / (2e3 * PI); e = 4e-7 * PI * 16 / 3 / 1e4; printf "%.4e %.5e %.5e\n", (y / e) - 1, y, e}' | mbchk "mrod thin disc" 1.5e-2 1 || status=1
+# SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
+sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
+spexp "mball spice reimport" "$WORK/mb_sp.peec"
+mbbad=''
+for m in '' '1' '1000 0.3'; do
+	for t in 1 4; do
+		b=''; if [ -n "$m" ]; then b="mball = 0 0 0 1 3 $m\nmrod = 5 0 0 6 0 0 1 0.5 2 12 2 $m"; fi
+		sed "s/^mball = .*/$b/" "$SRC/mball.peec" > "$MR"
+		(cd "$WORK" && "$PEEC" -n $t mb.peec > /dev/null)
+		cat "$csv" "$WORK/peec.s2p" > "$WORK/mb_t$t.csv"
+	done
+	cmp -s "$WORK/mb_t1.csv" "$WORK/mb_t4.csv" || mbbad="$mbbad threads($m)"
+	[ -n "$m" ] || cp "$WORK/mb_t1.csv" "$WORK/mb_t0.csv"
+	if [ "$m" = 1 ]; then cmp -s "$WORK/mb_t0.csv" "$WORK/mb_t1.csv" || mbbad="$mbbad mur=1"; fi
+	if [ "$m" = '1000 0.3' ] && cmp -s "$WORK/mb_t0.csv" "$WORK/mb_t1.csv"; then mbbad="$mbbad no-effect"; fi
+done
+if [ -z "$mbbad" ]; then
+	printf "%-24s -> OK (mu_r = 1 = no body, -n 1 = -n 4)\n" "mball noop / threads"
+else
+	printf "%-24s -> NG (%s)\n" "mball noop / threads" "$mbbad" >&2
+	status=1
+fi
+# 粗い分割の警告は、近いときだけ出る
+mbw=''
+for d in '0.4 6' '0 6' '0 20'; do
+	sed -e "s/^mball = .*/mball = 0 0 0 1 ${d#* } 10/" -e "s/^helix = 0 0 0.4  0 0 1  1.3018587 0 0.4/helix = 0 0 ${d% *}  0 0 1  $(awk -v z="${d% *}" 'BEGIN {print (z > 0) ? 1.3 : 1.05}') 0 ${d% *}/" "$SRC/mball.peec" > "$MR"
+	# 細かい分割は面の数だけを上限で確かめる (解くのは粗い 2 つ)
+	[ "$d" = '0 20' ] && sed -i.bak 's/^mball = .*/mball = 0 0 0 1 21 10/' "$MR"
+	(cd "$WORK" && "$PEEC" -n 2 mb.peec > mb.out 2>&1) || true
+	mbw="$mbw$(grep -c 'warning : mball.*closer' "$WORK/mb.out" || true)$(grep -c 'too many surface panels' "$WORK/mb.out" || true) "
+done
+# (9) の長いパネルと (10) の短い棒、(11) の薄い円板 (磁性体なし / あり)
+mbw="$mbw$(tr '\n' ' ' < "$WORK/mb_long.txt")$(tr '\n' ' ' < "$WORK/mb_thin.txt")"
+# 物体どうしが近いとき (すき間 0.05) と離れているとき (1.5)
+for d in 3.05 4.5; do
+	sed "s/^mball = .*/mball = 0 0 -2 0.5 2 10\nmball = 0 0 -$d 0.5 2 10/" "$SRC/mball.peec" > "$MR"
+	(cd "$WORK" && "$PEEC" -n 2 mb.peec > mb.out 2>&1) || true
+	mbw="$mbw$(grep -c 'warning : m.*closer to each other' "$WORK/mb.out" || true) "
+done
+# 使えない指定
+mbbad=''
+n=0
+mbg() {
+	n=$((n + 1))
+	sed "$1" "$SRC/mball.peec" > "$MR"
+	(cd "$WORK" && "$PEEC" -n 1 mb.peec > mb.out 2>&1) && mbbad="$mbbad $n"
+	grep -q "\*\*\*.*\(mball\|mrod\).*$2" "$WORK/mb.out" || mbbad="$mbbad $n"
+}
+for o in 'retardation = 1' 'capacitance = 1\nbasis = 1' 'compression = 1' 'groundplane = -3' 'planewave = 0 0 1 1' 'farfield = 4 4' 'nearfield = 0 0 3 0 0 3 0 0 0' \
+         'capacitance = 1\ndball = 5 0 0 1 2 4' 'capacitance = 1\ndielectric = 5 0 0 1 0 0 0 1 0 1 4 1 1 1'; do mbg "s/^title/$o\ntitle/" requires; done
+mbg 's/^title/spice = 1\ntitle/; s/^mball = .*/& 0.1/' requires
+mbg 's/^mball = .*/& 0 5 1e6/' dispersion
+mbg 's/^mball = .*/mball = 0 0 0 1 3 0.5/'
+mbg 's/^mball = .*/mball = 0 0 0 1 3 1O/'
+mbg 's/^mball = .*/mball = 0 0 0 1 0 10/'
+mbg 's/^mball = .*/mrod = 0 0 -1 0 0 1 0.5 0.6 4 12 2 10/'
+mbg 's/^mball = .*/&\nmball = 0 0 0 0.5 2 10/' 'inside another'
+mbg 's/^mball = .*/&\nmball = 1.5 0 0 0.6 2 10/' 'crosses #1 (keep them apart)'
+mbg 's/^mball = .*/&\nmball = 1.5 0 0 0.5 2 10/' 'touches or crosses #1 (keep'
+mbg 's/^mball = .*/mball = 0 0 0 1.4 3 10/' 'contains a conductor'
+mbg 's/^mball = .*/mball = 1.3 0 0.4 0.05 2 10/' 'contains a conductor'
+mbg 's/^mball = .*/mrod = 1.4 0 0 1.4 0 0.399 0.3 0 2 12 2 10/' 'contains a conductor'
+mbg 's/^mball = .*/&\nplate = 4 -2 -2 0 4 0 0 0 4 1e-3 5.8e7 1 1\nmball = 4 0.1 0.2 0.3 2 10/' 'contains a conductor'
+# 細い棒が、セルの中心線からも縁からも離れた所で板を貫く (多面体の辺と板の交差だけで分かる)
+mbg 's/^mball = .*/&\nplate = 4 -2 -2 0 4 0 0 0 4 1e-3 5.8e7 1 1\nmrod = 3.5 0.5 0.4 4.5 0.5 0.4 0.1 0 2 12 1 10/' 'contains a conductor'
+# 狭いすき間で向かい合う端面 : 軸の分割が足りない (自分 / 相手の側)、すき間が狭すぎる
+mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 2 12 2 10\nmrod = 0 0 -0.999 0 0 1 0.9 0 4 12 2 10/' '#1 : 2 axial divisions .* use 4 or more'
+mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 4 12 2 10\nmrod = 0 0 -0.999 0 0 1 0.9 0 3 12 2 10/' '#2 : 3 axial divisions .* use 4 or more'
+mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 4 12 2 10\nmrod = 0 0 -0.99995 0 0 1 0.9 0 4 12 2 10/' 'too narrow'
+# 軸 1 分割の棒 (薄い円板でない)
+sed 's/^mball = .*/mrod = 0 0 -0.4 0 0 0.4 1 0 1 12 2 10/' "$SRC/mball.peec" > "$MR"
+(cd "$WORK" && "$PEEC" -n 2 mb.peec > mb.out 2>&1) || true
+mbw="$mbw$(grep -c 'one axial division only' "$WORK/mb.out" || true) "
+if [ -z "$mbbad" ] && [ "$mbw" = '00 10 01 1 0 0 1 1 0 1 ' ]; then
+	printf "%-24s -> OK (%d rejected, mesh warnings only when coarse)\n" "mball guard" $n
+else
+	printf "%-24s -> NG (wrong :%s, warnings %s)\n" "mball guard" "$mbbad" "$mbw" >&2
+	status=1
+fi
+
 echo "--- HDF5 converter (tools/peec2h5.py)"
 # ソルバー本体は依存ゼロなので、変換スクリプトは numpy + h5py がある環境
 # でだけ検証する (無ければスキップ : CI の 3 OS には入れない)。

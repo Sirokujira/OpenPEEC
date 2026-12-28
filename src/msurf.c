@@ -1,0 +1,926 @@
+/*
+msurf.c
+
+線形の磁性体 (mball = 球、mrod = 円柱・円筒 = 環状の芯) : 表面だけの準静的な扱い
+
+磁性体は回路の未知数を増やさず、部分インダクタンス行列に ΔLp を足すだけなので、表皮効果・容量・多ポート・SPICE 出力は
+そのまま使える。χ = μr - 1、G = 1/4πR、法線は外向き。枝 j (1 A) が真空中に作る磁界を、磁性体の中で H_j = ∇g_j + c_j h (+ w) と分ける。
+h は中が空洞の芯 (円筒) の中で回転も発散も無く、面に平行で、穴のまわりの循環が 2π の界、c_j = 芯の中の円に沿う循環 / 2π。
+
+【エネルギーの形】 磁化した後の磁性体の中の磁界は ∇Γ_j + c_j h で、ΔL_ij = μ0 ∫ χ H_i・(∇Γ_j + c_j h) dV。∇g と h は直交するので
+
+  ΔL_ij = μ0 Σ_b χ_b [∫ ∇g_i・∇Γ_j dV + Q_b c_i c_j]、   Q = ∫h² dV = 2π l ln(ro/ri)
+
+残りは表面の作用素で書ける。V = 単層 (∬σσ'G)、S = 内部の Dirichlet → Neumann (対称で半正定値、定数だけが核)、N = S の逆 (総和 0 の
+面密度の上) とすると、σ = ∂Γ/∂n について  Γ = g - V χσ、Γ = Nσ なので、τ = χσ (磁荷) を未知数にして
+
+  (N/χ + V) τ_j = g_j - 定数、  Στ = 0 (物体ごと)、     ΔL_ij = μ0 g_i・(N/χ + V)^-1 g_j         ... (A)
+
+【離散化】 τ はパネルで一定、Γ と g は頂点の値の 1 次式 (四角形は頂点の平均を中心に置いて 4 個の三角形に分ける)。φ_a = 頂点 a の基底、
+P_ia = ∫_i φ_a、K = 二重層、curl φ = n x ∇φ とすると、Galerkin の行列は
+
+  W_ab = ∬ G curlφ_a・curlφ_b'、  B = P/2 + K、  S = W + B^T V^-1 B、  N = P S^-1 P^T、  g = P S^-1 r、  r_a = ∫ φ_a n・H dS = ∫ curlφ_a・A dS/μ0
+
+【対称・受動 (半正定値) であること】 分割の粗さや求積の誤差によらず、次から厳密に従う。
+  - V は対称にして Cholesky 分解するので、分解できれば正定値。S = W + (L^-1 B)^T (L^-1 B) も分解できることを確かめる。N = (Ls^-1 P^T)^T (Ls^-1 P^T) ≥ 0
+  - χ = μ'(1 - j tanδ) - 1 なので 1/χ の実部も虚部も 0 以上。M = V + Σ N_b/χ_b = Mr + j Mi で Mr > 0、Mi ≥ 0 (どちらも対称)。
+    合同変換で Mr = I、Mi = diag(m ≥ 0) にそろえると、M^-1 の固有値は 1/(1 + j m) = (1 - j m)/(1 + m²)、つまり ΔL' ≥ 0 かつ ΔL'' ≥ 0
+  - (A) は F^T M^-1 F の形で、実の χ なら |L^-1 g|² の Gram 行列。Στ = 0 は直交変換 (Householder) で 1 自由度を落とすだけなので保たれる
+  - 環状の芯の項 χ Q c c^T は、c が実の列なので実部・虚部とも半正定値
+  (V か S が分解できないほど求積が悪ければ、エラーで止まる)
+
+【精度】 (A) は 2 g・τ - τ・Mτ の最大値なので、誤差は τ の誤差の 2 乗で効き (g の誤差は別 : 狭いすき間は gap_check())、上下の面が近い薄い板・壁でも粗い分割で合う。μr が大きいときは
+V だけが残り、反磁界の打ち消しによる桁落ちが無い。角では τ が r^-1/3 で発散するので、mrod の分割は縁に寄せる (rod_pos)。
+
+c_j の線積分は、円と枝の折れ線の対ごとの Gauss の積分 = 平行四辺形を見込む立体角 / 4π で求める。閉じた回路で足すと、
+分割によらず厳密にまつわり数になる。μr が大きいほど ΔLp はこの項で決まるので、近似してはいけない。c h は面に垂直な成分を持たないので
+(A) には現れない (鎖のようにつながった芯でも、芯ごとの c は導体の電流だけで決まる)。
+
+端の開いた枝 (電荷が溜まる枝、集中素子で閉じる枝) では rot H_j ≠ 0 (変位電流) なので w が残る。∇g・h と ∫ の意味で直交するので、
+捨てた ΔLp も対称で半正定値。w は回路全体で足すと、電流が閉じる分だけ消える (残りは芯の中を通る変位電流の寄与で、準静的な回路では
+落としてよい)。c_j は w と直交するように、芯の断面での平均にする。
+*/
+
+#include "peec.h"
+
+#define MS_NB    64             // ブロックの幅 (Cholesky、W の足し込み)
+#define MS_THIN  50             // パネルの最も長い辺 / 物体の最も小さい寸法 がこれを超えたら警告する
+
+typedef struct {
+	int    nv, nt;                // 頂点と三角形の数 (三角形のパネルは 1 個、四角形は中心のまわりに 4 個)
+	int    node[4];               // 頂点の番号 (物体の中)
+	double x[5][3], n[3];         // 頂点 (最後は中心) と外向きの単位法線
+	double rad, len, area;        // 中心から頂点までの最大の距離、最も長い辺、面積
+	double at[4];                 // 三角形の面積
+	double cen[4][3];             // 三角形の重心
+	double val[4][4];             // 基底 a の三角形 t の重心での値
+	double curl[4][4][3];         // 三角形 t の上の n x ∇φ_a
+	double grad[4][4][3];
+} mpan_t;
+
+typedef struct {
+	double key, x[3];             // 頂点と、並べ替えに使うその射影
+	int    p, k;
+} vert_t;
+
+static double dot(const double *a, const double *b)
+{
+	return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]);
+}
+
+static void cross(const double *a, const double *b, double *c)
+{
+	c[0] = (a[1] * b[2]) - (a[2] * b[1]);
+	c[1] = (a[2] * b[0]) - (a[0] * b[2]);
+	c[2] = (a[0] * b[1]) - (a[1] * b[0]);
+}
+
+// 長さ n の内積 (4 本に分けて足す。順序は固定)
+static double dotn(int n, const double *a, const double *b)
+{
+	double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+	int i = 0;
+	for (; i + 3 < n; i += 4) {
+		s0 += a[i] * b[i];
+		s1 += a[i + 1] * b[i + 1];
+		s2 += a[i + 2] * b[i + 2];
+		s3 += a[i + 3] * b[i + 3];
+	}
+	for (; i < n; i++) s0 += a[i] * b[i];
+	return (s0 + s1) + (s2 + s3);
+}
+
+// L x = b (L は行優先の下三角、x に上書き)
+static void fsub(int n, const double *l, double *x)
+{
+	for (int i = 0; i < n; i++) {
+		const double *li = &l[(size_t)i * n];
+		x[i] = (x[i] - dotn(i, li, x)) / li[i];
+	}
+}
+
+// 対称行列 a (下三角だけを見る) = L L^T。正定値でなければ 1 を返す。行ごとに独立なので、スレッド数によらない
+static int chol(int n, double *a)
+{
+	for (int j0 = 0; j0 < n; j0 += MS_NB) {
+		const int j1 = (j0 + MS_NB < n) ? (j0 + MS_NB) : n;
+		int i;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 16)
+#endif
+		for (i = j0; i < n; i++) {
+			double *ai = &a[(size_t)i * n];
+			for (int j = j0; (j < j1) && (j <= i); j++) ai[j] -= dotn(j0, ai, &a[(size_t)j * n]);
+		}
+		for (int j = j0; j < j1; j++) {
+			double *aj = &a[(size_t)j * n];
+			for (int k = j0; k < j; k++) aj[k] = (aj[k] - dotn(k - j0, &aj[j0], &a[((size_t)k * n) + j0])) / a[((size_t)k * n) + k];
+			const double d = aj[j] - dotn(j - j0, &aj[j0], &aj[j0]);
+			if (!(d > 0)) return 1;
+			aj[j] = sqrt(d);
+		}
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 16)
+#endif
+		for (i = j1; i < n; i++) {
+			double *ai = &a[(size_t)i * n];
+			for (int k = j0; k < j1; k++) ai[k] = (ai[k] - dotn(k - j0, &ai[j0], &a[((size_t)k * n) + j0])) / a[((size_t)k * n) + k];
+		}
+	}
+	return 0;
+}
+
+static int cmp_vert(const void *a, const void *b)
+{
+	const vert_t *s = (const vert_t *)a, *t = (const vert_t *)b;
+	if (s->key != t->key) return (s->key < t->key) ? -1 : 1;
+	return (s->p != t->p) ? ((s->p < t->p) ? -1 : 1) : (s->k - t->k);
+}
+
+// 物体 1 個のパネル pan[0 .. n) の頂点に、同じ点が同じ番号になるように番号を付ける。頂点の数を返す (0 = 閉じた面でない)
+static int number_nodes(int n, mpan_t *pan, int hole)
+{
+	int nv = 0, m = 0, nn = 0;
+	double size = 0;
+	for (int p = 0; p < n; p++) nv += pan[p].nv;
+	vert_t *q = (vert_t *)malloc((size_t)nv * sizeof(vert_t));
+	if (q == NULL) return 0;
+	for (int p = 0; p < n; p++) {
+		for (int k = 0; k < pan[p].nv; k++, m++) {
+			memcpy(q[m].x, pan[p].x[k], sizeof(q[m].x));
+			for (int i = 0; i < 3; i++) size = fmax(size, fabs(q[m].x[i]));
+			q[m].key = (0.5773 * q[m].x[0]) + (0.6124 * q[m].x[1]) + (0.5401 * q[m].x[2]);
+			q[m].p = p;
+			q[m].k = k;
+		}
+	}
+	qsort(q, (size_t)nv, sizeof(vert_t), cmp_vert);
+	const double tol = 1e-12 * size;
+	for (int i = 0; i < nv; i++) {
+		if (q[i].p < 0) continue;
+		pan[q[i].p].node[q[i].k] = nn;
+		for (int j = i + 1; (j < nv) && (q[j].key - q[i].key <= 2 * tol); j++) {
+			if ((q[j].p < 0) || (fabs(q[j].x[0] - q[i].x[0]) > tol) || (fabs(q[j].x[1] - q[i].x[1]) > tol)
+			 || (fabs(q[j].x[2] - q[i].x[2]) > tol)) continue;
+			pan[q[j].p].node[q[j].k] = nn;
+			q[j].p = -1;
+		}
+		nn++;
+	}
+	free(q);
+	// Euler の式 : 頂点 - 辺 + 面 = 2 (穴があれば 0)
+	return (nn - (nv / 2) + n == (hole ? 0 : 2)) ? nn : 0;
+}
+
+static void set_panel(const seg_t *s, mpan_t *p)
+{
+	memset(p, 0, sizeof(mpan_t));
+	p->nv = s->npv;
+	p->nt = (s->npv == 3) ? 1 : 4;
+	for (int k = 0; k < p->nv; k++) {
+		const double *a = &s->pv[3 * k], *b = &s->pv[3 * ((k + 1) % p->nv)];
+		double u[3], v[3];
+		memcpy(p->x[k], a, sizeof(p->x[k]));
+		for (int i = 0; i < 3; i++) {
+			u[i] = a[i] - s->papex[i];
+			v[i] = b[i] - s->papex[i];
+			p->x[p->nv][i] += a[i] / p->nv;
+		}
+		p->rad = fmax(p->rad, sqrt(dot(u, u)));
+		double c[3];
+		cross(u, v, c);
+		for (int i = 0; i < 3; i++) {
+			p->n[i] += c[i];
+			u[i] -= v[i];
+		}
+		p->len = fmax(p->len, sqrt(dot(u, u)));
+	}
+	const double l = sqrt(dot(p->n, p->n));
+	for (int i = 0; i < 3; i++) p->n[i] /= l;
+	for (int t = 0; t < p->nt; t++) {
+		// 三角形の角 q[0..2] と、基底 a の角での値 w
+		const int q[3] = {(p->nt == 1) ? 0 : p->nv, (p->nt == 1) ? 1 : t, (p->nt == 1) ? 2 : ((t + 1) % p->nv)};
+		double u[3], v[3], c[3];
+		for (int i = 0; i < 3; i++) {
+			u[i] = p->x[q[1]][i] - p->x[q[0]][i];
+			v[i] = p->x[q[2]][i] - p->x[q[0]][i];
+			p->cen[t][i] = (p->x[q[0]][i] + p->x[q[1]][i] + p->x[q[2]][i]) / 3;
+		}
+		cross(u, v, c);
+		p->at[t] = 0.5 * dot(c, p->n);
+		p->area += p->at[t];
+		for (int a = 0; a < p->nv; a++) {
+			for (int k = 0; k < 3; k++) {
+				const double w = (q[k] == p->nv) ? (1.0 / p->nv) : ((q[k] == a) ? 1 : 0);
+				p->val[t][a] += w / 3;
+				for (int i = 0; i < 3; i++) p->curl[t][a][i] += w * (p->x[q[(k + 1) % 3]][i] - p->x[q[(k + 2) % 3]][i]) / (2 * p->at[t]);
+			}
+			cross(p->curl[t][a], p->n, p->grad[t][a]);
+		}
+	}
+}
+
+/*
+点 x から見たパネル s の単層 (三角形ごとの ∫dS/R) と、二重層 (頂点ごとの ∫ φ n'・(x - x')/R³ dS)。平面の三角形の閉形式
+
+I = 辺の ∫dl/R、m = 面内で外向きの辺の法線、h = 面からの高さ、Ω = 立体角とすると
+  ∫dS/R = Σ d I - |h Ω|、  ∫ φ h/R³ dS = φ(足) (-Ω) - h ∇φ・Σ I m
+self : x は s の上の点 (h = 0、二重層は 0)
+*/
+static void panel_pot(const mpan_t *s, const double *x, int self, double *v, double *k)
+{
+	double r[5][3], l[5], io[4], ic[4], mo[4][3], mc[4][3], dq[4], dc[4];
+	const int nv = s->nv, tri = (s->nt == 1);
+	for (int a = 0; a <= nv; a++) {
+		for (int i = 0; i < 3; i++) r[a][i] = s->x[a][i] - x[i];
+		l[a] = sqrt(dot(r[a], r[a]));
+	}
+	const double h = self ? 0 : -dot(r[nv], s->n);
+	// 外周の辺 a -> a + 1 と、中心 -> a の辺
+	for (int e = 0; e < (tri ? nv : (2 * nv)); e++) {
+		const int o = (e < nv), a = o ? e : nv, b = o ? ((e + 1) % nv) : (e - nv), q = o ? e : (e - nv);
+		double u[3], *m = o ? mo[q] : mc[q];
+		for (int i = 0; i < 3; i++) u[i] = r[b][i] - r[a][i];
+		const double el = sqrt(dot(u, u)), t = l[a] + l[b];
+		cross(u, s->n, m);
+		for (int i = 0; i < 3; i++) m[i] /= el;
+		*(o ? &io[q] : &ic[q]) = log((t + el) / fmax(t - el, 1e-15 * el));
+		*(o ? &dq[q] : &dc[q]) = dot(r[a], m);
+	}
+	for (int t = 0; t < s->nt; t++) {
+		const int a = tri ? 0 : nv, b = tri ? 1 : t, c = tri ? 2 : ((t + 1) % nv);
+		double g[3], om = 0;
+		if (tri) {
+			v[t] = (dq[0] * io[0]) + (dq[1] * io[1]) + (dq[2] * io[2]);
+			for (int i = 0; i < 3; i++) g[i] = (io[0] * mo[0][i]) + (io[1] * mo[1][i]) + (io[2] * mo[2][i]);
+		}
+		else {
+			v[t] = (dc[b] * ic[b]) + (dq[t] * io[t]) - (dc[c] * ic[c]);
+			for (int i = 0; i < 3; i++) g[i] = (ic[b] * mc[b][i]) + (io[t] * mo[t][i]) - (ic[c] * mc[c][i]);
+		}
+		if (self) continue;
+		double bc[3];
+		cross(r[b], r[c], bc);
+		om = 2 * atan2(dot(r[a], bc), (l[a] * l[b] * l[c]) + (dot(r[a], r[b]) * l[c]) + (dot(r[b], r[c]) * l[a]) + (dot(r[c], r[a]) * l[b]));
+		v[t] -= fabs(h * om);
+		if (k == NULL) continue;
+		for (int q = 0; q < nv; q++) {
+			// 足での値 = 重心での値 + ∇φ・(x - 重心) (∇φ は面内なので高さは効かない)
+			double f = s->val[t][q];
+			for (int i = 0; i < 3; i++) f += s->grad[t][q][i] * (x[i] - s->cen[t][i]);
+			k[q] -= (om * f) + (h * dot(g, s->grad[t][q]));
+		}
+	}
+}
+
+// 三角形の求積点 (重心座標と、和が 1 の重み) : 0 = 1 点、1 = 3 点、2 = 7 点、3 以上 = 三角形を 4 分割した 7 点を (段階 - 2) 回くり返す
+#define MS_NQ (7 * 16)
+static int tri_rule(int lv, double (*q)[4])
+{
+	static const double a1 = 0.470142064105115, a2 = 0.101286507323456, w1 = 0.132394152788506, w2 = 0.125939180544827;
+	int n = 1;
+	for (int i = 0; i < 3; i++) q[0][i] = 1.0 / 3;
+	q[0][3] = 1;
+	if (lv == 1) {
+		for (n = 0; n < 3; n++) {
+			for (int i = 0; i < 3; i++) q[n][i] = (i == n) ? (2.0 / 3) : (1.0 / 6);
+			q[n][3] = 1.0 / 3;
+		}
+	}
+	if (lv < 2) return n;
+	q[0][3] = 0.225;
+	for (int k = 0; k < 6; k++, n++) {
+		const double a = (k < 3) ? a1 : a2;
+		for (int i = 0; i < 3; i++) q[n][i] = (i == k % 3) ? (1 - (2 * a)) : a;
+		q[n][3] = (k < 3) ? w1 : w2;
+	}
+	for (; lv > 2; lv--) {
+		// 角の 3 個 (0 .. 2) と、中央 (3)
+		for (int s = 3; s >= 0; s--) {
+			for (int k = 0; k < n; k++) {
+				double c[4];
+				memcpy(c, q[k], sizeof(c));
+				double *d = q[(s * n) + k];
+				for (int i = 0; i < 3; i++) d[i] = 0.5 * ((s == 3) ? (1 - c[i]) : (c[i] + ((i == s) ? 1 : 0)));
+				d[3] = 0.25 * c[3];
+			}
+		}
+		n *= 4;
+	}
+	return n;
+}
+
+// 三角形 t の求積点
+static void tri_point(const mpan_t *p, int t, const double *q, double *x)
+{
+	const int a = (p->nt == 1) ? 0 : p->nv, b = (p->nt == 1) ? 1 : t, c = (p->nt == 1) ? 2 : ((t + 1) % p->nv);
+	for (int i = 0; i < 3; i++) x[i] = (q[0] * p->x[a][i]) + (q[1] * p->x[b][i]) + (q[2] * p->x[c][i]);
+}
+
+// パネル a の求積の段階 : a の頂点・辺の中点・中心から、パネル b の同じ点までの最短距離で決める
+static int quad_level(const mpan_t *a, const mpan_t *b)
+{
+	double r[3], g = 1e300;
+	for (int i = 0; i < 3; i++) r[i] = a->x[a->nv][i] - b->x[b->nv][i];
+	const double d = sqrt(dot(r, r)) - b->rad;
+	if (d > 13 * a->rad) return 0;
+	for (int m = 0; m <= 2 * a->nv; m++) {
+		for (int k = 0; k <= 2 * b->nv; k++) {
+			for (int i = 0; i < 3; i++) {
+				const double p = (m <= a->nv) ? a->x[m][i] : (0.5 * (a->x[m - a->nv - 1][i] + a->x[(m - a->nv) % a->nv][i]));
+				const double q = (k <= b->nv) ? b->x[k][i] : (0.5 * (b->x[k - b->nv - 1][i] + b->x[(k - b->nv) % b->nv][i]));
+				r[i] = p - q;
+			}
+			g = fmin(g, sqrt(dot(r, r)));
+		}
+	}
+	g /= a->rad;
+	return (g > 12) ? 0 : (g > 4) ? 1 : (g > 1.5) ? 2 : 3;
+}
+
+/*
+枝 s (1 A) の A/μ0 (4π 倍) を、パネル p の三角形ごとに面積分する。枝の側は閉形式
+(線分は対数、リボン・多角形は面の単層。体積セルは厚み方向の Gauss の 2 点)。枝の向きは一定なので大きさだけを返す
+*/
+static void panel_vecpot(const mpan_t *p, const seg_t *s, double (*const rule)[4], const int *nr, double *v)
+{
+	double c[3], d[3], u[3], g = 0;
+	for (int i = 0; i < 3; i++) {
+		c[i] = p->x[p->nv][i];
+		d[i] = s->x2[i] - s->x1[i];
+		u[i] = c[i] - s->x1[i];
+	}
+	const double f = fmin(1, fmax(0, dot(u, d) / (s->len * s->len)));
+	for (int i = 0; i < 3; i++) g += (u[i] - (f * d[i])) * (u[i] - (f * d[i]));
+	g = (sqrt(g) - (0.5 * s->wid)) / p->rad;
+	const int lv = (g > 13) ? 0 : (g > 5) ? 1 : (g > 2) ? 2 : (g > 1.2) ? 3 : 4;
+	const int line = (s->npv <= 0) && (s->wid <= 0), nl = (s->vol && !line) ? 2 : 1;
+	double w[3] = {0, 0, 0};
+	if (nl == 2) {
+		cross(d, s->wv, w);
+		const double l = s->thick / (2 * sqrt(3) * sqrt(dot(w, w)));
+		for (int i = 0; i < 3; i++) w[i] *= l;
+	}
+	for (int t = 0; t < p->nt; t++) {
+		v[t] = 0;
+		for (int q = 0; q < nr[lv]; q++) {
+			const double *b = rule[(lv * MS_NQ) + q];
+			double x[3], a = 0;
+			tri_point(p, t, b, x);
+			if (line) {
+				double r1 = 0, r2 = 0;
+				for (int i = 0; i < 3; i++) {
+					r1 += (x[i] - s->x1[i]) * (x[i] - s->x1[i]);
+					r2 += (x[i] - s->x2[i]) * (x[i] - s->x2[i]);
+				}
+				const double r = sqrt(r1) + sqrt(r2);
+				a = log((r + s->len) / fmax(r - s->len, 1e-15 * s->len));
+			}
+			for (int k = 0; !line && (k < nl); k++) {
+				double y[3];
+				for (int i = 0; i < 3; i++) y[i] = x[i] + ((k ? -1 : 1) * w[i]);
+				a += cell_potential(s, y) / (nl * s->wid);
+			}
+			v[t] += b[3] * a * p->at[t];
+		}
+	}
+}
+
+// 線分 a-b と線分 c-d の Gauss の積分 ∬ (dl x dl')・r/4πr^3 (r = x - x' の張る平行四辺形を原点から見た立体角 / 4π)
+static double link_pair(const double *a, const double *b, const double *c, const double *d)
+{
+	static const double o[3] = {0, 0, 0};
+	seg_t q;
+	q.npv = 4;
+	for (int i = 0; i < 3; i++) {
+		q.pv[i] = a[i] - c[i];
+		q.pv[3 + i] = b[i] - c[i];
+		q.pv[6 + i] = b[i] - d[i];
+		q.pv[9 + i] = a[i] - d[i];
+		q.papex[i] = 0.5 * (q.pv[i] + q.pv[6 + i]);
+	}
+	return solid_angle(&q, o) / (4 * PI);
+}
+
+// 番号 id の節点のうち x に最も近いものの座標 (無ければ x)。番号は離れた点でも共有できる
+static void node_near(const peec_t *p, int id, const double *x, double *y)
+{
+	double g = -1;
+	memcpy(y, x, 3 * sizeof(double));
+	for (int i = 0; i < p->ngnode; i++) {
+		if (p->gid[i] != id) continue;
+		double r[3];
+		for (int c = 0; c < 3; c++) r[c] = p->gxyz[(3 * i) + c] - x[c];
+		const double h = dot(r, r);
+		if ((g >= 0) && (h >= g)) continue;
+		g = h;
+		memcpy(y, &p->gxyz[3 * i], 3 * sizeof(double));
+	}
+}
+
+/*
+円筒の芯 b の中の、枝 s による循環 / 2π。芯の断面の 2 x 2 点 (軸方向と ln ρ の Gauss 点。∫h・H dV の求積) を通る円の平均
+
+断面を分けた枝は節点の位置から折れ線でつなぐ (どの枝も同じ節点で閉じるので、和が厳密に整数になる)
+*/
+static double circulation(const peec_t *p, const dbody_t *b, const seg_t *s)
+{
+	double t[3], u[3], w[3], x[4][3], sum = 0;
+	const double l = rod_frame(b, t, u, w), g = log(b->r / b->ri);
+	// 円は面積の等しい多角形で代える (矢高は芯の厚さの 1/10 まで)
+	const int n = (int)fmax(24, ceil(PI / sqrt(0.2 * (b->r - b->ri) / b->r)));
+	const double sc = sqrt((2 * PI / n) / sin(2 * PI / n));
+	node_near(p, s->n1, s->x1, x[0]);
+	memcpy(x[1], s->x1, sizeof(x[1]));
+	memcpy(x[2], s->x2, sizeof(x[2]));
+	node_near(p, s->n2, s->x2, x[3]);
+	for (int q = 0; q < 4; q++) {
+		const double z = l * ((q & 1) ? 0.7886751345948129 : 0.2113248654051871);
+		const double r = sc * b->ri * exp(g * ((q & 2) ? 0.7886751345948129 : 0.2113248654051871));
+		double y[2][3];
+		for (int i = 0; i < 3; i++) y[0][i] = b->c1[i] + (z * t[i]) + (r * u[i]);
+		for (int k = 1; k <= n; k++) {
+			const double a = 2 * PI * (k % n) / n;
+			for (int i = 0; i < 3; i++) y[1][i] = b->c1[i] + (z * t[i]) + (r * ((cos(a) * u[i]) + (sin(a) * w[i])));
+			for (int m = 0; m < 3; m++) {
+				if ((m != 1) && (x[m][0] == x[m + 1][0]) && (x[m][1] == x[m + 1][1]) && (x[m][2] == x[m + 1][2])) continue;
+				sum += link_pair(y[0], y[1], x[m], x[m + 1]);
+			}
+			memcpy(y[0], y[1], sizeof(y[0]));
+		}
+	}
+	return sum / (4 * 2 * PI);
+}
+
+
+/*
+物体 1 個 (パネル n 枚、頂点 m 個) の S = W + B^T V^-1 B を分解し、N = P S^-1 P^T を nn [n x n] に、枝ごとの g = P S^-1 r を gl の行 (行の間隔 np) に書く。
+どちらもパネルの面積の平方根で割る (正規直交な基底)
+
+v0 = 単層 V [np x np] のうち、この物体のブロックの先頭。b = K [n x m]、w = W [m x m]、r = 荷重 [ns x m] (どれも壊す)
+戻り値 : 0 = 成功、1 = メモリ不足、2 = 分解できない
+*/
+static int body_solve(int n, int m, const mpan_t *pan, const double *v0, int np, double *b, double *w, int ns, double *r, double *nn, double *gl)
+{
+	int ret = 1, i;
+	double *l = (double *)malloc((size_t)n * n * sizeof(double));
+	double *y = (double *)malloc((size_t)m * n * sizeof(double));
+	double *q = (double *)calloc((size_t)n * m, sizeof(double));
+	double *wt = (double *)calloc((size_t)m, sizeof(double));
+	if ((l == NULL) || (y == NULL) || (q == NULL) || (wt == NULL)) goto done;
+	ret = 2;
+	double ws = 0;
+	for (i = 0; i < n; i++) {
+		memcpy(&l[(size_t)i * n], &v0[(size_t)i * np], (size_t)n * sizeof(double));
+		for (int t = 0; t < pan[i].nt; t++) {
+			for (int a = 0; a < pan[i].nv; a++) q[((size_t)i * m) + pan[i].node[a]] += pan[i].val[t][a] * pan[i].at[t];
+		}
+		for (int a = 0; a < m; a++) wt[a] += q[((size_t)i * m) + a];
+		ws += pan[i].area;
+	}
+	if (chol(n, l)) goto done;
+	// B = P/2 + K。定数は B の核 (閉じた面の立体角の和) なので、求積の点がパネルの対ごとに違う分の端数をならす
+	for (i = 0; i < n; i++) {
+		double *bi = &b[(size_t)i * m], e = 0;
+		for (int a = 0; a < m; a++) {
+			bi[a] += 0.5 * q[((size_t)i * m) + a];
+			e += bi[a];
+		}
+		for (int a = 0; a < m; a++) bi[a] -= e * wt[a] / ws;
+	}
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+	for (i = 0; i < m; i++) {
+		double *yi = &y[(size_t)i * n];
+		for (int k = 0; k < n; k++) yi[k] = b[((size_t)k * m) + i];
+		fsub(n, l, yi);
+	}
+	double tr = 0, w2 = 0;
+	for (int a = 0; a < m; a++) {
+		tr += w[((size_t)a * m) + a] + dotn(n, &y[(size_t)a * n], &y[(size_t)a * n]);
+		w2 += wt[a] * wt[a];
+	}
+	// 定数の核は、平均 0 の条件の 2 乗を足して埋める (荷重の和は厳密に 0 なので、解は変わらない)
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+	for (i = 0; i < m; i++) {
+		double *wi = &w[(size_t)i * m];
+		for (int a = 0; a <= i; a++) wi[a] = (0.5 * (wi[a] + w[((size_t)a * m) + i])) + dotn(n, &y[(size_t)i * n], &y[(size_t)a * n]) + (tr / w2 * wt[i] * wt[a]);
+	}
+	if (chol(m, w)) goto done;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+	for (i = 0; i < n + ns; i++) fsub(m, w, (i < n) ? &q[(size_t)i * m] : &r[(size_t)(i - n) * m]);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+	for (i = 0; i < n + ns; i++) {
+		const double *x = (i < n) ? &q[(size_t)i * m] : &r[(size_t)(i - n) * m];
+		double *o = (i < n) ? &nn[(size_t)i * n] : &gl[(size_t)(i - n) * np];
+		for (int k = 0; k < n; k++) o[k] = dotn(m, x, &q[(size_t)k * m]) / (sqrt(pan[k].area) * ((i < n) ? sqrt(pan[i].area) : 1));
+	}
+	ret = 0;
+done:
+	free(l);
+	free(y);
+	free(q);
+	free(wt);
+	return ret;
+}
+
+// 対称行列 a [np x np] の行と列 p0 .. p0 + n - 1 に H = I - β v v^T を掛ける (v[0] は 1 番目の自由度)
+static void reflect(int np, double *a, int p0, int n, const double *v, double beta, double *wk)
+{
+	int i;
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+	for (i = 0; i < np; i++) {
+		double *ai = &a[((size_t)i * np) + p0];
+		const double s = beta * dotn(n, ai, v);
+		for (int k = 0; k < n; k++) ai[k] -= s * v[k];
+	}
+	for (int k = 0; k < np; k++) wk[k] = 0;
+	for (int j = 0; j < n; j++) {
+		const double *aj = &a[(size_t)(p0 + j) * np];
+		for (int k = 0; k < np; k++) wk[k] += beta * v[j] * aj[k];
+	}
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+	for (i = 0; i < n; i++) {
+		double *ai = &a[(size_t)(p0 + i) * np];
+		for (int k = 0; k < np; k++) ai[k] -= v[i] * wk[k];
+	}
+}
+
+/*
+棒の端面が別の物体と狭いすき間で向かい合うとき、軸の分割が足りるか (足りなければ 1 を返して止める)
+
+g は物体ごとの面の上で解くので、すき間をはさんだ g の段差に離散化の誤差 δ が残る。向かい合う磁荷の対の剛さは
+すき間 s に比例するので、ΔL に δ²/s の余分が出る (軸 1 分割、s = 1e-4 r、μr = 1e6 で 10 倍になった)。
+軸の分割が 3 以上かつ 1.5 × 長さ / 半径以上なら、s = 1e-4 r までおおむね 5 % 以内 (実測)。
+*/
+#define MS_GAP  1e-2                 // 向かい合う端面とみなすすき間 / 外半径
+#define MS_GAP0 1e-4                 // これより狭いすき間は扱わない
+static int rod_need(const dbody_t *e, double *len)
+{
+	double l = 0;
+	for (int k = 0; k < 3; k++) l += (e->c2[k] - e->c1[k]) * (e->c2[k] - e->c1[k]);
+	*len = sqrt(l);
+	const double x = *len / e->r;
+	return (x <= 0.25) ? 1 : (int)fmax(3, ceil((1.5 * x) - 1e-9));
+}
+
+static int gap_check(const peec_t *p, const seg_t *sp, const int *first)
+{
+	for (int o = 0; o < p->nmbody; o++) {
+		const dbody_t *e = &p->mbody[o];
+		if (e->kind != DBODY_ROD) continue;
+		double l, u[3];
+		const int need = rod_need(e, &l);
+		for (int k = 0; k < 3; k++) u[k] = (e->c2[k] - e->c1[k]) / l;
+		for (int q = 0; q < p->nmbody; q++) {
+			const dbody_t *f = &p->mbody[q];
+			double gap = 1e300;
+			if (q == o) continue;
+			for (int i = first[q]; i < first[q + 1]; i++) {
+				for (int j = 0; j < sp[i].npv; j++) {
+					double d[3], z = 0, a = 0;
+					for (int k = 0; k < 3; k++) {
+						d[k] = sp[i].pv[(3 * j) + k] - e->c1[k];
+						z += d[k] * u[k];
+					}
+					for (int k = 0; k < 3; k++) a += (d[k] - (z * u[k])) * (d[k] - (z * u[k]));
+					a = sqrt(a);
+					z = fmax(-z, z - l);
+					if ((z > 0) && (a <= e->r * (1 + 1e-9)) && (a >= e->ri * (1 - 1e-9))) gap = fmin(gap, z);
+				}
+			}
+			double lf = 0, c = 0;
+			const double rs = fmin(e->r, f->r);
+			if (gap >= MS_GAP * rs) continue;
+			if (gap < MS_GAP0 * rs) {
+				printf("*** mball / mrod #%d and #%d : the gap %.3g m is too narrow (< 1e-4 x radius); model them as one body\n", o + 1, q + 1, gap);
+				return 1;
+			}
+			// 相手も軸のそろった棒なら、相手の端面も同じ条件
+			const int nf = (f->kind == DBODY_ROD) ? rod_need(f, &lf) : 0;
+			for (int k = 0; (lf > 0) && (k < 3); k++) c += u[k] * (f->c2[k] - f->c1[k]) / lf;
+			const int bad = (e->n[0] < need) ? o : ((fabs(c) > 0.99) && (f->n[0] < nf)) ? q : -1;
+			if (bad >= 0) {
+				printf("*** mball / mrod #%d : %d axial divisions are too few for the narrow gap (%.3g m) at its end face; use %d or more\n",
+					bad + 1, p->mbody[bad].n[0], gap, (bad == o) ? need : nf);
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+// 磁性体の分を p->lp に足す
+int msurf_lp(peec_t *p, FILE *fp_log)
+{
+	const int nb = p->nmbody, ns = p->nseg;
+	int ret = 1, lossy = 0, near = 0, nearb = 0, coarse = 0, nr[5];
+	const int *first;
+	double *v = NULL, *vi = NULL, *w = NULL, *b = NULL, *r = NULL, *u = NULL, *nn = NULL, *g = NULL, *c = NULL, *hh = NULL;
+	double (*rule)[4] = NULL;
+	mpan_t *pan = NULL;
+	d_complex_t *chi = NULL, *lu = NULL, *gam = NULL;
+	int *piv = NULL;
+	struct dsurf_t *m = surf_mesh(p, p->mbody, nb, "mball / mrod");
+	if (m == NULL) return 1;
+	const seg_t *sp = surf_panels(m, &first);
+	const int np = first[nb];
+
+	if (surf_nested(m)) {
+		printf("%s\n", "*** mball / mrod : a body inside another one is not supported");
+		goto done;
+	}
+	for (int j = 0; j < ns; j++) {
+		int nj = 0;
+		const int o = surf_touch(m, &p->seg[j], -1, &nj);
+		if (o >= 0) {
+			printf("*** mball / mrod #%d touches or contains a conductor (segment %d-%d)\n", o + 1, p->seg[j].n1, p->seg[j].n2);
+			goto done;
+		}
+		near += nj;
+	}
+	if (gap_check(p, sp, first)) goto done;
+	pan = (mpan_t *)malloc((size_t)np * sizeof(mpan_t));
+	chi = (d_complex_t *)malloc((size_t)nb * sizeof(d_complex_t));
+	if ((pan == NULL) || (chi == NULL)) goto nomem;
+	for (int o = 0; o < nb; o++) {
+		const dbody_t *e = &p->mbody[o];
+		int nj = 0;
+		double l = 0, dm = e->r, el = 0;
+		for (int i = first[o]; i < first[o + 1]; i++) {
+			if ((nb > 1) && (nj == 0)) surf_touch(m, &sp[i], o, &nj);
+			set_panel(&sp[i], &pan[i]);
+			el = fmax(el, pan[i].len);
+		}
+		nearb += nj;
+		if (e->kind == DBODY_ROD) {
+			for (int k = 0; k < 3; k++) l += (e->c2[k] - e->c1[k]) * (e->c2[k] - e->c1[k]);
+			dm = fmin(sqrt(l), e->r - e->ri);
+		}
+		// 端面の間に 1 枚だけの棒は、薄い円板でなければ 1 〜 2 割小さく出る
+		const int one = (e->kind == DBODY_ROD) && (e->n[0] == 1) && (l > 0.0625 * e->r * e->r);
+		if ((el > 1.5 * e->r) || (el > MS_THIN * dm) || one) coarse++;
+		chi[o] = d_complex(e->mat.epsr - 1, -e->mat.epsr * e->mat.tand);
+		if (e->mat.tand > 0) lossy = 1;
+	}
+	for (int k = 0; k < 3; k++) {
+		static const char *const fmt[3] = {
+			"*** warning : mball / mrod : %d conductor cells are closer to a surface than the panels resolve (refine the divisions to about the distance)",
+			"*** warning : mball / mrod : %d bodies are closer to each other than the panels resolve (refine the divisions to about the gap)",
+			"*** warning : mball / mrod : %d bodies have panels much longer than the body is wide or thick, or one axial division only (refine the longest divisions)"};
+		const int cnt = (k == 0) ? near : (k == 1) ? nearb : coarse;
+		char str[BUFSIZ];
+		if (cnt == 0) continue;
+		snprintf(str, sizeof(str), fmt[k], cnt);
+		printf("%s\n", str);
+		fprintf(fp_log, "%s\n", str);
+	}
+
+	rule = (double (*)[4])malloc((size_t)5 * MS_NQ * sizeof(*rule));
+	v = (double *)malloc((size_t)np * np * sizeof(double));
+	vi = lossy ? (double *)calloc((size_t)np * np, sizeof(double)) : NULL;
+	g = (double *)malloc((size_t)ns * np * sizeof(double));
+	c = (double *)calloc((size_t)nb * ns, sizeof(double));
+	hh = (double *)malloc((size_t)2 * np * sizeof(double));
+	if ((rule == NULL) || (v == NULL) || (lossy && (vi == NULL)) || (g == NULL) || (c == NULL) || (hh == NULL)) goto nomem;
+	for (int k = 0; k < 5; k++) nr[k] = tri_rule(k, &rule[k * MS_NQ]);
+
+	int i, j;
+	for (int o = 0; o < nb; o++) {
+		const int p0 = first[o], n = first[o + 1] - p0, nd = number_nodes(n, &pan[p0], p->mbody[o].ri > 0);
+		if (nd == 0) {
+			printf("%s\n", "*** mball / mrod : the surface mesh is not closed");
+			goto done;
+		}
+		b = (double *)calloc((size_t)n * nd, sizeof(double));
+		w = (double *)calloc((size_t)nd * nd, sizeof(double));
+		r = (double *)calloc((size_t)ns * nd, sizeof(double));
+		u = (double *)malloc((size_t)MS_NB * 4 * nd * sizeof(double));
+		nn = (double *)malloc((size_t)n * n * sizeof(double));
+		if ((b == NULL) || (w == NULL) || (r == NULL) || (u == NULL) || (nn == NULL)) goto nomem;
+
+		// 単層 V の行 (全物体)、二重層 K の行、W の行の寄与 (頂点を共有する行は、後で順に足す)
+		for (int i0 = p0; i0 < p0 + n; i0 += MS_NB) {
+			const int i1 = (i0 + MS_NB < p0 + n) ? (i0 + MS_NB) : (p0 + n);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+			for (i = i0; i < i1; i++) {
+				const mpan_t *a = &pan[i];
+				double *ui = &u[(size_t)(i - i0) * 4 * nd], *bi = &b[(size_t)(i - p0) * nd];
+				memset(ui, 0, (size_t)4 * nd * sizeof(double));
+				for (int k = 0; k < np; k++) {
+					const mpan_t *s = &pan[k];
+					const int own = (k >= p0) && (k < p0 + n), lv = quad_level(a, s);
+					double sum = 0;
+					for (int t = 0; t < a->nt; t++) {
+						double vt[4] = {0, 0, 0, 0}, kt[4] = {0, 0, 0, 0};
+						for (int q = 0; q < nr[lv]; q++) {
+							const double *z = rule[(lv * MS_NQ) + q];
+							double x[3], vq[4], kq[4] = {0, 0, 0, 0};
+							tri_point(a, t, z, x);
+							panel_pot(s, x, i == k, vq, own ? kq : NULL);
+							for (int e = 0; e < s->nt; e++) vt[e] += z[3] * vq[e];
+							for (int e = 0; e < s->nv; e++) kt[e] += z[3] * kq[e];
+						}
+						const double f = a->at[t] / (4 * PI);
+						for (int e = 0; e < s->nt; e++) sum += f * vt[e];
+						for (int e = 0; own && (e < s->nv); e++) {
+							double y[3] = {0, 0, 0};
+							bi[s->node[e]] += f * kt[e];
+							for (int d = 0; d < s->nt; d++) {
+								for (int q = 0; q < 3; q++) y[q] += f * vt[d] * s->curl[d][e][q];
+							}
+							for (int q = 0; q < a->nv; q++) ui[((size_t)q * nd) + s->node[e]] += dot(y, a->curl[t][q]);
+						}
+					}
+					v[((size_t)i * np) + k] = sum;
+				}
+			}
+			for (int k = i0; k < i1; k++) {
+				for (int q = 0; q < pan[k].nv; q++) {
+					double *wa = &w[(size_t)pan[k].node[q] * nd];
+					const double *uk = &u[((size_t)((k - i0) * 4) + q) * nd];
+					for (int e = 0; e < nd; e++) wa[e] += uk[e];
+				}
+			}
+		}
+		for (int k = p0; k < p0 + n; k++) {
+			for (int q = p0; q < k; q++) v[((size_t)k * np) + q] = v[((size_t)q * np) + k] = 0.5 * (v[((size_t)k * np) + q] + v[((size_t)q * np) + k]);
+		}
+
+		// 荷重 r と循環 c : 枝ごとに独立
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+		for (j = 0; j < ns; j++) {
+			const seg_t *s = &p->seg[j];
+			double e[3], *rj = &r[(size_t)j * nd];
+			for (int k = 0; k < 3; k++) e[k] = (s->x2[k] - s->x1[k]) / (s->len * 4 * PI);
+			for (int k = p0; k < p0 + n; k++) {
+				double a[4];
+				panel_vecpot(&pan[k], s, rule, nr, a);
+				for (int t = 0; t < pan[k].nt; t++) {
+					for (int q = 0; q < pan[k].nv; q++) rj[pan[k].node[q]] += a[t] * dot(e, pan[k].curl[t][q]);
+				}
+			}
+			if (p->mbody[o].ri > 0) c[((size_t)o * ns) + j] = circulation(p, &p->mbody[o], s);
+		}
+
+		const int err = body_solve(n, nd, &pan[p0], &v[((size_t)p0 * np) + p0], np, b, w, ns, r, nn, &g[p0]);
+		if (err == 1) goto nomem;
+		if (err) goto singular;
+
+		// M = V + N/χ のこの物体の行 (面積の平方根で割って正規化)
+		const d_complex_t xi = d_inv(chi[o]);
+		for (int k = p0; k < p0 + n; k++) {
+			double *vk = &v[(size_t)k * np];
+			for (int q = 0; q < np; q++) vk[q] /= sqrt(pan[k].area * pan[q].area);
+			for (int q = p0; q < p0 + n; q++) {
+				const double x = 0.5 * (nn[((size_t)(k - p0) * n) + q - p0] + nn[((size_t)(q - p0) * n) + k - p0]);
+				vk[q] += xi.r * x;
+				if (lossy) vi[((size_t)k * np) + q] = xi.i * x;
+			}
+		}
+		free(b);
+		free(w);
+		free(r);
+		free(u);
+		free(nn);
+		b = w = r = u = nn = NULL;
+	}
+	for (int k = 0; k < np; k++) {
+		for (int q = 0; q < k; q++) v[((size_t)k * np) + q] = v[((size_t)q * np) + k] = 0.5 * (v[((size_t)k * np) + q] + v[((size_t)q * np) + k]);
+	}
+
+	// 磁荷の総和 = 0 : 一様な磁荷の向きを物体の最初の自由度に移して落とす
+	for (int o = 0; o < nb; o++) {
+		const int p0 = first[o], n = first[o + 1] - p0;
+		double at = 0;
+		for (int k = 0; k < n; k++) at += pan[p0 + k].area;
+		for (int k = 0; k < n; k++) hh[k] = sqrt(pan[p0 + k].area / at);
+		const double beta = 1 / (1 + hh[0]);
+		hh[0] += 1;
+		reflect(np, v, p0, n, hh, beta, &hh[np]);
+		if (lossy) reflect(np, vi, p0, n, hh, beta, &hh[np]);
+		for (int k = 0; k < ns; k++) {
+			double *gk = &g[((size_t)k * np) + p0];
+			const double s = beta * dotn(n, gk, hh);
+			for (int q = 0; q < n; q++) gk[q] -= s * hh[q];
+		}
+	}
+	int nu = 0;
+	for (int k = 0, o = 0; k < np; k++) {
+		if (k == first[o]) {
+			o++;
+			continue;
+		}
+		for (int q = 0, z = 0, t = 0; q < np; q++) {
+			if (q == first[t]) {
+				t++;
+				continue;
+			}
+			v[((size_t)nu * (np - nb)) + z] = v[((size_t)k * np) + q];
+			if (lossy) vi[((size_t)nu * (np - nb)) + z] = vi[((size_t)k * np) + q];
+			z++;
+		}
+		nu++;
+	}
+	for (int k = 0; k < ns; k++) {
+		double *gk = &g[(size_t)k * np];
+		for (int q = 0, z = 0, t = 0; q < np; q++) {
+			if (q == first[t]) t++;
+			else gk[z++] = gk[q];
+		}
+	}
+
+	// (N/χ + V) τ = g。実の χ は L^-1 g の内積、複素の χ は LU
+	if (!lossy) {
+		if (chol(nu, v)) goto singular;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+		for (j = 0; j < ns; j++) fsub(nu, v, &g[(size_t)j * np]);
+	}
+	else {
+		lu = (d_complex_t *)malloc((size_t)nu * nu * sizeof(d_complex_t));
+		gam = (d_complex_t *)malloc((size_t)ns * nu * sizeof(d_complex_t));
+		piv = (int *)malloc((size_t)nu * sizeof(int));
+		if ((lu == NULL) || (gam == NULL) || (piv == NULL)) goto nomem;
+		for (size_t k = 0; k < (size_t)nu * nu; k++) lu[k] = d_complex(v[k], vi[k]);
+		if (lu_decomp(nu, lu, piv) >= 0) goto singular;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+		for (j = 0; j < ns; j++) {
+			d_complex_t *x = &gam[(size_t)j * nu];
+			for (int k = 0; k < nu; k++) x[k] = d_complex(g[((size_t)j * np) + k], 0);
+			lu_solve(nu, lu, piv, x);
+		}
+	}
+
+	// ΔLp = μ0 (g・τ + Σ χ Q c c)
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+	for (j = 0; j < ns; j++) {
+		const double *gj = &g[(size_t)j * np];
+		for (int q = 0; q <= j; q++) {
+			const double *gq = &g[(size_t)q * np];
+			d_complex_t s = d_complex(0, 0);
+			if (!lossy) s.r = dotn(nu, gj, gq);
+			for (int k = 0; lossy && (k < nu); k++) {
+				s = d_add(s, d_rmul(0.5, d_add(d_rmul(gj[k], gam[((size_t)q * nu) + k]), d_rmul(gq[k], gam[((size_t)j * nu) + k]))));
+			}
+			for (int o = 0; o < nb; o++) {
+				const dbody_t *e = &p->mbody[o];
+				if (e->ri <= 0) continue;
+				double l = 0;
+				for (int k = 0; k < 3; k++) l += (e->c2[k] - e->c1[k]) * (e->c2[k] - e->c1[k]);
+				const double qh = 2 * PI * sqrt(l) * log(e->r / e->ri);
+				s = d_add(s, d_rmul(qh * c[((size_t)o * ns) + j] * c[((size_t)o * ns) + q], chi[o]));
+			}
+			p->lp[((size_t)j * ns) + q] = d_add(p->lp[((size_t)j * ns) + q], d_rmul(MU0, s));
+			if (q != j) p->lp[((size_t)q * ns) + j] = p->lp[((size_t)j * ns) + q];
+		}
+	}
+	printf("magnetic surfaces = %d bodies, %d panels\n", nb, np);
+	fprintf(fp_log, "magnetic surfaces = %d bodies, %d panels\n", nb, np);
+	ret = 0;
+	goto done;
+singular:
+	printf("%s\n", "*** mball / mrod : the surface matrix is not positive definite (the panels are too coarse for the shape; refine the divisions)");
+	goto done;
+nomem:
+	printf("%s\n", "*** mball / mrod : malloc");
+done:
+	free(rule);
+	free(v);
+	free(vi);
+	free(w);
+	free(b);
+	free(r);
+	free(u);
+	free(nn);
+	free(g);
+	free(c);
+	free(hh);
+	free(pan);
+	free(chi);
+	free(lu);
+	free(gam);
+	free(piv);
+	dsurf_free(m);
+	return ret;
+}
