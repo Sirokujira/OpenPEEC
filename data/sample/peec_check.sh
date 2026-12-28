@@ -6005,10 +6005,12 @@ mbser() {
 }
 mbser 10 | mbchk "mball loops (series)" 5e-3 3 || status=1
 mbser 1000 | mbchk "mball loss (series)" 5e-3 6 || status=1
-# (2) 球 2 個 (損失は #1 だけ : 物体ごとの χ を取り違えると L'' が狂う)
+# (2) 球 2 個 (損失は #1 だけ : 物体ごとの χ を取り違えると L'' が狂う)。
+# 2 回目は #1 を Debye 極 μr = 1 + 10/(1 + j f/3 kHz) にする : 1 kHz でちょうど 10 (1 - 0.3j) なので同じ級数 (材料が 2 種類の経路)
+for m in '10 0.3' '11 0 1 3e3'; do
 {
 	for n in 0 5; do
-		if [ $n = 0 ]; then b=''; else b="mball = 0 0 0 1 $n 10 0.3\nmball = 0 0 2.6 0.8 $n 50"; fi
+		if [ $n = 0 ]; then b=''; else b="mball = 0 0 0 1 $n $m\nmball = 0 0 2.6 0.8 $n 50"; fi
 		sed -e "s/^mball = .*/$b/" -e 's/ 0 0 -0.7 / 0 0 1.9 /; s/ 1.2017157 0 -0.7 / 1.1015727 0 1.9 /' "$SRC/mball.peec" > "$MR"
 		mbz "$n" 11 12 22
 	done
@@ -6049,7 +6051,8 @@ awk '
 			x = (z[5,2*q] - z[0,2*q]) / w; y = -(z[5,2*q-1] - z[0,2*q-1]) / w;
 			printf "%.4e %.4e %.4e\n%.4e %.4e %.4e\n", (x - L) / L, x, L, (y - M) / M, y, M
 		}
-	}' "$WORK/mb_2.txt" | mbchk "mball two bodies" 5e-3 6 || status=1
+	}' "$WORK/mb_2.txt" | mbchk "$([ "${m#11}" = "$m" ] && echo 'mball two bodies' || echo 'mball two, one dispersive')" 5e-3 6 || status=1
+done
 # (3) 中実の円柱 (半径 1、長さ 20、μr = 4) と、中央を囲む半径 2.2 のループ
 {
 	for n in 0 2; do
@@ -6082,6 +6085,63 @@ mbrect() {
 		}'
 }
 mbcore='mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 2 24 2'
+# (2b) 透磁率の分散 : 同軸ループと球。Debye 極 + Lorentz 極で、μ' が負になる共振の上まで 5 点。
+#      ΔL_ij(f) = Σ_n (n + 1) χ(f)/(n μr(f) + n + 1) G_n (mbser と同じ級数)
+for n in 0 5; do
+	if [ $n = 0 ]; then b=''; else b="mball = 0 0 0 1 $n 121 0 1 3e3 80 lorentz 2e4 40 1.5e4"; fi
+	sed -e "s/^mball = .*/$b/; s/^frequency = .*/frequency = 1e2 1e6 4 log/" "$SRC/mball.peec" > "$MR"
+	run mb.peec
+	cp "$csv" "$WORK/mb_d$n.csv"
+done
+paste -d, "$WORK/mb_d0.csv" "$WORK/mb_d5.csv" | tr -d '\r' | awk -F, '
+	function pn1(c, n,   k, p0, p1, t, d0, d1) {
+		p0 = 1; p1 = c; d0 = 0; d1 = 1;
+		for (k = 2; k <= n; k++) {t = (((2 * k - 1) * c * p1) - ((k - 1) * p0)) / k; p0 = p1; p1 = t; t = d0 + ((2 * k - 1) * p0); d0 = d1; d1 = t}
+		return sqrt(1 - (c * c)) * d1
+	}
+	NR > 1 && $1 == 1 {
+		PI = 4 * atan2(1, 1); w = 2 * PI * $2; f = $2;
+		x = f / 3e3; e = 1 + (x * x); mr = 1 + (80 / e); mi = -80 * x / e;
+		a = 1 - ((f / 2e4) ^ 2); b = f * 1.5e4 / (2e4 * 2e4); e = (a * a) + (b * b); mr += 40 * a / e; mi -= 40 * b / e;
+		R = sqrt((1.3 ^ 2) + (0.4 ^ 2)); sr = si = 0;
+		for (n = 1; n <= 50; n++) {
+			g = PI * 4e-7 * PI * ((1.3 / R) ^ 2) * (pn1(0.4 / R, n) ^ 2) / (n * (R ^ (2 * n)));
+			c = (n * mr) + n + 1; d = n * mi; e = (c * c) + (d * d);
+			sr += g * (((mr - 1) * c) + (mi * d)) / e; si += g * ((mi * c) - ((mr - 1) * d)) / e
+		}
+		lr = ($11 - $4) / w; li = -($10 - $3) / w; if (mr < 0) neg = 1;
+		printf "%.4e mu=%.4g%+.4gj\n", sqrt(((lr - sr) ^ 2) + ((li - si) ^ 2)) / sqrt((sr * sr) + (si * si)), mr, mi
+	}
+	END {if (!neg) print "1 no negative permeability in the sweep"}' | mbchk "mball dispersion (series)" 5e-3 5 || status=1
+# (2c) 材料の違う環状の芯 2 個 (ferrite.peec) : ΔL(f) = Σ μ0 (μr(f) - 1) h ln(ro/ri)/2π
+cp "$SRC/ferrite.peec" "$WORK/"
+run ferrite.peec
+cp "$csv" "$WORK/mb_f.csv"
+sed '/^mrod/d' "$SRC/ferrite.peec" > "$MR"
+run mb.peec
+paste -d, "$csv" "$WORK/mb_f.csv" | tr -d '\r' | awk -F, '
+	function add(f0, de, g,   a, b, e) {a = (g > 0) ? (1 - ((f / f0) ^ 2)) : 1; b = (g > 0) ? (f * g / (f0 * f0)) : (f / f0); e = (a * a) + (b * b); mr += de * a / e; mi -= de * b / e}
+	NR > 1 {
+		f = $2; w = 8 * atan2(1, 1) * f; if (f > 1e4) hi = 1;
+		mr = 1; mi = 0; add(2.5e6, 1500, 2e6); add(8e5, 799, 0); k = 2e-7 * 0.01 * log(2); sr = k * (mr - 1); si = k * mi; if (mr < 0) neg = 1;
+		mr = 5; mi = 0; add(2e7, 90, 0); add(3e8, 30, 0); k = 2e-7 * 0.006 * log(15 / 8); sr += k * (mr - 1); si += k * mi;
+		lr = ($11 - $4) / w; li = -($10 - $3) / w; d = sqrt(((lr - sr) ^ 2) + ((li - si) ^ 2)) / sqrt((sr * sr) + (si * si)); printf "%.4e f=%g L=%.5e%+.5ej\n", d, f, lr, li
+	}
+	END {if (!neg || !hi) print "1 the sweep misses the resonance"}' | mbchk "ferrite cores (exact)" 1e-4 21 || status=1
+: > "$WORK/mb_path.txt"
+# (2d) 2 つの解き方 (材料が 1 種類 = 三重対角、2 種類 = 周波数ごとの LU) : 遠くに小さい別の材料の球を置いても同じ。
+#      損失の小さい共振の近く (μ' = -1 〜 -30) では三重対角の消去に行の交換が要る
+for m in '' '\nmball = 0 0 400 1e-3 1 1.5'; do
+	for b in 'mball = 0 0 0 1 2' 'mrod = 0.1 0 -0.5 0 0 0.5 0.9 0.3 3 12 2'; do
+		sed -e "s/^mball = .*/$b 31 0 1 lorentz 1e4 30 300$m/; s/^frequency = .*/frequency = 1.1e4 5e4 39/" "$SRC/mball.peec" > "$MR"
+		run mb.peec
+		grep -c 'several materials' "$log" >> "$WORK/mb_path.txt" || true
+		tr -d '\r' < "$csv" | sed 1d
+	done
+done | awk -F, '{r[NR] = $3; x[NR] = $4} END {n = NR / 2; for (i = 1; i <= n; i++) {d = sqrt(((r[i] - r[i+n]) ^ 2) + ((x[i] - x[i+n]) ^ 2)) / sqrt((r[i] ^ 2) + (x[i] ^ 2)); if (!(d <= mx)) mx = d}
+	printf "%.4e %d points\n", (NR == 320) ? mx : 1, n}' > "$WORK/mb_2d.txt"
+[ "$(tr '\n' ' ' < "$WORK/mb_path.txt")" = '0 0 1 1 ' ] || echo '1 wrong solver' > "$WORK/mb_2d.txt"
+mbchk "mrod two solvers" 1e-7 1 < "$WORK/mb_2d.txt" || status=1
 # (4) 軸上の線 (1000 (1 - 0.2j)、100 Hz と 10.05 kHz と 20 kHz)。オプションと同時に
 for o in '' 'skineffect = 1\nacceleration = 1\n' 'capacitance = 1\n'; do
 	for b in '' "$mbcore 1000 0.2"; do
@@ -6172,6 +6232,26 @@ awk '
 		}
 		printf "%-24s min pivot/trace=%.2e -> %s (> 0 : dR, dX for 6 loops, 2 meshes)\n", "mrod passive (coarse)", mn, ok ? "OK" : "NG"; exit ok ? 0 : 1
 	}' "$WORK/mb_9.txt" || status=1
+# (9b) Lorentz 極の共振より上 (μr = -31.1 - 8.9j) : インダクタンスは負にもなるが、棒の分の ΔR は半正定値のまま
+[ "$(awk '$1 == 0 {n++} END {print n + 0}' "$WORK/mb_9.txt")" = 1 ] || status=1
+sed 's/^mrod = .*/mrod = 0 0 -15 0 0 15 1 0 4 12 2 101 0 1 lorentz 5e5 100 2.5e5/' "$MR" > "$WORK/mb_l.peec"
+cp "$WORK/mb_l.peec" "$MR"
+mbz L 11 12 13 14 15 16 21 22 23 24 25 26 31 32 33 34 35 36 41 42 43 44 45 46 51 52 53 54 55 56 61 62 63 64 65 66 >> "$WORK/mb_9.txt"
+awk '
+	{for (i = 1; i <= 72; i++) z[$1,i] = $(i + 1)}
+	END {
+		mn = 1; tr = xl = 0; ok = 1;
+		for (i = 1; i <= 6; i++) for (j = 1; j <= 6; j++) {k = 2 * (6 * (i - 1) + j) - 1; a[i,j] = z["L",k] - z[0,k]; if (i == j) {tr += a[i,j]; xl += z["L",k+1] - z[0,k+1]}}
+		if (!(tr > 0)) ok = 0;
+		for (j = 1; j <= 6; j++) {
+			d = a[j,j] + (1e-5 * tr); for (k = 1; k < j; k++) d -= l[j,k] * l[j,k];
+			if (d / tr < mn) mn = d / tr;
+			if (!(d > 0)) {ok = 0; d = tr}
+			l[j,j] = sqrt(d);
+			for (i = j + 1; i <= 6; i++) {t = a[i,j]; for (k = 1; k < j; k++) t -= l[i,k] * l[j,k]; l[i,j] = t / l[j,j]}
+		}
+		printf "%-24s min pivot/trace=%.2e, tr dX/tr dR=%.3f -> %s (> 0 : dR for 6 loops)\n", "mrod passive (mu\047 < 0)", mn, xl / tr, ok ? "OK" : "NG"; exit ok ? 0 : 1
+	}' "$WORK/mb_9.txt" || status=1
 # (10) 短い棒 (長さ 2、μr = 1000) と半径 1.5 の同軸ループ (中央 z = 0、端 z = 1.5)。値は軸対称の表面電流の積分方程式 (mball.peec の先頭)。
 # 3 番目は中央を 1.1e-4 のすき間で 2 つに割った棒 (すき間の起磁力は反磁界の 1/1000 以下なので同じ値。軸の分割が足りないと数割大きくなる)
 for z in 0 1.5; do
@@ -6196,9 +6276,10 @@ done | awk '{x[NR] = $3} END {PI = 4 * atan2(1, 1); y = (x[2] - x[1]) / (2e3 * P
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"
 mbbad=''
-for m in '' '1' '1000 0.3'; do
+# (4 番目と 5 番目は透磁率の分散 : 材料が 1 種類 = 三重対角、2 種類 = LU)
+for m in '' '1' '1000 0.3' '11 0 1 lorentz 1e4 6 3e3 1e3 4' '11 0 1 1e3'; do
 	for t in 1 4; do
-		b=''; if [ -n "$m" ]; then b="mball = 0 0 0 1 3 $m\nmrod = 5 0 0 6 0 0 1 0.5 2 12 2 $m"; fi
+		b=''; if [ -n "$m" ]; then b="mball = 0 0 0 1 3 $m\nmrod = 5 0 0 6 0 0 1 0.5 2 12 2 $([ "$m" = "11 0 1 1e3" ] && echo 50 || echo "$m")"; fi
 		sed "s/^mball = .*/$b/" "$SRC/mball.peec" > "$MR"
 		(cd "$WORK" && "$PEEC" -n $t mb.peec > /dev/null)
 		cat "$csv" "$WORK/peec.s2p" > "$WORK/mb_t$t.csv"
@@ -6243,7 +6324,12 @@ mbg() {
 for o in 'retardation = 1' 'capacitance = 1\nbasis = 1' 'compression = 1' 'groundplane = -3' 'planewave = 0 0 1 1' 'farfield = 4 4' 'nearfield = 0 0 3 0 0 3 0 0 0' \
          'capacitance = 1\ndball = 5 0 0 1 2 4' 'capacitance = 1\ndielectric = 5 0 0 1 0 0 0 1 0 1 4 1 1 1'; do mbg "s/^title/$o\ntitle/" requires; done
 mbg 's/^title/spice = 1\ntitle/; s/^mball = .*/& 0.1/' requires
-mbg 's/^mball = .*/& 0 5 1e6/' dispersion
+mbg 's/^title/spice = 1\ntitle/; s/^mball = .*/& 0 5 1e6/' 'no dispersion with spice'
+mbg 's/^mball = .*/& 0 5/'
+mbg 's/^mball = .*/& 0.1 5 1e6/'
+mbg 's/^mball = .*/& 0 5 1e6 4/' 'sum of pole'
+mbg 's/^mball = .*/& 0 5 1e6 5 sigma 1/' 'only Debye and Lorentz'
+mbg 's/^mball = .*/& 0 5 1e6 5 drude 1e6 1e5/' 'only Debye and Lorentz'
 mbg 's/^mball = .*/mball = 0 0 0 1 3 0.5/'
 mbg 's/^mball = .*/mball = 0 0 0 1 3 1O/'
 mbg 's/^mball = .*/mball = 0 0 0 1 0 10/'

@@ -311,6 +311,7 @@ typedef struct {
 	struct dsurf_t *dsf;          // その表面パネル (dsurf_build)
 	int    nmbody;                // 磁性体 (mball / mrod、msurf.c)
 	dbody_t *mbody;
+	struct msurf_t *msf;          // 透磁率の分散があるときの、周波数によらない行列 (msurf_lp)
 	rc_t   *res, *cap;
 	ind_t  *ind;
 	mut_t  *mut;
@@ -599,6 +600,9 @@ void dsurf_ff_add(const peec_t *p, const d_complex_t *mom, double omega, double 
 
 // msurf.c
 int  msurf_lp(peec_t *p, FILE *fp_log);
+int  msurf_disp(const peec_t *p);
+int  msurf_freq(peec_t *p, double f);
+void msurf_free(struct msurf_t *m);
 
 // potential.c
 int  pot_fill(peec_t *p, double f, FILE *fp_log);
