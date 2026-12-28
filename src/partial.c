@@ -346,40 +346,159 @@ double lp_self(double l, double a)
 成分保存」: z 面なら (-Jx, -Jy, +Jz))。呼び出し側は t1・(M t2) (M t2 は鏡像の
 幾何方向) に符号 (-1)^|m| を掛けた相互項を足す。鏡像電荷は (-1)^|m| q なので、
 電位係数も鏡像との相互項に同じ符号を掛けて足す。面が直交していれば反射は
-可換なので鏡像は有限個 (2^ngp - 1) で厳密 (平行な 2 面は無限級数になるので
-パーサが拒否する)。
+可換なので鏡像は有限個 (2^ngp - 1) で厳密。
+
+平行な 2 面 (間隔 D、gppair) の鏡像は、反射の組 m を 2 D の整数倍 k だけずらした無限級数
+±x + 2 k D になる (ずらしは反射 2 回なので向きも符号も変えない)。番号は m + 2^ngp × (0, 1, 2, ...) で、
+後ろの数が k = 0, k1, -k1, k2, -k2, ... に対応する。k と -k の組の寄与は、導体の長さより近い鏡像では
+1/k^2、遠い鏡像では 1/k^3 で滑らかに減るので、k <= GP_NNEAR は 1 つずつ足し、その先は倍々の区間
+[K + 1/2, 2 (K + 1/2)], ... の積分とみなして 3 点の Gauss 求積にする (k は整数でなくてよい。重みは
+gp_sign が符号に掛ける)。GP_NBLOCK 区間で k は約 3000 まで届く。
+減るのは面に平行な電流と電荷だけで、垂直な電流の鏡像は全部同じ符号で発散する。遅延があるときは、鏡像は
+静的なまま (kw = 0) 足し、残りの G(k) - G(0) を導波モードの和 (gpmode.c の gp_pair) で足す。垂直な電流の
+発散もそこで H0(2) に置き換わる。静的な極限は無いので、垂直なセルは遅延ありのときだけ受け付ける (wire.c)。
 
 M は等長変換かつ対合なので I(s1, M s2) = I(M s1, s2) が成り立ち、
 t1・(M t2) = (M t1)・t2 とあわせて行列の対称性は保たれる。
 z 面 1 枚のときは演算が以前の z 専用の実装と同一 (出力はビット一致)。
 */
-int gp_nimg(const peec_t *p)
+#define GP_NNEAR  6             // 平行な 2 面の鏡像 : 1 つずつ足すずらしの数 (片側)
+#define GP_NBLOCK 9             // その先の倍々の区間の数
+#define GP_NSHIFT (GP_NNEAR + (3 * GP_NBLOCK))
+
+// 片側 i 番目 (1 .. GP_NSHIFT) のずらし k と重み
+static double gp_shift(int i, double *w)
 {
-	return p->gp ? ((1 << p->ngp) - 1) : 0;
+	if (i <= GP_NNEAR) {
+		*w = 1;
+		return i;
+	}
+	const int b = (i - GP_NNEAR - 1) / 3, q = (i - GP_NNEAR - 1) % 3;
+	const double h = 0.5 * ldexp(GP_NNEAR + 0.5, b);        // 区間 [2 h, 4 h]
+	*w = h * ((q == 1) ? (8.0 / 9) : (5.0 / 9));
+	return h * (3 + ((q - 1) * sqrt(0.6)));
 }
 
-double gp_sign(int m)
+/*
+斜めの面 (groundplane = normal ...) : 面 n・x = d の反射 x -> x - 2 (n・x - d) n を全部掛け合わせた群を作る。
+
+鏡像法が有限個で閉じるのは、2 面の間の角度 (導体側) が π/n のとき (2 面で 2n - 1 個)。角度が π/n でなければ、
+群が有限でも (120 度など) 鏡像が導体側に入ってしまうので使えない。軸に垂直な面も同じ表に入れる。
+*/
+const char *gp_group(peec_t *p)
 {
+	double pl[6][4];
+	int np = 0;
+	if (p->gppair >= 0) return "an oblique plane cannot be combined with two parallel planes";
+	for (int k = 0; k < p->ngp; k++, np++) {
+		for (int c = 0; c < 3; c++) pl[np][c] = (c == p->gpax[k]) ? 1 : 0;
+		pl[np][3] = p->gpc[k];
+	}
+	for (int k = 0; k < p->ngo; k++, np++) memcpy(pl[np], p->gon[k], sizeof(pl[0]));
+	if (np > 3) return "at most 3 planes";
+	for (int i = 0; i < np; i++) {
+		for (int j = 0; j < i; j++) {
+			const double cs = -((pl[i][0] * pl[j][0]) + (pl[i][1] * pl[j][1]) + (pl[i][2] * pl[j][2]));
+			if (fabs(cs) > 1 - 1e-9) return "two planes are parallel";
+			const double q = PI / acos(cs);
+			if (fabs(q - floor(q + 0.5)) > 1e-6) return "the angle between two planes must be 180 / n degrees";
+		}
+	}
+	memset(p->gpm, 0, sizeof(p->gpm));
+	p->gpm[0][0] = p->gpm[0][4] = p->gpm[0][8] = p->gpm[0][12] = 1;
+	int ng = 1;
+	for (int g = 0; g < ng; g++) {
+		for (int k = 0; k < np; k++) {
+			// 面 k の反射 x 変換 g
+			double t[13];
+			const double *a = p->gpm[g], *n = pl[k];
+			for (int c = 0; c < 4; c++) {
+				double v[3];
+				for (int r = 0; r < 3; r++) v[r] = (c < 3) ? a[(3 * r) + c] : a[9 + r];
+				const double h = (n[0] * v[0]) + (n[1] * v[1]) + (n[2] * v[2]) - ((c == 3) ? n[3] : 0);
+				for (int r = 0; r < 3; r++) *((c < 3) ? &t[(3 * r) + c] : &t[9 + r]) = v[r] - (2 * h * n[r]);
+			}
+			t[12] = -a[12];
+			int same = 0;
+			for (int q = 0; (q < ng) && !same; q++) {
+				double d = 0, e = 0;
+				for (int c = 0; c < 9; c++) d = fmax(d, fabs(t[c] - p->gpm[q][c]));
+				for (int c = 9; c < 12; c++) e = fmax(e, fabs(t[c] - p->gpm[q][c]) - (1e-6 * (fabs(t[c]) + fabs(p->nodetol))));
+				if (d > 1e-5) continue;
+				if (e > 0) return "the planes do not meet in one point or line (infinitely many images)";
+				same = 1;
+			}
+			if (same) continue;
+			if (ng >= GP_MAXGRP) return "too many images (the angle between the planes is too small)";
+			memcpy(p->gpm[ng++], t, sizeof(t));
+		}
+	}
+	p->ngimg = ng - 1;
+	memcpy(p->gon, pl, (size_t)np * sizeof(pl[0]));       // 以後は全部の面を gon で持つ
+	p->ngo = np;
+	p->ngp = 0;
+	return NULL;
+}
+
+int gp_nimg(const peec_t *p)
+{
+	if (p->ngimg > 0) return p->ngimg;
+	return p->gp ? (((1 << p->ngp) * ((p->gppair >= 0) ? ((2 * GP_NSHIFT) + 1) : 1)) - 1) : 0;
+}
+
+// 求積が Σ_{i<=N} 1/i = ln N + γ として届く高さ Z = 2 D N (gpmode.c の n = 0 の項に使う)
+double gp_zcut(const peec_t *p)
+{
+	double s = 0;
+	for (int i = 1; i <= GP_NSHIFT; i++) {
+		double w;
+		const double k = gp_shift(i, &w);
+		s += w / k;
+	}
+	return 2 * p->gpd * exp(s - 0.57721566490153286);
+}
+
+double gp_sign(const peec_t *p, int m)
+{
+	if (p->ngimg > 0) return p->gpm[m][12];
 	int c = 0;
+	double w = 1;
+	if ((m >> p->ngp) > 0) gp_shift(((m >> p->ngp) + 1) / 2, &w);
+	m &= (1 << p->ngp) - 1;
 	while (m) {
 		c += m & 1;
 		m >>= 1;
 	}
-	return (c & 1) ? -1.0 : 1.0;
+	return (c & 1) ? -w : w;
 }
 
 void gp_pt(const peec_t *p, int m, double *x)
 {
+	if (p->ngimg > 0) {
+		gp_vec(p, m, x);
+		for (int c = 0; c < 3; c++) x[c] += p->gpm[m][9 + c];
+		return;
+	}
 	for (int k = 0; k < p->ngp; k++) {
 		if ((m >> k) & 1) {
 			const int a = p->gpax[k];
 			x[a] = (2 * p->gpc[k]) - x[a];
 		}
 	}
+	const int q = m >> p->ngp;
+	if (q > 0) {
+		double w;
+		x[p->gpax[p->gppair]] += 2 * p->gpd * gp_shift((q + 1) / 2, &w) * ((q & 1) ? 1 : -1);
+	}
 }
 
 void gp_vec(const peec_t *p, int m, double *v)
 {
+	if (p->ngimg > 0) {
+		const double *a = p->gpm[m], u[3] = {v[0], v[1], v[2]};
+		for (int c = 0; c < 3; c++) v[c] = (a[3 * c] * u[0]) + (a[(3 * c) + 1] * u[1]) + (a[(3 * c) + 2] * u[2]);
+		return;
+	}
 	for (int k = 0; k < p->ngp; k++) {
 		if ((m >> k) & 1) {
 			v[p->gpax[k]] = -v[p->gpax[k]];
@@ -436,6 +555,8 @@ d_complex_t lp_entry(const peec_t *p, int i, int j, double kw)
 	}
 
 	const int nimg = gp_nimg(p);
+	const int mode = (p->gppair >= 0) && (kw > 0);
+	const double kwi = mode ? 0 : kw;               // 鏡像の項の波数
 	if (i == j) {
 		d_complex_t v = neumann_self_k(si, si->aL, kw);
 		for (int m = 1; m <= nimg; m++) {
@@ -444,9 +565,10 @@ d_complex_t lp_entry(const peec_t *p, int i, int j, double kw)
 			seg_image(p, si, m, &mi);
 			double tm[3] = {t1[0], t1[1], t1[2]};
 			gp_vec(p, m, tm);
-			const double tdm = gp_sign(m) * dot3(t1, tm);
-			v = d_add(v, d_rmul(tdm, neumann_pair_k(si, &mi, si->aL, si->aL, kw)));
+			const double tdm = gp_sign(p, m) * dot3(t1, tm);
+			v = d_add(v, d_rmul(tdm, neumann_pair_k(si, &mi, si->aL, si->aL, kwi)));
 		}
+		if (mode) v = d_add(v, gp_pair(p, si, si, t1, t1, kw));
 		return d_rmul(coef, v);
 	}
 
@@ -470,8 +592,9 @@ d_complex_t lp_entry(const peec_t *p, int i, int j, double kw)
 		if (tdm == 0) continue;
 		seg_t mj;
 		seg_image(p, sj, m, &mj);
-		v = d_add(v, d_rmul(gp_sign(m) * tdm, neumann_pair_k(si, &mj, si->aL, sj->aL, kw)));
+		v = d_add(v, d_rmul(gp_sign(p, m) * tdm, neumann_pair_k(si, &mj, si->aL, sj->aL, kwi)));
 	}
+	if (mode) v = d_add(v, gp_pair(p, si, sj, t1, t2, kw));
 
 	return d_rmul(coef, v);
 }

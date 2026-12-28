@@ -86,6 +86,41 @@ static double mnorm(int n, const d_complex_t *a)
 	return m;
 }
 
+/*
+誘電体の因果的な分散 (tline_diel / mtl_diel、広帯域 Debye = Djordjevic-Sarkar)
+
+緩和周波数が f1 - f2 に対数で一様に分布した Debye 極の和は F(f) = ln((f2 + jf)/(f1 + jf)) に比例する。
+f0 で与えた C と tanδ を再現するように
+
+  C(f) = C (1 + tanδ h(f)),   h(f) = -(F(f) - Re F(f0))/Im F(f0)      (h(f0) = -j)
+
+とする。一定の tanδ と一定の C の組は Kramers-Kronig の関係を満たさない (応答が先走る) が、これは満たす。
+f1 - f2 の中では tanδ がほぼ一定、C は対数で減る。
+*/
+static d_complex_t ds_f(double f, const double *fd)
+{
+	return d_complex(0.5 * log(((fd[2] * fd[2]) + (f * f)) / ((fd[1] * fd[1]) + (f * f))), atan2(f, fd[2]) - atan2(f, fd[1]));
+}
+
+d_complex_t diel_shape(double f, const double *fd)
+{
+	const d_complex_t f0 = ds_f(fd[0], fd);
+	return d_rmul(-1 / f0.i, d_sub(ds_f(f, fd), d_complex(f0.r, 0)));
+}
+
+// f -> ∞ の h (負の実数。C(∞) = C (1 + tanδ h∞) は正でなければならない)
+double diel_hinf(const double *fd)
+{
+	const d_complex_t f0 = ds_f(fd[0], fd);
+	return f0.r / f0.i;
+}
+
+// h(s) - h∞ = diel_weight ln((w2 + s)/(w1 + s)) の係数 (正)
+double diel_weight(const double *fd)
+{
+	return -1 / ds_f(fd[0], fd).i;
+}
+
 // 特性インピーダンス行列 zc と透過行列 pp (どちらも [n x n]、行優先)
 void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp)
 {
@@ -98,7 +133,16 @@ void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp)
 	for (int q = 0; q < nn; q++) {
 		const double s = e->rs[q] * rf;
 		zs[q] = d_rmul(e->len, d_complex(e->r[q] + s, s + (omega * e->l[q])));
-		yp[q] = d_rmul(e->len, d_complex(e->g[q] + ((e->ncoat > 0) ? (omega * e->cd[q]) : (omega * e->c[q] * e->tand)), omega * e->c[q]));
+		yp[q] = d_rmul(e->len, d_complex(e->g[q] + (e->usecd ? (omega * e->cd[q]) : (omega * e->c[q] * e->tand)), omega * e->c[q]));
+	}
+
+	if (e->fd[0] > 0) {
+		// 分散 : G + jω (C + Cd h(f))、Cd = C tanδ (被覆があれば材料ごとの重み付き)
+		const d_complex_t h = diel_shape(omega / (2 * PI), e->fd);
+		for (int q = 0; q < nn; q++) {
+			const double cd = e->usecd ? e->cd[q] : (e->c[q] * e->tand);
+			yp[q] = d_rmul(e->len, d_complex(e->g[q] - (omega * cd * h.i), omega * (e->c[q] + (cd * h.r))));
+		}
 	}
 
 	if (e->xk != NULL) {
@@ -187,17 +231,31 @@ static int isposdef(int n, const double *a, int strict)
 const char *mtl_check(mtl_t *e)
 {
 	const int n = e->n;
+	if (e->bar) {
+		if (e->nwx > 0) return "mtl_bar cannot be combined with mtl_wire";
+		if (e->ncoat > 0) return "mtl_bar cannot be combined with mtl_coat";
+		if ((e->ref != 1) && (e->ref != 4)) return "mtl_bar needs mtl_ref = plane or bar";
+		e->nwx = n;
+	}
+	else if (e->ref == 4) return "mtl_ref = bar needs mtl_bar";
+	if ((e->nsub > 0) && (!e->bar || (e->ref != 1))) return "mtl_sub needs mtl_bar and mtl_ref = plane";
+	e->usecd = (e->ncoat > 0) || (e->nsub > 0);
 	if ((e->nwx > 0) || (e->ref > 0)) {
 		if (e->nwx == 0) return "mtl_ref needs mtl_wire";
 		if (e->ref == 0) return "mtl_wire needs mtl_ref";
 		if (e->setl || e->setc) return "mtl_wire cannot be combined with mtl_l / mtl_c";
 		if (e->setr && (e->sig > 0)) return "mtl_sigma cannot be combined with mtl_r / mtl_rs";
-		const char *msg = xs_matrices(e);
+		const char *msg = e->bar ? xs_bars(e) : xs_matrices(e);
+		if ((msg == NULL) && e->bar && e->skin) msg = xs_barskin(e);
 		if (msg != NULL) return msg;
 		e->setl = e->setc = 1;
 	}
 	else if ((e->er != 1) || (e->sig > 0) || (e->ncoat > 0) || e->skin) return "mtl_er / mtl_sigma / mtl_coat / mtl_skin need mtl_wire";
 	if ((e->ncoat == 0) && (e->tandc != e->tand)) return "mtl_tand : the second value (coating) needs mtl_coat";
+	if ((e->ncoat > 0) && (e->ntandl > e->nlay)) return "mtl_tand : more values than layers of mtl_coat";
+	for (int i = 0; i < e->nsub; i++) {
+		if (e->sub[i][2] > e->tandc) e->tandc = e->sub[i][2];
+	}
 	if (!e->setl) return "mtl_l is missing";
 	if (!e->setc) return "mtl_c is missing";
 	for (int i = 0; i < n; i++) {
@@ -208,10 +266,95 @@ const char *mtl_check(mtl_t *e)
 	}
 	if (!isposdef(n, e->l, 1)) return "mtl_l is not positive definite";
 	if (!isposdef(n, e->c, 1)) return "mtl_c is not positive definite";
+	if (e->fd[0] > 0) {
+		if (!(e->tand + e->tandc > 0)) return "mtl_diel needs mtl_tand";
+		double ci[MTL_MAXN * MTL_MAXN];
+		const double h = diel_hinf(e->fd);
+		for (int q = 0; q < n * n; q++) ci[q] = e->c[q] + (h * (e->usecd ? e->cd[q] : (e->c[q] * e->tand)));
+		if (!isposdef(n, ci, 1)) return "mtl_diel : tanδ is too large for the band (C is not positive at high frequencies)";
+	}
 	if (!isposdef(n, e->r, 0)) return "mtl_r is not positive semidefinite";
 	if (!isposdef(n, e->rs, 0)) return "mtl_rs is not positive semidefinite";
 	if (!isposdef(n, e->g, 0)) return "mtl_g is not positive semidefinite";
 	return NULL;
+}
+
+/*
+無損失の線路のモード分解 (SPICE への書き出し用)
+
+C = K K^T (Cholesky)、K^T L K = Q diag(λ) Q^T (実対称なので Jacobi 法で必ず対角化でき、均質な媒質で
+λ が全部重なっても Q は直交行列) として
+
+  V = Tv Vm,  Im = Tv^T I,   Tv = K^-T Q D        (D は各列の最大の要素を 1 にする倍率 d_k)
+  モード k は遅延 len sqrt(λ_k)、特性インピーダンス sqrt(λ_k)/d_k^2 の独立した線路
+
+tv [n x n] (行 = 導体、列 = モード)、zm [n]、td [n]。
+*/
+void mtl_modes(const mtl_t *e, double *tv, double *zm, double *td)
+{
+	const int n = e->n;
+	double k[MTL_MAXN][MTL_MAXN] = {{0}}, a[MTL_MAXN][MTL_MAXN], q[MTL_MAXN][MTL_MAXN];
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j <= i; j++) {
+			double t = e->c[(i * n) + j];
+			for (int m = 0; m < j; m++) t -= k[i][m] * k[j][m];
+			k[i][j] = (i == j) ? sqrt(t) : (t / k[j][j]);
+		}
+	}
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j < n; j++) {
+			double t = 0;
+			for (int r = 0; r < n; r++) {
+				for (int s = 0; s < n; s++) t += k[r][i] * e->l[(r * n) + s] * k[s][j];
+			}
+			a[i][j] = t;
+			q[i][j] = (i == j) ? 1 : 0;
+		}
+	}
+	for (int sweep = 0; sweep < 60; sweep++) {
+		double off = 0, dia = 0;
+		for (int i = 0; i < n; i++) {
+			dia += a[i][i] * a[i][i];
+			for (int j = 0; j < i; j++) off += a[i][j] * a[i][j];
+		}
+		if (off <= 1e-32 * dia) break;
+		for (int i = 0; i < n - 1; i++) {
+			for (int j = i + 1; j < n; j++) {
+				if (a[i][j] == 0) continue;
+				const double th = (a[j][j] - a[i][i]) / (2 * a[i][j]);
+				const double t = ((th >= 0) ? 1 : -1) / (fabs(th) + sqrt((th * th) + 1));
+				const double c = 1 / sqrt((t * t) + 1), s = t * c;
+				for (int m = 0; m < n; m++) {
+					const double x = a[m][i], y = a[m][j];
+					a[m][i] = (c * x) - (s * y);
+					a[m][j] = (s * x) + (c * y);
+				}
+				for (int m = 0; m < n; m++) {
+					const double x = a[i][m], y = a[j][m];
+					a[i][m] = (c * x) - (s * y);
+					a[j][m] = (s * x) + (c * y);
+				}
+				for (int m = 0; m < n; m++) {
+					const double x = q[m][i], y = q[m][j];
+					q[m][i] = (c * x) - (s * y);
+					q[m][j] = (s * x) + (c * y);
+				}
+			}
+		}
+	}
+	for (int m = 0; m < n; m++) {
+		// K^T x = q_m (後退代入)
+		double mx = 0;
+		for (int i = n - 1; i >= 0; i--) {
+			double t = q[i][m];
+			for (int r = i + 1; r < n; r++) t -= k[r][i] * tv[(r * n) + m];
+			tv[(i * n) + m] = t / k[i][i];
+			if (fabs(tv[(i * n) + m]) > fabs(mx)) mx = tv[(i * n) + m];
+		}
+		for (int i = 0; i < n; i++) tv[(i * n) + m] /= mx;
+		zm[m] = sqrt(a[m][m]) * mx * mx;
+		td[m] = e->len * sqrt(a[m][m]);
+	}
 }
 
 void mtl_free(mtl_t *e)

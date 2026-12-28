@@ -157,6 +157,52 @@ static void nf_kernel(const nfq_t *q, int k, const double *pt, double kw,
 	}
 }
 
+// 平行な 2 枚の地板 + 遅延 : 導波モードの補正 (gpmode.c)。面に平行な電流と電荷は gd、垂直な電流は gn の核を使う
+static void nf_modes(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
+	const d_complex_t *cur0, const d_complex_t *chg, const double *pt,
+	double f, double kw, d_complex_t *ev, d_complex_t *hv)
+{
+	const double ca = 2 * PI * f * MU0 / (4 * PI), cq = 1 / (4 * PI * EPS0), ch = 1 / (4 * PI);
+	const int a = p->gpax[p->gppair];
+	d_complex_t gd[4], gn[4];
+	for (int m = 0; m < (1 << p->ngp); m++) {
+		if ((m >> p->gppair) & 1) continue;
+		const double sgn = gp_sign(p, m);
+		for (int k = 0; k < p->nseg; k++) {
+			const seg_t *s = &p->seg[k];
+			double tv[3];
+			for (int c = 0; c < 3; c++) tv[c] = (s->x2[c] - s->x1[c]) / s->len;
+			gp_vec(p, m, tv);
+			for (int i = qi->off[k]; i < qi->off[k + 1]; i++) {
+				gp_corr(p, m, kw, pt, &qi->px[3 * i], gd, gn);
+				const d_complex_t ic = d_rmul(sgn * qi->wt[i] / ((s->wid > 0) ? s->wid : 1), cur0[k]);
+				for (int c = 0; c < 3; c++) {
+					const d_complex_t *g = (c == a) ? gn : gd;
+					const d_complex_t u = d_rmul(ca * tv[c], d_mul(ic, g[0]));
+					ev[c] = d_add(ev[c], d_complex(u.i, -u.r));
+					// H = curl A : 成分 c の電流は c1 に -g[c2]、c2 に +g[c1] (t x (-grad G))
+					const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+					hv[c1] = d_sub(hv[c1], d_rmul(ch * tv[c], d_mul(ic, g[1 + c2])));
+					hv[c2] = d_add(hv[c2], d_rmul(ch * tv[c], d_mul(ic, g[1 + c1])));
+				}
+			}
+		}
+		if ((qc == NULL) || (chg == NULL)) continue;
+		for (int n = 0; n < p->ncell; n++) {
+			if (p->carea[n] <= 0) continue;
+			for (int e = p->csoff[n]; e < p->csoff[n + 1]; e++) {
+				const int h = p->csidx[e];
+				const double wn = (p->chg[h].wid > 0) ? (1 / p->chg[h].wid) : 1;
+				for (int i = qc->off[h]; i < qc->off[h + 1]; i++) {
+					gp_corr(p, m, kw, pt, &qc->px[3 * i], gd, gn);
+					const d_complex_t qs = d_rmul(sgn * cq * wn * qc->wt[i] / p->carea[n], chg[n]);
+					for (int c = 0; c < 3; c++) ev[c] = d_add(ev[c], d_mul(qs, gd[1 + c]));
+				}
+			}
+		}
+	}
+}
+
 // 観測点 1 点の E / H (散乱界)。cur[nseg] は区間電流、chg[ncell] はセル電荷
 // (NULL なら電荷項なし)。port #1 励振と平面波励振で共通。
 static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
@@ -175,7 +221,8 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 
 	for (int pass = 0; pass <= nimg; pass++) {
 		const int mir = pass;
-		const double sgn = (pass > 0) ? gp_sign(pass) : 1.0;
+		const double sgn = (pass > 0) ? gp_sign(p, pass) : 1.0;
+		const double kwi = ((pass > 0) && (p->gppair >= 0)) ? 0 : kw;   // 平行な 2 面の鏡像は静的、残りは nf_modes()
 
 		// 電流セル : E の -j omega A 項と H
 		for (int k = 0; k < p->nseg; k++) {
@@ -188,12 +235,12 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 			if (mir) {
 				// 鏡像 : 幾何方向の反射 + 電流 (-1)^|m| 倍 (z 面 1 枚なら水平反転・垂直保存)
 				gp_vec(p, mir, tv);
-				if (sgn < 0) cur = d_rmul(-1, cur);
+				if (sgn != 1) cur = d_rmul(sgn, cur);      // 平行な 2 面では求積の重みも入る
 			}
 			// 幅の規格化 (不変条件 4) : 面セルは (1/wid) x 面積分 = 線積分
 			const d_complex_t ic = d_rmul((s->wid > 0) ? (1 / s->wid) : 1, cur);
 			d_complex_t gs, gv[3];
-			nf_kernel(qi, k, pt, kw, p, mir, NULL, 0, &gs, gv);
+			nf_kernel(qi, k, pt, kwi, p, mir, NULL, 0, &gs, gv);
 
 			const d_complex_t w = d_mul(ic, gs);
 			for (int c = 0; c < 3; c++) {
@@ -231,10 +278,10 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 					d_complex_t ic = cn;
 					if (mir) {
 						gp_vec(p, mir, ov);
-						if (sgn < 0) ic = d_rmul(-1, ic);
+						if (sgn != 1) ic = d_rmul(sgn, ic);
 					}
 					d_complex_t gs, gv[3];
-					nf_kernel(qc, h, pt, kw, p, mir, nd, s->len, &gs, gv);
+					nf_kernel(qc, h, pt, kwi, p, mir, nd, s->len, &gs, gv);
 					const d_complex_t w = d_mul(ic, gs);
 					for (int c = 0; c < 3; c++) {
 						const d_complex_t u = d_rmul(ca * ov[c], w);
@@ -253,19 +300,38 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 		for (int i = 0; i < p->ncell; i++) {
 			if (p->carea[i] <= 0) continue;
 			const d_complex_t qcell = chg[i];
-			const double scl = ((sgn < 0) ? -cq : cq) / p->carea[i];
+			const double scl = sgn * cq / p->carea[i];
 			for (int e = p->csoff[i]; e < p->csoff[i + 1]; e++) {
 				const int h = p->csidx[e];
 				const seg_t *s = &p->chg[h];
 				// サブセル電荷 = q_cell x len_h / carea (セル内一様密度)
 				const double wn = (s->wid > 0) ? (1 / s->wid) : 1;
 				d_complex_t gs, gv[3];
-				nf_kernel(qc, h, pt, kw, p, mir, NULL, 0, &gs, gv);
+				nf_kernel(qc, h, pt, kwi, p, mir, NULL, 0, &gs, gv);
 				const d_complex_t qs = d_rmul(scl * wn, qcell);
 				for (int c = 0; c < 3; c++) {
 					ev[c] = d_add(ev[c], d_mul(qs, gv[c]));
 				}
 			}
+		}
+	}
+	if ((p->gppair >= 0) && (kw > 0)) nf_modes(p, qi, qc, cur0, chg, pt, f, kw, ev, hv);
+}
+
+// 曲面の誘電体の束縛電荷 x (導体に接する分 [nchg] と表面パネル) が作る静電界を ev に加える
+static void nf_bound(const peec_t *p, const nfq_t *qc, const nfq_t *qp, const seg_t *pan, int npan,
+	const d_complex_t *x, const double *pt, d_complex_t *ev)
+{
+	for (int m = 0; m <= gp_nimg(p); m++) {
+		const double sgn = (m > 0) ? gp_sign(p, m) : 1;
+		for (int i = 0; i < p->nchg + npan; i++) {
+			const int h = i - p->nchg;
+			const seg_t *s = (h < 0) ? &p->chg[i] : &pan[h];
+			if ((x[i].r == 0) && (x[i].i == 0)) continue;
+			d_complex_t gs, gv[3];
+			nf_kernel((h < 0) ? qc : qp, (h < 0) ? i : h, pt, 0, p, m, NULL, 0, &gs, gv);
+			const d_complex_t q = d_rmul(sgn / (4 * PI * EPS0 * s->len * ((s->wid > 0) ? s->wid : 1)), x[i]);
+			for (int c = 0; c < 3; c++) ev[c] = d_add(ev[c], d_mul(q, gv[c]));
 		}
 	}
 }
@@ -365,6 +431,10 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 			for (int k = 0; k < p->ngp; k++) {
 				if (pts[(3 * ip) + p->gpax[k]] < p->gpc[k]) below = 1;
 			}
+			for (int k = 0; (p->ngimg > 0) && (k < p->ngo); k++) {
+				const double *n = p->gon[k], *x = &pts[3 * ip];
+				if ((n[0] * x[0]) + (n[1] * x[1]) + (n[2] * x[2]) < n[3] - p->nodetol) below = 1;
+			}
 			ip++;
 		}
 		}
@@ -405,14 +475,30 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 	nf_header(fp);
 	if (fpw != NULL) nf_header(fpw);
 
+	// 曲面の誘電体 : 表面パネルの求積点と束縛電荷
+	nfq_t qp = {NULL, NULL, NULL};
+	const seg_t *pan = NULL;
+	int npan = 0, ret = 0;
+	d_complex_t *xb = NULL;
+	if (p->ndbody > 0) {
+		pan = dsurf_panels(p, &npan);
+		xb = (d_complex_t *)malloc((size_t)(p->nchg + npan) * sizeof(d_complex_t));
+		if ((xb == NULL) || nfq_build(pan, npan, &qp)) ret = 1;
+		fprintf(fp_log, "nearfield : H holds the conductor currents only (polarization currents of dball / drod are left out)\n");
+	}
+
 	const int np = (int)npt;
-	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
+	for (int ifreq = 0; (ret == 0) && (ifreq < p->nfreq); ifreq++) {
 		const double f = freq_at(p, ifreq);
 		// retardation = 0 の解は静的な部分要素から出ているので場も静的に評価する
 		const double kw = p->retardation ? (2 * PI * f / C0) : 0;
 		const d_complex_t *cur = exc_mix(p, &p->segi[DIDX(p, ifreq, 0, 0)], p->nseg, cbuf);
 		const d_complex_t *chg = hascharge
 			? exc_mix(p, &p->cellq[QIDX(p, ifreq, 0, 0)], p->ncell, qbuf) : NULL;
+		if ((xb != NULL) && dsurf_bound(p, f, chg, NULL, 0, 0, xb)) {
+			ret = 1;
+			break;
+		}
 		int i;
 #ifdef _OPENMP
 #pragma omp parallel for
@@ -420,6 +506,7 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		for (i = 0; i < np; i++) {
 			nf_point(p, &qi, hascharge ? &qc : NULL, cur, chg, &pts[3 * i], f, kw,
 				&ev[3 * i], &hv[3 * i]);
+			if (xb != NULL) nf_bound(p, &qc, &qp, pan, npan, xb, &pts[3 * i], &ev[3 * i]);
 		}
 		nf_write(fp, f, pts, ev, hv, np);
 
@@ -431,12 +518,17 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 			const d_complex_t *curpw = &p->segipw[(size_t)ifreq * p->nseg];
 			const d_complex_t *chgpw = (hascharge && (p->cellqpw != NULL))
 				? &p->cellqpw[(size_t)ifreq * p->ncell] : NULL;
+			if ((xb != NULL) && dsurf_bound(p, f, chgpw, w, nw, kinc, xb)) {
+				ret = 1;
+				break;
+			}
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
 			for (i = 0; i < np; i++) {
 				nf_point(p, &qi, (chgpw != NULL) ? &qc : NULL, curpw, chgpw, &pts[3 * i],
 					f, kw, &ev[3 * i], &hv[3 * i]);
+				if (xb != NULL) nf_bound(p, &qc, &qp, pan, npan, xb, &pts[3 * i], &ev[3 * i]);
 				nf_incident(w, nw, kinc, &pts[3 * i], &ev[3 * i], &hv[3 * i]);
 			}
 			nf_write(fpw, f, pts, ev, hv, np);
@@ -447,6 +539,9 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		p->nnf, np, p->nfreq, dopw ? " (+ plane-wave total field)" : "");
 	fflush(fp_log);
 
+	if (ret) printf("%s\n", "*** memory allocation error (nearfield + dball / drod)");
+	nfq_free(&qp);
+	free(xb);
 	nfq_free(&qi);
 	nfq_free(&qc);
 	free(pts);
@@ -457,5 +552,5 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 	fclose(fp);
 	if (fpw != NULL) fclose(fpw);
 
-	return 0;
+	return ret;
 }

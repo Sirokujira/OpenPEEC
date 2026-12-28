@@ -172,8 +172,21 @@ static int z_to_s(peec_t *p, int ifreq, d_complex_t *m, d_complex_t *minv,
 圧縮経路では電荷が未知数そのものなので直接読む。密経路は q = C v
 (v は各セルのノード電位、基準ノードは 0 V)。ポート励振と平面波励振で共通。
 */
-static void cell_charges(const peec_t *p, int comp, const d_complex_t *b, d_complex_t *q)
+static int cell_charges(const peec_t *p, int comp, double fpw, const d_complex_t *b, d_complex_t *q)
 {
+	// 平面波 (fpw > 0) + 曲面の誘電体 : 分極が作る電位 φ を引く (q = C (V - φ))
+	d_complex_t *phi = NULL;
+	if (!comp && (fpw > 0) && (p->ndbody > 0)) {
+		pw_wave_t w[PW_WMAX];
+		const double kw = 2 * PI * fpw / C0;
+		const int nw = pw_waves(p, kw, w);
+		phi = (d_complex_t *)calloc((size_t)p->ncell, sizeof(d_complex_t));
+		if ((phi == NULL) || dsurf_vinc(p, fpw, w, nw, kw, phi)) {
+			printf("%s\n", "*** memory allocation error (cell charges)");
+			free(phi);
+			return 1;
+		}
+	}
 	for (int m = 0; m < p->ncell; m++) {
 		d_complex_t v = d_complex(0, 0);
 		if (comp) {
@@ -182,12 +195,15 @@ static void cell_charges(const peec_t *p, int comp, const d_complex_t *b, d_comp
 		else {
 			for (int l = 0; l < p->ncell; l++) {
 				const int im = p->nodemap[p->cellid[l]];
-				const d_complex_t vl = (im < 0) ? d_complex(0, 0) : b[im];
+				d_complex_t vl = (im < 0) ? d_complex(0, 0) : b[im];
+				if (phi != NULL) vl = d_sub(vl, phi[l]);
 				v = d_add(v, d_mul(p->cmat[(size_t)m * p->ncell + l], vl));
 			}
 		}
 		q[m] = v;
 	}
+	free(phi);
+	return 0;
 }
 
 
@@ -228,7 +244,7 @@ int solve(peec_t *p, FILE *fp_log)
 			p->segipw = (d_complex_t *)malloc((size_t)p->nfreq * p->nseg * sizeof(d_complex_t));
 		}
 		// basis = 1 の遠方界 (散乱界) は傾斜関数の振幅 j omega q も使う
-		if (((p->nnf > 0) || (p->basis && (p->ffnth > 0))) && p->capacitance && (p->ncell > 0)) {
+		if (((p->nnf > 0) || ((p->basis || (p->ndbody > 0)) && (p->ffnth > 0))) && p->capacitance && (p->ncell > 0)) {
 			p->cellqpw = (d_complex_t *)malloc((size_t)p->nfreq * p->ncell * sizeof(d_complex_t));
 		}
 	}
@@ -240,7 +256,7 @@ int solve(peec_t *p, FILE *fp_log)
 		p->segi = (d_complex_t *)malloc(
 			(size_t)p->nfreq * p->nport * p->nseg * sizeof(d_complex_t));
 	}
-	if ((p->dist || (p->nnf > 0) || (p->basis && (p->ffnth > 0))) && p->capacitance && (p->ncell > 0)) {
+	if ((p->dist || (p->nnf > 0) || ((p->basis || (p->ndbody > 0)) && (p->ffnth > 0))) && p->capacitance && (p->ncell > 0)) {
 		p->cellq = (d_complex_t *)malloc(
 			(size_t)p->nfreq * p->nport * p->ncell * sizeof(d_complex_t));
 	}
@@ -280,7 +296,12 @@ int solve(peec_t *p, FILE *fp_log)
 				if (basis_fill(p, f, fp_log)) goto done;
 			}
 		}
+		else if ((p->ndbody > 0) && dsurf_lossy(p)) {
+			// 曲面の誘電体の損失・分散 : 電位係数が周波数による
+			if (pot_fill(p, f, fp_log)) goto done;
+		}
 
+		if (qexp && (p->ndbody > 0) && dsurf_lowrank(p, f)) goto done;
 		if (comp) {
 			// H 行列は静的なら初回だけ、遅延ありなら周波数ごとに作る
 			// (遅延ありではカーネルが周波数依存になる)
@@ -301,7 +322,7 @@ int solve(peec_t *p, FILE *fp_log)
 			cp.nblk++;
 			// 容量性 PEEC : 電荷ブロック (カーネル P、係数 1)
 			if (p->capacitance && (p->ncell > 0)) {
-				if ((cp.hpot == NULL) || p->retardation) {
+				if ((cp.hpot == NULL) || p->retardation || dsurf_lossy(p)) {
 					hmat_free(cp.hpot);
 					cp.hpot = hmat_build_pot(p, f, fp_log);
 					if (cp.hpot == NULL) {
@@ -376,7 +397,7 @@ int solve(peec_t *p, FILE *fp_log)
 			}
 			// セル電荷 (cell_charges : 圧縮経路は未知数、密経路は q = C v)
 			if (p->cellq != NULL) {
-				cell_charges(p, qexp, b, &p->cellq[QIDX(p, ifreq, j, 0)]);
+				if (cell_charges(p, qexp, 0, b, &p->cellq[QIDX(p, ifreq, j, 0)])) goto done;
 			}
 		}
 
@@ -390,7 +411,7 @@ int solve(peec_t *p, FILE *fp_log)
 		// 平面波入射 : ポートには何もスタンプされていない (= 開放) ので、
 		// 端子間電圧がそのまま開放端電圧 Voc になる
 		if (p->voc != NULL) {
-			mna_rhs_planewave(p, f, b);
+			if (mna_rhs_planewave(p, f, b)) goto done;
 			if (lin_rhs(p, f, &cp, &ac, a, piv, b, fp_log)) goto done;
 			for (int i = 0; i < p->nport; i++) {
 				const int i1 = p->nodemap[p->port[i].n1];
@@ -407,7 +428,7 @@ int solve(peec_t *p, FILE *fp_log)
 			}
 			// 誘起電荷 (近傍界の -grad phi 項に使う)
 			if (p->cellqpw != NULL) {
-				cell_charges(p, qexp, b, &p->cellqpw[(size_t)ifreq * p->ncell]);
+				if (cell_charges(p, qexp, f, b, &p->cellqpw[(size_t)ifreq * p->ncell])) goto done;
 			}
 		}
 

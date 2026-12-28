@@ -124,6 +124,7 @@ pot_fill() の集約と同じ式で、地板の鏡像減算も同じ規約 (不�
 d_complex_t pot_entry(const peec_t *p, int i, int j, double kw)
 {
 	d_complex_t s = d_complex(0, 0);
+	const int mode = (p->gppair >= 0) && (kw > 0);  // 平行な 2 面 + 遅延 (lp_entry と同じ)
 
 	for (int e = p->csoff[i]; e < p->csoff[i + 1]; e++) {
 		const int h1 = p->csidx[e];
@@ -140,9 +141,12 @@ d_complex_t pot_entry(const peec_t *p, int i, int j, double kw)
 				// 鏡像電荷は (-1)^|m| q
 				seg_t m2;
 				seg_image(p, &p->chg[b], m, &m2);
-				v = d_add(v, d_rmul(gp_sign(m), neumann_pair_k(&p->chg[a], &m2,
-					p->chg[a].aP, p->chg[b].aP, kw)));
+				v = d_add(v, d_rmul(gp_sign(p, m), neumann_pair_k(&p->chg[a], &m2,
+					p->chg[a].aP, p->chg[b].aP, mode ? 0 : kw)));
 			}
+			if (mode) v = d_add(v, gp_pair(p, &p->chg[a], &p->chg[b], NULL, NULL, kw));
+			// 曲面の誘電体に埋めたセル : 周囲の媒質の 1/ε (対称化した値。表面の束縛電荷は dsurf_lowrank)
+			if (p->ndbody > 0) v = d_mul(v, d_rmul(0.5, d_add(dsurf_invenv(p, a), dsurf_invenv(p, b))));
 			s = d_add(s, v);
 		}
 	}
@@ -199,12 +203,13 @@ int pot_fill(peec_t *p, double f, FILE *fp_log)
 				p->ncell);
 			fflush(fp_log);
 		}
-		return 0;
+		return (p->ndbody > 0) && (p->dsf == NULL) && dsurf_build(p, fp_log);
 	}
 
 	const int nh = p->nchg;
 	const int nc = p->ncell;
 	const double kw = p->retardation ? (2 * PI * f / C0) : 0;
+	const int mode = (p->gppair >= 0) && (kw > 0);
 
 	// 電荷セルどうしの幾何二重積分 (対称)
 	d_complex_t *ig = (d_complex_t *)malloc((size_t)nh * nh * sizeof(d_complex_t));
@@ -230,9 +235,10 @@ int pot_fill(peec_t *p, double f, FILE *fp_log)
 				// (自己項 h1 == h2 も自分の鏡像との相互項を足す)
 				seg_t m2;
 				seg_image(p, &p->chg[h2], m, &m2);
-				v = d_add(v, d_rmul(gp_sign(m), neumann_pair_k(&p->chg[h1], &m2,
-					p->chg[h1].aP, p->chg[h2].aP, kw)));
+				v = d_add(v, d_rmul(gp_sign(p, m), neumann_pair_k(&p->chg[h1], &m2,
+					p->chg[h1].aP, p->chg[h2].aP, mode ? 0 : kw)));
 			}
+			if (mode) v = d_add(v, gp_pair(p, &p->chg[h1], &p->chg[h2], NULL, NULL, kw));
 			ig[(size_t)h1 * nh + h2] = v;
 		}
 	}
@@ -249,7 +255,15 @@ int pot_fill(peec_t *p, double f, FILE *fp_log)
 			pmat[id] = d_add(pmat[id], ig[(size_t)h1 * nh + h2]);
 		}
 	}
-	for (int i = 0; i < nc; i++) {
+	if (p->ndbody > 0) {
+		// 曲面の誘電体 : 表面の束縛電荷を消去した P' に置き換える (main.c の f = 0 では最初の周波数の材料を使う)
+		if (((p->dsf == NULL) && dsurf_build(p, fp_log)) || dsurf_pot(p, (f > 0) ? f : freq_at(p, 0), ig, pmat)) {
+			free(ig);
+			free(pmat);
+			return 1;
+		}
+	}
+	for (int i = 0; (p->ndbody == 0) && (i < nc); i++) {
 		for (int j = 0; j < nc; j++) {
 			pmat[(size_t)i * nc + j] = d_rmul(
 				1 / (4 * PI * EPS0 * p->carea[i] * p->carea[j]), pmat[(size_t)i * nc + j]);

@@ -1,0 +1,18 @@
+# 検証 (ci) : 平行な 2 枚の地板 (z = 0 と 25 mm) の間の水平な単線 (高さ 10 mm)
+#   l = 1 m、a = 10 um (相互項の正則化 d^2 + a^2 が効かない細さ)。鏡像は z = ±h + 2 k D (k = 全部の整数、符号 ±) の無限級数。
+#   (1) L = (mu0 l/2pi)[g(a) + Σ' ± g(d)]、g(d) = asinh(l/d) - sqrt(1 + (d/l)^2) + d/l (Grover) を
+#       k = ±20000 まで足した値と比べる (コードは ±6 組 + 遠方の 27 点の求積)
+#   (2) C = 4 pi eps0 l / (2 Σ ± g(d)) (ndiv = 1、平均電位法で厳密)
+#   (3) 長さの差から単位長さあたりの値 : Z0 = 60 ln((2 D/(pi a)) sin(pi h/D)) (細い線の厳密解)
+#   (4) 上下を入れ替えても同じ、2 枚目を遠くに離すと 1 枚の値、拒否 (同じ位置、3 枚目、はみ出し、
+#       垂直な線、遅延)
+OpenPEEC 1 0
+title = horizontal wire between two ground planes
+groundplane = 0
+groundplane = 0.025
+node = 1 0 0 0.01
+node = 2 1 0 0.01
+wire = 0 0 0.01 1 0 0.01 1e-5 5.8e7 8
+port = 1 2 50
+frequency = 1e6 1e6 0
+end

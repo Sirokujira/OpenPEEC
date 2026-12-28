@@ -7,11 +7,11 @@
 
 集中定数 MNA + 導体形状からの部分要素抽出 (インダクタンス L / 電位係数 P /
 抵抗 R) → 入力インピーダンス Zin(f)、Z / S 行列、電流・電荷分布、遠方界。
-集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) も含む。
+集中定数には伝送線路 (`tline`、TEM 線路を進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線 / 角線の断面の寸法 `mtl_wire` / `mtl_bar`、基板 `mtl_sub`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) と、線路の誘電体の因果的な分散 (`tline_diel` / `mtl_diel`) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
-`disk` = 円板)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
+`disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
-ほかに無限 PEC 地板 (`groundplane`、鏡像法)、誘電体ブリック (`dielectric`、
+ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、誘電体ブリック (`dielectric`、
 Ruehli の過剰容量)、遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`)、近傍界後処理
 (`nearfield` → `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射
 (`planewave` → `pw.csv`、EMC イミュニティ)、過渡応答 (`transient` →
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、354 判定)
+# 検証 (解析解・文献値との比較、442 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 354 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 442 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -58,15 +58,17 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/input_data.c` | `.peec` パーサ (`key = value`) と `peec_free()` |
 | `src/wire.c` | 幾何段 : 電流セル (`p->seg`) と電荷セル (`p->chg`) を作る |
 | `src/partial.c` | 幾何二重積分と部分インダクタンス (細線) |
+| `src/gpmode.c` | 平行な 2 枚の地板の間の遅延グリーン関数 (導波モードの和、静的な鏡像との差) |
 | `src/surface.c` | 面セル (リボン) の幾何二重積分 |
 | `src/volume.c` | 体積セル (矩形バー) の Hoer–Love 閉形式 (plate の厚み分割) |
 | `src/polygon.c` | 多角形セル (quad/disk パネル) の幾何二重積分 (多角形閉形式) |
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ |
+| `src/dsurf.c` | 曲面の誘電体 (`dball` / `drod`) の表面の束縛電荷を消去した電位係数 (準静的) |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) の結合 K / X、平面波の右辺と遠方界の傾斜関数の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
 | `src/mtl.c` | 多導体の伝送線路 (mtl) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
-| `src/xsect.c` | mtl の L / C / R / Rs 行列を丸線の断面の寸法から求める (多重極展開の 2 次元静電界) |
-| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (sparam) の読み込みと周波数補間 |
+| `src/xsect.c` | mtl の L / C / R / Rs 行列を断面の寸法から求める (丸線は多重極展開、角線は境界要素の 2 次元静電界) |
+| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z / H / G パラメータ素子 (sparam) の読み込みと周波数補間 |
 | `src/vfit.c` | 有理関数近似 (vectfit → vfit.csv、Y の SPICE サブサーキット vfspice → vfit.cir、受動性の検査と受動化 vfpassive、vector fitting : 緩和版 + fast VF、Householder QR と Hessenberg + 複素 QR 法の固有値) |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式)、同軸の芯線・シールドの内部インピーダンス (`tline ... coax`) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
@@ -184,7 +186,13 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
    反射波も同じ規約 (鏡像位置 + t′ + 電流 −I)。M は等長変換かつ対合なので
    行列の対称性は保たれる。直交する複数の面 (3 枚まで) では面の部分集合
    m ごとに鏡像が 1 つで、符号は (−1)^|m| (`gp_sign()`。2 回反射した鏡像は
-   **加算**)。平行な 2 面は無限級数になるのでパーサが拒否する。
+   **加算**)。平行な 2 面 (1 組) は、近い鏡像を 1 つずつ、遠い鏡像を倍々の区間の
+   Gauss 求積で足す (重みは `gp_sign` に入る)。遅延ありでは鏡像を
+   静的 (kw = 0) のまま足し、G(k) − G(0) を導波モードの和 (gpmode.c) で足す。垂直な電流は遅延ありのときだけ。
+   斜めの面は反射の群の表 (`gp_group()`) を使う。鏡像の番号 m はビットではなくなるので、m の
+   ビットを直接見るコードを増やさない (`oblique gp = rotated` / `oblique gp E tang H norm` / `wedge 60 L (5 images)`)。
+   (`2 planes L (series)` / `2 planes Z0 (exact)` / `2 planes guard` / `plates post Z (Hankel)` /
+   `plates horizontal Z21` / `plates TEM velocity` / `plates low f = static`)
    (`wire-gp L (images)` / `wire-gp C (to plane)` / `monopole = dipole/2` —
    モノポール = ダイポール/2 が全符号を同時に判定する。複数面は
    `corner3 L (7 images)` / `corner3 C (2 cells)` / `x-plane dipole far` /
@@ -309,13 +317,30 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     (共役を落とすと L も Rs もずれる)。Rs は ∮ js_i js_j dl で、基準導体の分も足す。
     (`mtl wire L (exact)` / `mtl wire Rs (Wheeler)` / `mtl 3 wires L (CSM)` / `mtl 3 wires Rs (CSM)` /
     `mtl 3 wires L C` / `mtl section = matrices` / `mtl section guard`)
+    角線・箔 (`mtl_bar`) は辺ごとの境界要素。角の電荷密度は d^{-1/3} なので要素を角へ 5 乗で寄せ (強めると桁落ちで
+    壊れる)、Rs の ∮ js² は要素内の分布の補正と、ns / ns/2 の 2 格子からの -5/3 次の補外で求める。
+    (`mtl bar L R (exact)` / `mtl bar Rs (exact)` / `mtl bar strips (K/K')` / `mtl bar L C` / `mtl bar guard`)
+    基板 (`mtl_sub`) は反射係数の等比級数の鏡像で C だけに効かせる (L と Rs は基板の無い断面)。係数の和は −1。層が複数か配線が層の中
+    なら、界面の分極電荷も未知数にする (`lay_cap()`。C は自由電荷 = 接する媒質の ε × 全電荷から)。
+    (`microstrip C (spectral)` / `microstrip loss weight` / `microstrip er = air er` / `microstrip layers` / `microstrip guard`)
     絶縁被覆 (`mtl_coat`) は多重極の半径を被覆の外半径に取り、反射係数 Γ_k を掛ける。C だけに
     効かせ、L と Rs は裸の断面で解く。
     (`mtl coat coax C and G` / `mtl coat limits` / `mtl coat C (CSM)` / `mtl coat G (CSM)` /
     `mtl coat = tline tanD` / `mtl coat guard`)
     `mtl_skin = 1` は反射係数を円柱の渦電流の Γ_k(f) = I_{k+1}/I_{k−1} に替え、Zs = jω μ0/2π P(f) +
-    孤立した円柱の内部インピーダンスとする (R + Rs√f は足さない)。
+    孤立した円柱の内部インピーダンスとする (R + Rs√f は足さない)。地板は半無限の導体とし、鏡像の項 1/D^n と
+    ln D に Carson 型の積分を足す (空間の複素数と時間の複素数は別なので、時間の実部・虚部で係数行列を分ける)。
+    角線 (`mtl_bar`) は断面を矩形のセルに分けた体積フィラメント (`bs_zs()`)。表皮深さの等倍まで寄せた格子とその 2 等分の
+    2 次の補外で求め、係数行列は複素対称なのでピボット無しの LDLᵀ (行ごとに独立な並列化) で解く。
+    (`bar skin low freq R L` / `bar skin = filaments` / `bar skin plane = slab` / `mtl bar plane = slab` / `bar skin spice S`)
     (`mtl skin Zs (ODE)` / `mtl skin = tline coax` / `mtl skin dc limit` / `mtl skin HF limit` / `mtl skin guard`)
+    損失のある線路の SPICE 出力 (`spice = 1 kmin 分割数`) は [Y/2] 線路h/2 [Z] 線路h/2 [Y] ... の対称な並び
+    (2 次)。線路の側の C は f → ∞ の値、√s は R‖L、分散は R–C の対数間隔の和で、素子は正。
+    厳密な内部インピーダンス (`mtl_skin = 1` / `coax`) は Zs − jωL だけを RL 分枝に当てはめる (L は線路の側)。
+    (`lossy line spice S` / `exact line spice S` / `mtl spice guard` / `mtl shield leakage Zt`)
+    `tline_diel` / `mtl_diel` は C(f) = C + Cd h(f)、h(f0) = −j (Cd = C tanδ、被覆込みなら材料ごとの重み付き)。
+    損失だけでなく C の実部も動かす (片方だけだと因果的でない)。
+    (`tline diel Zin (Debye)` / `mtl diel with coats` / `tline diel causality` / `line diel guard`)
 21. **励振の重みはポート解の重ね合わせ、Pin は wᴴZw** — `excitation` の重み
     w_j で電流 (`segi`) と**電荷 (`cellq`) の両方**を重ね合わせる (output.c の
     `exc_mix()`。近傍界の −∇φ は電荷から来る)。入力電力は相互結合を含む
@@ -342,6 +367,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     数値は %.16e。読み戻しは元の PEEC と丸めの差だけで一致する。
     (`spice reimport (mixed)` / `spice reimport (gp 4-port)` / `spice reimport (diel)` /
     `spice netlist integrity` / `spice kmin threshold`)
+    無損失の `mtl` はモードごとの T と E / F (V = Tv Vm、Im = Tvᵀ I、対角化は Kᵀ L K の対称固有値問題)。
+    (`mtl spice S (netlist)` / `mtl spice S (homog.)` / `mtl spice modal delay` / `mtl spice guard`)
 24. **S パラメータ素子 (sparam) は電力波の b = S a を 1 ポート 1 行で組む** —
     ポート電流 I_i (n_i+ から素子へ流れ込む向き = tline の端子電流と同じ) を
     未知数 (offB、offS より前の回路側) に足し、
@@ -359,6 +386,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     `sparam interpolation` / `sparam = tline (dipole)` / `sparam compress = dense` /
     `sparam parser guard` / `sparam Z 1.1 (R 50)` / `sparam Y 2.0 Upper` /
     `sparam Z normalization`)
+    2 ポートの H / G も行ごとにそのまま組む (1.1 の規格化は 11 と 22 だけで、H と G で逆)。混合モード
+    (`[Mixed-Mode Order]`) は読み込み時に単端へ戻す : S は直交行列、Z は電流の変換、Y は電圧の変換。
+    (`sparam H 1.x` / `sparam G 2.x` / `sparam mixed-mode S` / `sparam mixed-mode Z` / `sparam H/G/mixed guard`)
 25. **受動性は S の最大特異値、べき乗法の Rayleigh 商で求める (passivity = 1)** —
     σ_max² は A = SᴴS (エルミート半正定値) の最大固有値。A ≥ 0 なので Rayleigh 商は
     単調に λ_max へ収束し、固有値が縮退しても値は正しい。判定は σ_max ≤ 1 + 1e-9。
@@ -382,6 +412,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     虚軸固有値と全部の極の周辺で区切った区間ごとに調べる。弱減衰の極では虚軸固有値が
     丸め誤差に埋もれるので、極の周辺の区切りを外すと鋭い違反を見逃す。受動化では
     留数を対称化する (検査は対称部で行うため)。
+    `vfweight = 1` は極の同定と留数の同定の**両方**の行に 1/|H| を掛ける (片方だけだと相対誤差が残る)。
+    (`vfweight relative` / `vfweight exact poles` / `vfweight passive` / `vfweight default/guard`)
     (`vfpassive worst 1-port` / `vfpassive worst 2-port` / `vfpassive 4-port` /
     `vfpassive 4-port Zin` / `vfpassive default/guard`)
     S のモデルでは 1 − 最大特異値を同じ手順で調べる (要素の絶対値では見逃す)。制約は
@@ -404,6 +436,14 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     応答が始まり、安定な極では表せない。
     (`vfit V loop (d/dt)` / `vfit V resonant loop` / `vfit V translation` /
     `vfit V PEEC dipole` / `vfit V guard`)
+27. **曲面の誘電体は全電荷で組み、電束は立体角で書く (dball / drod)** — 導体の電荷は囲む媒質の ε で割って P に
+    掛ける。パネルを貫く電束は立体角の閉形式 (自分自身は 0) なので束縛電荷の総和が分割によらない。損失・分散が
+    あれば周波数ごとに P' を作り直す。(`dball inside (series)` / `dball outside (series)` / `dball loss (series)` /
+    `dball nested (exact)` / `dball over gp = mirror` / `drod in coax (exact)` / `drod tube in coax` / `dball spice S` / `dball guard`)
+    平面波では分極が導体に作る電位 φ を右辺に入れ、電荷は q = C (V − φ) で取り出す (片方だけだと全界が静かにずれる)。
+    (`dball near E (Gauss)` / `dball in plane wave E` / `dball Voc 3/(e+2)` / `dball far field 3/(e+2)` /
+    `dball Rayleigh scatter` / `dball gp E tang = 0` / `dball gp near = mirror` / `dball floating wire q = 0` /
+    `dball compression = dense` / `dball basis = dense` / `dball + brick coupling` / `dball parallel planes`)
 
 ## メモリ
 
@@ -416,7 +456,7 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
 OpenMP で並列化しているのは `lp_fill` (partial.c)、`pot_fill` (potential.c)、
 `lu_decomp` の残余行列更新 (lu.c)、GMRES の行列ベクトル積 (iterative.c)、
 H 行列のブロック充填と matvec (hmatrix.c)、前処理の葉 LU (precond.c)、
-近傍界の観測点ループ (nearfield.c) の 7 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
+近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c)、誘電体の表面パネル (dsurf.c) の 9 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
 (リダクション) を持たない** (GMRES の内積・Gram-Schmidt は直列。H 行列の
 matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化する。ブロックの
 行区間は木の階層をまたいで重なるので、行クラスタ単位の並列化は競合する —
@@ -524,12 +564,16 @@ Touchstone 2.0 の `peec.ts` も書き、全ポートの基準抵抗を `[Refere
   すると節点電位 = セル平均の回路解釈が成り立たない)。面導体・体積セル・誘電体・
   圧縮とは併用不可 (近傍界は傾斜関数の電流も電荷サブセルの求積点で積分する)。独立実装の `tools/basis_study.py` で検討を再現できる。
   Xin はデルタギャップのギャップ容量で対数的に増えるので収束判定に使わない。
-- 地板 (`groundplane`) は軸に垂直な無限 PEC 面で、互いに直交する 3 枚まで
-  (平行な 2 面・斜めの面は不可)。積分回数は 2^面数 倍になるが未知数は
+- 地板 (`groundplane`) は無限 PEC 面で 3 枚まで (軸に垂直、または `normal nx ny nz d` の斜めの面。
+  面どうしの角度は 180/n 度。平行な 2 面は 1 組、垂直な導体は retardation = 1 のみ)。積分回数は 2^面数 倍になるが未知数は
   増えない。導体は各面の + 側に置く (はみ出しはエラー)。x / y 面の遠方界は
   面の手前の半空間を φ の台形則 (面上は重み 1/2) で積分するので、φ 分割数は
   4 の倍数にして面上を格子点に載せる。
-- 誘電体 (`dielectric`) は直交直方体のみ。損失は一定 tanδ または多極分散
+- 曲面の誘電体 (`dball` / `drod`) は準静的で、遅延と併用できず、ブリックと重ねられない。近傍界の H は導体の電流の分だけ。
+- 分散のあるブリックの過剰容量は SPICE では R / L / C の枝で厳密に書く (`src/spice.c` の `sp_excess()`、`spice reimport (disp.)`)。
+  分散の無い tanδ は因果的でないので拒否する。
+- 誘電体 (`dielectric`) の単位は直交直方体。ほかの形は格子を揃えたブリックを並べる (`dielectric dC (L shape)` /
+  `dielectric split = one`)。損失は一定 tanδ または多極分散
   (Debye 極 `f de`、Lorentz 極 `lorentz f0 de g`、導電性の Drude 項
   `drude fp g` と導電率 `sigma s` の任意の組合せ) のどちらか (併用は損失の
   二重計上なので入力検証で拒否)。Drude と導電率は直流で発散するので直流極限の

@@ -1,5 +1,5 @@
 /*
-sparam.c — Touchstone ファイルの S / Y / Z パラメータを N ポートの回路素子にする (sparam)
+sparam.c — Touchstone ファイルの S / Y / Z / H / G パラメータを N ポートの回路素子にする (sparam)
 
   sparam = ファイル n1+ n1- [n2+ n2- ...]
 
@@ -16,12 +16,19 @@ tline の進行波の形 (不変条件 21) を一般の S 行列にしたもの�
 ならない。Y / Z のファイルはそのまま
   Z : V_i - Σ_j Z_ij I_j = 0、  Y : Σ_j Y_ij V_j - I_i = 0
 を組む (1.1 は R で規格化された値なので Z = z R、Y = y/R、2.0 は規格化しない)。
+2 ポートの H / G は [V1 I2] = H [I1 V2]、[I1 V2] = G [V1 I2] をそのまま組む
+(1.1 の規格化は h11 R、h22/R、g11/R、g22 R、非対角は無次元)。
+
+混合モード (2.0 の [Mixed-Mode Order]) は読み込むときに単端へ戻す。対 (p, q) で
+  V_D = V_p - V_q、I_D = (I_p - I_q)/2、V_C = (V_p + V_q)/2、I_C = I_p + I_q
+([V] = A V、[I] = B I、B = A^-T) なので Z = B^T Zmm B、Y = A^T Ymm A。S は基準抵抗が対の 2 ポートで
+等しい (差動 2 R、同相 R/2) ときの直交行列 M (D = (p - q)/√2、C = (p + q)/√2) で S = M^T Smm M。
 掃引周波数での値はファイルの隣接 2 点の実部・虚部の線形補間で、
 ファイルの範囲外の周波数は入力検査で拒否する (外挿しない)。
 
 対応する書式 :
-  オプション行 "# [Hz|kHz|MHz|GHz] [S|Y|Z] [DB|MA|RI] [R 基準抵抗]" (既定 GHz S MA R 50)。
-  H / G は拒否。'!' 以降は注釈。
+  オプション行 "# [Hz|kHz|MHz|GHz] [S|Y|Z|H|G] [DB|MA|RI] [R 基準抵抗]" (既定 GHz S MA R 50)。
+  H / G は 2 ポートだけ。'!' 以降は注釈。
   1.1 : ポート数は sparam の端子対の数。拡張子 .sNp があれば N と一致すること。
         2 ポートは 11 21 12 22 の列順、それ以外は行優先。2 ポートで周波数が
         戻ったらそこから先は雑音パラメータとして読み飛ばす。
@@ -29,7 +36,8 @@ tline の進行波の形 (不変条件 21) を一般の S 行列にしたもの�
         [Two-Port Data Order] 12_21 | 21_12 (2 ポートで必須)、
         [Number of Frequencies]、[Reference] (ポートごとの基準抵抗、複数行可)、
         [Matrix Format] Full | Lower | Upper (三角は対称に埋める)、
-        [Network Data] ... [Noise Data] / [End]。
+        [Mixed-Mode Order] Dp,q Cp,q Sn ... (S / Y / Z。行・列の並び。p, q は単端のポート番号で、
+        [Reference] は単端のポート順)、[Network Data] ... [Noise Data] / [End]。
         [Begin Information] ... [End Information] は読み飛ばす。
 */
 
@@ -100,13 +108,13 @@ static int scan_numbers(char *s, double **v, int *nv, int *cv)
 	return 0;
 }
 
-// ファイル名の拡張子 .sNp / .yNp / .zNp の N (無ければ 0)
+// ファイル名の拡張子 .sNp / .yNp / .zNp / .hNp / .gNp の N (無ければ 0)
 static int ext_ports(const char *fn)
 {
 	const char *dot = strrchr(fn, '.');
 	if (dot == NULL) return 0;
 	const int c = tolower((unsigned char)dot[1]);
-	if ((c != 's') && (c != 'y') && (c != 'z')) return 0;
+	if ((c != 's') && (c != 'y') && (c != 'z') && (c != 'h') && (c != 'g')) return 0;
 	const char *q = dot + 2;
 	int n = 0, nd = 0;
 	while (isdigit((unsigned char)*q)) {
@@ -116,6 +124,79 @@ static int ext_ports(const char *fn)
 	}
 	if ((nd == 0) || (tolower((unsigned char)q[0]) != 'p') || (q[1] != '\0')) return 0;
 	return n;
+}
+
+// [Mixed-Mode Order] の引数 (Dp,q / Cp,q / Sn を np 個) -> 種類 'D' 'C' 'S' と 0 始まりのポート番号。
+// どの対にも D と C が 1 個ずつあり、全ポートが 1 回ずつ現れること。間違いは 1
+static int mixed_order(char *arg, int np, char *mk, int *mp, int *mq)
+{
+	char **tok = (char **)malloc((size_t)(np + 1) * sizeof(char *));
+	int *use = (int *)calloc((size_t)np, sizeof(int));     // S = 3、D = 1、C = 2 の和が全ポートで 3
+	int bad = (tokenize(arg, " \t", tok, np + 1) != np);
+	for (int i = 0; !bad && (i < np); i++) {
+		const int c = toupper((unsigned char)tok[i][0]);
+		char *e = NULL;
+		const long p = strtol(tok[i] + 1, &e, 10);
+		long q = p;
+		if ((c == 'D') || (c == 'C')) {
+			if (*e != ',') bad = 1;
+			else q = strtol(e + 1, &e, 10);
+			if (p == q) bad = 1;
+		}
+		else if (c != 'S') bad = 1;
+		if ((*e != '\0') || (p < 1) || (p > np) || (q < 1) || (q > np)) bad = 1;
+		if (bad) break;
+		mk[i] = (char)c;
+		mp[i] = (int)p - 1;
+		mq[i] = (int)q - 1;
+		const int u = (c == 'S') ? 3 : ((c == 'D') ? 1 : 2);
+		if (use[p - 1] & u) bad = 1;
+		use[p - 1] |= u;
+		if (c != 'S') {
+			if (use[q - 1] & u) bad = 1;
+			use[q - 1] |= u;
+		}
+	}
+	for (int i = 0; !bad && (i < np); i++) {
+		if (use[i] != 3) bad = 1;
+		// D と C は同じ対を指すこと
+		for (int j = 0; j < np; j++) {
+			if ((mk[i] == 'D') && (mk[j] == 'C') &&
+			    ((mp[j] == mp[i]) || (mq[j] == mp[i]) || (mp[j] == mq[i]) || (mq[j] == mq[i])) &&
+			    ((mp[i] + mq[i] != mp[j] + mq[j]) || ((mp[j] != mp[i]) && (mp[j] != mq[i])))) bad = 1;
+		}
+	}
+	free(tok);
+	free(use);
+	return bad;
+}
+
+// 混合モードの行列 a [np x np] を単端へ : a <- T^T a T (行 i の T は p 列に tp、q 列に tq)
+static void mixed_to_single(int np, int ptype, const char *mk, const int *mp, const int *mq, d_complex_t *a, d_complex_t *w)
+{
+	for (int m = 0; m < np * np; m++) w[m] = d_complex(0, 0);
+	for (int i = 0; i < np; i++) {
+		for (int j = 0; j < np; j++) {
+			double t[2][2];
+			int id[2][2];
+			for (int s = 0; s < 2; s++) {
+				const int r = s ? j : i, dm = (mk[r] == 'D');
+				// S : 1/√2、Z : I の変換 (D 1/2、C 1)、Y : V の変換 (D 1、C 1/2)
+				const double u = (ptype == 0) ? sqrt(0.5) : (((ptype == 2) == dm) ? 0.5 : 1);
+				id[s][0] = mp[r];
+				id[s][1] = mq[r];
+				t[s][0] = (mk[r] == 'S') ? 1 : u;
+				t[s][1] = (mk[r] == 'S') ? 0 : (dm ? -u : u);
+			}
+			for (int x = 0; x < 2; x++) {
+				for (int y = 0; y < 2; y++) {
+					d_complex_t *d = &w[(id[0][x] * np) + id[1][y]];
+					*d = d_add(*d, d_rmul(t[0][x] * t[1][y], a[(i * np) + j]));
+				}
+			}
+		}
+	}
+	memcpy(a, w, (size_t)np * np * sizeof(d_complex_t));
 }
 
 int sp_read(sblock_t *b, char *msg, size_t nmsg)
@@ -131,10 +212,13 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 	double unit = 1e9, rdef = 50;
 	int fmt = 0;                  // 0 = MA, 1 = DB, 2 = RI
 	int seenopt = 0, v2 = 0, order = 0, hasorder = 0;
-	int ptype = 0;                // 0 = S、1 = Y、2 = Z
+	int ptype = 0;                // 0 = S、1 = Y、2 = Z、3 = H、4 = G
 	int mform = 0;                // [Matrix Format] 0 = Full、1 = Lower、2 = Upper   // order : 0 = 21_12 (1.1 の 2 ポート)、1 = 12_21
 	int nports2 = 0, nfreq2 = 0, nref = 0, refopen = 0, indata = 0, info = 0, done = 0;
 	double *zref = (double *)malloc((size_t)np * sizeof(double));
+	int mixed = 0;                // [Mixed-Mode Order] : 行 i は mk[i] = D / C / S、ポート mp[i], mq[i]
+	char *mk = (char *)calloc((size_t)np, 1);
+	int *mp = (int *)calloc((size_t)2 * np, sizeof(int)), *mq = &mp[np];
 	double *v = NULL;
 	int nv = 0, cv = 0;
 	const char *err = NULL;
@@ -172,9 +256,8 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 					else if (ieq(tok[i], "S")) ptype = 0;
 					else if (ieq(tok[i], "Y")) ptype = 1;
 					else if (ieq(tok[i], "Z")) ptype = 2;
-					else if (ieq(tok[i], "H") || ieq(tok[i], "G")) {
-						err = "H / G parameters are not supported (use S, Y or Z)";
-					}
+					else if (ieq(tok[i], "H")) ptype = 3;
+					else if (ieq(tok[i], "G")) ptype = 4;
 					else if (ieq(tok[i], "MA")) fmt = 0;
 					else if (ieq(tok[i], "DB")) fmt = 1;
 					else if (ieq(tok[i], "RI")) fmt = 2;
@@ -217,7 +300,10 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 				else if ((nt >= 1) && ieq(tok[0], "Upper")) mform = 2;
 				else err = "invalid [Matrix Format]";
 			}
-			else if (ihead(p, "[Mixed-Mode Order]")) err = "mixed-mode Touchstone data is not supported";
+			else if (ihead(p, "[Mixed-Mode Order]")) {
+				mixed = 1;
+				if (mixed_order(arg, np, mk, mp, mq)) err = "invalid [Mixed-Mode Order]";
+			}
 			else if (ihead(p, "[Network Data]")) indata = 1;
 			else if (ihead(p, "[Noise Data]") || ihead(p, "[End]")) done = 1;
 			else if (ihead(p, "[Begin Information]")) info = 1;
@@ -257,6 +343,13 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 	if ((err == NULL) && !v2) {
 		const int ne = ext_ports(b->fn);
 		if ((ne > 0) && (ne != np)) err = "file extension .sNp/.yNp/.zNp does not match the number of terminal pairs";
+	}
+	if ((err == NULL) && (ptype >= 3)) {
+		if (np != 2) err = "H / G parameters need 2 ports";
+		else if (mixed || (mform != 0)) err = "H / G parameters need [Matrix Format] Full and no [Mixed-Mode Order]";
+	}
+	for (int i = 0; (err == NULL) && mixed && (ptype == 0) && (nref == np) && (i < np); i++) {
+		if (zref[mp[i]] != zref[mq[i]]) err = "mixed-mode S needs equal [Reference] values in a pair";
 	}
 	// 2.0 の 2 ポートは [Two-Port Data Order] が必須 (並びを推測しない)
 	if ((err == NULL) && v2 && (np == 2) && !hasorder) err = "missing [Two-Port Data Order]";
@@ -326,12 +419,21 @@ int sp_read(sblock_t *b, char *msg, size_t nmsg)
 				else if (fmt == 1) sv = d_polar_deg(pow(10, x / 20), y);
 				else sv = d_polar_deg(x, y);
 				sv = d_rmul(scale, sv);
+				// H / G (1.1) : 11 と 22 だけ規格化されている (H : 11 が Ω、22 が S。G は逆)
+				if ((ptype >= 3) && !v2 && (i == j)) sv = d_rmul(((ptype == 3) == (i == 0)) ? rdef : (1 / rdef), sv);
 				b->s[((size_t)k * np + i) * np + j] = sv;
 				// Lower / Upper は対称に埋める
 				if (mform != 0) b->s[((size_t)k * np + j) * np + i] = sv;
 			}
 		}
 	}
+	if ((err == NULL) && mixed) {
+		d_complex_t *w = (d_complex_t *)malloc((size_t)np * np * sizeof(d_complex_t));
+		for (int k = 0; k < nf; k++) mixed_to_single(np, ptype, mk, mp, mq, &b->s[(size_t)k * np * np], w);
+		free(w);
+	}
+	free(mk);
+	free(mp);
 	free(mi);
 	free(mj);
 	free(v);

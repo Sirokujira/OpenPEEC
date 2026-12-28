@@ -64,7 +64,7 @@ static void ff_nvec(const peec_t *p, const d_complex_t *cur, double kw,
 				// 鏡像 : 幾何鏡像 + 電流 (-1)^|m| 倍 (z 面 1 枚なら水平反転・垂直保存)
 				gp_vec(p, pass, tv);
 				gp_pt(p, pass, rc);
-				sgn = gp_sign(pass);
+				sgn = gp_sign(p, pass);
 			}
 			const double rt = (rh[0] * tv[0]) + (rh[1] * tv[1]) + (rh[2] * tv[2]);
 			const double rr = (rh[0] * rc[0]) + (rh[1] * rc[1]) + (rh[2] * rc[2]);
@@ -79,6 +79,23 @@ static void ff_nvec(const peec_t *p, const d_complex_t *cur, double kw,
 }
 
 
+// 曲面の誘電体の物体ごとの双極子モーメント (呼び出し側が free する)
+static d_complex_t *ff_dipole(const peec_t *p, double f, const d_complex_t *q, const pw_wave_t *w, int nw, double kw)
+{
+	int np = 0;
+	dsurf_panels(p, &np);
+	d_complex_t *x = (d_complex_t *)malloc((size_t)(p->nchg + np) * sizeof(d_complex_t));
+	d_complex_t *mom = (d_complex_t *)calloc((size_t)3 * p->ndbody, sizeof(d_complex_t));
+	if ((x == NULL) || (mom == NULL) || dsurf_bound(p, f, q, w, nw, kw, x)) {
+		printf("%s\n", "*** memory allocation error (farfield + dball / drod)");
+		free(mom);
+		mom = NULL;
+	}
+	else dsurf_dipole(p, x, mom);
+	free(x);
+	return mom;
+}
+
 // 地板の x / y 面がある方向の重み : 導体側 (+) は 1、面上は 0.5 (台形則の端)、
 // 面の裏 (導体の内側) は 0。z 面は theta を 0 .. pi/2 に限る (thmax) ので含めない
 static double ff_region(const peec_t *p, const double rh[3])
@@ -89,6 +106,11 @@ static double ff_region(const peec_t *p, const double rh[3])
 		if (a == 2) continue;
 		if (rh[a] < -1e-12) return 0;
 		if (rh[a] <= 1e-12) w *= 0.5;
+	}
+	for (int k = 0; (p->ngimg > 0) && (k < p->ngo); k++) {
+		const double *n = p->gon[k], h = (n[0] * rh[0]) + (n[1] * rh[1]) + (n[2] * rh[2]);
+		if (h < -1e-9) return 0;
+		if (h <= 1e-9) w *= 0.5;
 	}
 	return w;
 }
@@ -134,13 +156,20 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 
 	fprintf(fp, "frequency[Hz],theta[deg],phi[deg],rEtheta_real[V],rEtheta_imag[V],rEphi_real[V],rEphi_imag[V],D[dBi],G[dBi]\n");
 
+	int bad = 0;
 	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
 		const double f = freq_at(p, ifreq);
 		const double kw = 2 * PI * f / C0;
 		const double coef = 2 * PI * f * MU0 / (4 * PI);   // omega mu0 / 4 pi
 		const d_complex_t *cur = exc_mix(p, &p->segi[DIDX(p, ifreq, 0, 0)], p->nseg, cbuf);
-		const d_complex_t *qcur = (p->basis && (p->cellq != NULL))
+		const d_complex_t *qcur = ((p->basis || (p->ndbody > 0)) && (p->cellq != NULL))
 			? exc_mix(p, &p->cellq[QIDX(p, ifreq, 0, 0)], p->ncell, qbuf) : NULL;
+		// 曲面の誘電体 : 束縛電荷の双極子 (無ければ NULL)
+		d_complex_t *mom = (p->ndbody > 0) ? ff_dipole(p, f, qcur, NULL, 0, 0) : NULL;
+		if ((p->ndbody > 0) && (mom == NULL)) {
+			bad = 1;
+			break;
+		}
 
 		// 方向ごとの遠方界と放射強度 U
 		for (int it = 0; it <= nth; it++) {
@@ -158,6 +187,7 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 				d_complex_t nv[3];
 				ff_nvec(p, cur, kw, rh, nv);
 				basis_ff_add(p, qcur, 2 * PI * f, kw, rh, nv);
+				dsurf_ff_add(p, mom, 2 * PI * f, kw, rh, nv);
 
 				// 横成分 : Etheta = -j coef (N・theta^)、Ephi = -j coef (N・phi^)
 				d_complex_t nt = d_complex(0, 0), np = d_complex(0, 0);
@@ -179,6 +209,7 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 			}
 		}
 
+		free(mom);
 		// 放射電力 (theta : 台形則、phi : 周期矩形則)
 		double prad = 0;
 		for (int it = 0; it <= nth; it++) {
@@ -228,7 +259,7 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 	free(qbuf);
 	fclose(fp);
 
-	return 0;
+	return bad;
 }
 
 
@@ -297,13 +328,26 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 
 	fprintf(fp, "frequency[Hz],theta[deg],phi[deg],rEtheta_real[V],rEtheta_imag[V],rEphi_real[V],rEphi_imag[V],RCS[m^2],RCS[dBsm]\n");
 
+	d_complex_t *mom = NULL;                       // 曲面の誘電体の双極子
+	int bad = 0;
 	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
 		const double f = freq_at(p, ifreq);
 		const double kw = 2 * PI * f / C0;
 		const double coef = 2 * PI * f * MU0 / (4 * PI);   // omega mu0 / 4 pi
 		const d_complex_t *cur = &p->segipw[(size_t)ifreq * p->nseg];
-		const d_complex_t *qcur = (p->basis && (p->cellqpw != NULL))
+		const d_complex_t *qcur = ((p->basis || (p->ndbody > 0)) && (p->cellqpw != NULL))
 			? &p->cellqpw[(size_t)ifreq * p->ncell] : NULL;
+		free(mom);
+		mom = NULL;
+		if (p->ndbody > 0) {
+			pw_wave_t w[PW_WMAX];
+			const int nw = pw_waves(p, kw, w);
+			mom = ff_dipole(p, f, qcur, w, nw, kw);
+			if (mom == NULL) {
+				bad = 1;
+				break;
+			}
+		}
 
 		for (int it = 0; it <= nth; it++) {
 			const double th = thmax * it / nth;
@@ -320,6 +364,7 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 				d_complex_t nv[3];
 				ff_nvec(p, cur, kw, rh, nv);
 				basis_ff_add(p, qcur, 2 * PI * f, kw, rh, nv);
+				dsurf_ff_add(p, mom, 2 * PI * f, kw, rh, nv);
 				d_complex_t nt = d_complex(0, 0), np = d_complex(0, 0);
 				for (int c = 0; c < 3; c++) {
 					nt = d_add(nt, d_rmul(thh[c], nv[c]));
@@ -378,6 +423,7 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 		const double dv[3] = {-w[0].rh[0], -w[0].rh[1], -w[0].rh[2]};
 		d_complex_t nv[3];
 		ff_nvec(p, cur, kw, dv, nv);
+		dsurf_ff_add(p, mom, 2 * PI * f, kw, dv, nv);
 		d_complex_t en = d_complex(0, 0);              // e^・N(d)
 		for (int c = 0; c < 3; c++) {
 			en = d_add(en, d_rmul(w[0].ev[c], nv[c]));
@@ -389,11 +435,12 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 	}
 	fflush(fp_log);
 
+	free(mom);
 	free(ss);
 	free(sw);
 	free(et);
 	free(ep);
 	fclose(fp);
 
-	return 0;
+	return bad;
 }

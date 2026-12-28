@@ -177,29 +177,7 @@ static d_complex_t zint_diel(const peec_t *p, const seg_t *s, double omega, doub
 {
 	const diel_t *dl = &p->diel[s->didx];
 	if (dl->npole > 0) {
-		d_complex_t er = d_complex(dl->epsinf, 0);
-		for (int k = 0; k < dl->npole; k++) {
-			if (dl->pkind[k] == POLE_LORENTZ) {
-				const double q = f / dl->pf[k];
-				const double r = dl->pg[k] / dl->pf[k];
-				er = d_add(er, d_div(d_complex(dl->pde[k], 0),
-					d_complex(1 - (q * q), q * r)));
-				continue;
-			}
-			if (dl->pkind[k] == POLE_DRUDE) {
-				// -fp^2/(f^2 - j f g) = -(fp/f)^2/(1 - j g/f) (f > 0)
-				const double u = dl->pf[k] / f;
-				er = d_add(er, d_div(d_complex(-(u * u), 0),
-					d_complex(1, -dl->pg[k] / f)));
-				continue;
-			}
-			if (dl->pkind[k] == POLE_SIGMA) {
-				er = d_add(er, d_complex(0, -dl->pde[k] / (omega * EPS0)));
-				continue;
-			}
-			er = d_add(er, d_div(d_complex(dl->pde[k], 0),
-				d_complex(1, f / dl->pf[k])));
-		}
+		const d_complex_t er = diel_eps(dl, f);
 		return d_inv(d_complex(omega * s->gfac * (-er.i),
 		                       omega * s->gfac * (er.r - 1)));
 	}
@@ -256,7 +234,7 @@ RLGC 線路の特性インピーダンスと透過 (tline ... rlgc / coax)
      表皮効果の内部リアクタンスを入れるなら (rsx = 1) Rs sqrt(f) (1 + j)。抵抗だけだと
      実部と虚部が Kramers-Kronig の関係を満たさず、応答が因果的にならない
      coax なら Z_core(f) + Z_tube(f) + j w L (skin.c の円筒の厳密解)
-  Yp = G + w C tanδ + j w C         (並列 : 漏れ + 誘電損 + 容量)
+  Yp = G + w C tanδ + j w C         (並列 : 漏れ + 誘電損 + 容量。tline_diel なら G + j w C (1 + tanδ h(f))、mtl.c)
   Z0 = sqrt(Zs/Yp)、γ = sqrt(Zs Yp) (どちらも主値 : Re >= 0 で受動・減衰側)
   T  = e^{-γ len}
 
@@ -272,7 +250,11 @@ static void tl_rlgc(const tline_t *t, double omega, d_complex_t *zc, d_complex_t
 	if (t->rlgc == 2) {
 		zs = d_add(zs, d_add(zint_core(t->ra, t->sigma, f), zint_tube(t->rb, t->rc, t->sigs, f)));
 	}
-	const d_complex_t yp = d_complex(t->g + (omega * t->c * t->tand), omega * t->c);
+	d_complex_t yp = d_complex(t->g + (omega * t->c * t->tand), omega * t->c);
+	if (t->fd[0] > 0) {
+		const d_complex_t h = diel_shape(f, t->fd);
+		yp = d_complex(t->g - (omega * t->c * t->tand * h.i), omega * t->c * (1 + (t->tand * h.r)));
+	}
 	*zc = tl_csqrt(d_div(zs, yp));
 	const d_complex_t gl = d_rmul(t->len, tl_csqrt(d_mul(zs, yp)));
 	const double ea = exp(-gl.r);
@@ -438,11 +420,21 @@ static void assemble(const peec_t *p, double f, sink_t *s, int skiplp)
 				//   S : cv = δ - S~、ci = -(δ + S~) Zr_j (S~_ij = S_ij sqrt(Zr_i/Zr_j))
 				//   Z : cv = δ、    ci = -Z_ij
 				//   Y : cv = Y_ij、 ci = -δ
+				//   H : 行 1 は V1 - h11 I1 - h12 V2 = 0、行 2 は I2 - h21 I1 - h22 V2 = 0
+				//   G : 行 1 は I1 - g11 V1 - g12 I2 = 0、行 2 は V2 - g21 V1 - g22 I2 = 0
 				for (int j = 0; j < np; j++) {
 					const d_complex_t pij = sm[(i * np) + j];
 					const double dij = (i == j) ? 1 : 0;
 					d_complex_t cv, ci;
-					if (e->ptype == 2) {
+					if (e->ptype >= 3) {
+						// 列 j の独立変数が電圧か (H : V2、G : V1)、行 i の従属変数が電圧か (H : V1、G : V2)
+						const int vj = ((e->ptype == 3) == (j == 1)), vi = ((e->ptype == 3) == (i == 0));
+						cv = d_complex(((i == j) && vi) ? 1 : 0, 0);
+						ci = d_complex(((i == j) && !vi) ? 1 : 0, 0);
+						if (vj) cv = d_sub(cv, pij);
+						else ci = d_sub(ci, pij);
+					}
+					else if (e->ptype == 2) {
 						cv = d_complex(dij, 0);
 						ci = d_rmul(-1, pij);
 					}
@@ -549,6 +541,7 @@ static void assemble(const peec_t *p, double f, sink_t *s, int skiplp)
 				if (skiplp) continue;
 				for (int j = 0; j < p->ncell; j++) {
 					stamp(s, ri, p->offQ + j, pot_entry(p, i, j, kw));
+					if (p->ndbody > 0) stamp(s, ri, p->offQ + j, dsurf_entry(p, i, j));
 				}
 			}
 			/*
@@ -652,6 +645,8 @@ void mna_apply(const peec_t *p, const mna_sparse_t *sp,
 			y[blk[b].off + k] = d_add(y[blk[b].off + k], d_mul(blk[b].scale, work[k]));
 		}
 	}
+	// 曲面の誘電体の束縛電荷 (低ランク項)
+	if (p->ndbody > 0) dsurf_apply(p, &x[p->offQ], &y[p->offQ]);
 }
 
 // ポート励振 : n1 に +1A 注入、n2 から -1A (Zin = V(n1) - V(n2))
@@ -755,7 +750,7 @@ int pw_waves(const peec_t *p, double kw, pw_wave_t *w)
 			*b = a0;
 			gp_vec(p, m, b->rh);
 			gp_vec(p, m, b->ev);
-			const double sg = gp_sign(m);
+			const double sg = gp_sign(p, m);
 			for (int c = 0; c < 3; c++) {
 				b->ev[c] = sg * b->ev[c];
 			}
@@ -763,19 +758,23 @@ int pw_waves(const peec_t *p, double kw, pw_wave_t *w)
 			for (int k = 0; k < p->ngp; k++) {
 				if ((m >> k) & 1) psi += 2 * kw * rh[p->gpax[k]] * p->gpc[k];
 			}
+			if (p->ngimg > 0) {
+				// 斜めの面 : 鏡像の場 E(M^-1 (x - t)) の位相は -k (M r^)・t
+				for (int c = 0; c < 3; c++) psi -= kw * b->rh[c] * p->gpm[m][9 + c];
+			}
 			b->e0 = d_mul(a0.e0, d_complex(cos(psi), sin(psi)));
 		}
 	}
 	return nw;
 }
 
-void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
+int mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 {
 	const int n = p->nunknown;
 	const double kw = 2 * PI * f / C0;
 
 	memset(b, 0, (size_t)n * sizeof(d_complex_t));
-	if (!p->pw) return;
+	if (!p->pw) return 0;
 
 	pw_wave_t w[PW_WMAX];
 	const int nw = pw_waves(p, kw, w);
@@ -788,8 +787,31 @@ void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 		}
 		b[p->offS + k] = d_rmul(-1, emf);
 	}
+	if (p->ndbody > 0) {
+		// 曲面の誘電体 : 分極が導体に作る電位 φ。電荷は q = C (V - φ) なので右辺に jω C φ
+		// (電荷が未知数なら電荷行 P q - V = -φ)
+		d_complex_t *v = (d_complex_t *)malloc((size_t)p->ncell * sizeof(d_complex_t));
+		if ((v == NULL) || dsurf_vinc(p, f, w, nw, kw, v)) {
+			printf("%s\n", "*** memory allocation error (planewave + dball / drod)");
+			free(v);
+			return 1;
+		}
+		const int qexp = (p->offQ < p->nunknown);
+		for (int i = 0; i < p->ncell; i++) {
+			if (qexp) {
+				b[p->offQ + i] = d_sub(b[p->offQ + i], v[i]);
+				continue;
+			}
+			const int m = p->nodemap[p->cellid[i]];
+			for (int j = 0; (m >= 0) && (j < p->ncell); j++) {
+				b[m] = d_add(b[m], d_mul(d_complex(0, 2 * PI * f), d_mul(p->cmat[((size_t)i * p->ncell) + j], v[j])));
+			}
+		}
+		free(v);
+	}
 	// basis = 1 : 電荷行 (傾斜関数の試験) の右辺 + <chi_n, E_inc>
 	basis_rhs_planewave(p, kw, w, nw, b);
+	return 0;
 }
 
 /*

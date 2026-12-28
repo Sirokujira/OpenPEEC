@@ -134,7 +134,7 @@ int basis_fill(peec_t *p, double f, FILE *fp_log)
 						}
 						acc = d_add(acc, d_rmul(gw[q], neumann_pair_k(s, pq, s->aL, pq->aL, kw)));
 					}
-					const double sg = (m > 0) ? gp_sign(m) : 1.0;
+					const double sg = (m > 0) ? gp_sign(p, m) : 1.0;
 					sum = d_add(sum, d_rmul(sg * dt * p->chg[h].len, acc));
 				}
 			}
@@ -174,7 +174,7 @@ int basis_fill(peec_t *p, double f, FILE *fp_log)
 									neumann_pair_k(ph, pg, ph->aL, pg->aL, kw)));
 							}
 						}
-						const double sg = (m > 0) ? gp_sign(m) : 1.0;
+						const double sg = (m > 0) ? gp_sign(p, m) : 1.0;
 						sum = d_add(sum, d_rmul(sg * dt * p->chg[h].len * p->chg[g].len, acc));
 					}
 				}
@@ -256,7 +256,7 @@ void basis_ff_add(const peec_t *p, const d_complex_t *q, double omega, double kw
 				if (m > 0) {
 					gp_pt(p, m, nd);
 					gp_vec(p, m, om);
-					sg = gp_sign(m);
+					sg = gp_sign(p, m);
 				}
 				const double rr = kw * dot3b(rh, nd);
 				const d_complex_t f = ramp_phase(kw * dot3b(rh, om), h->len);

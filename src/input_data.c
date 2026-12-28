@@ -123,6 +123,83 @@ static int helix_expand(peec_t *p, helix_t *h, double a, double sigma, int ndiv,
 	return 0;
 }
 
+// 誘電体の分散 : token[it0] = eps_inf、その後ろに極の並び (書式は dielectric の説明)。
+// 書式の誤りは *err = 1、メッセージを出したときは 1 を返す
+static int diel_poles(char **token, int ntoken, int it0, const char *key, diel_t *e, int *err)
+{
+	e->epsinf = atof(token[it0]);
+	const int nrest = ntoken - it0 - 1;   // eps_inf の後ろの語数
+	if (nrest == 1) {
+		// 単極 (従来の書き方) : 強度は epsr - eps_inf
+		e->npole = 1;
+		e->pf[0] = atof(token[it0 + 1]);
+		e->pde[0] = e->epsr - e->epsinf;
+	}
+	else {
+		// 多極 : Debye 極 (f_k de_k) と Lorentz 極
+		// (lorentz f_k de_k g_k) の並び。語が余ったら誤り
+		int it = it0 + 1;
+		while (!*err && (it < ntoken)) {
+			if (e->npole >= DIEL_MAXPOLE) {
+				printf("*** %s : too many poles\n", key);
+				return 1;
+			}
+			// 種類 : lorentz f0 de g / drude fp g / sigma s / (既定) Debye f de
+			int kind = POLE_DEBYE;
+			if (!strcmp(token[it], "lorentz")) kind = POLE_LORENTZ;
+			else if (!strcmp(token[it], "drude")) kind = POLE_DRUDE;
+			else if (!strcmp(token[it], "sigma")) kind = POLE_SIGMA;
+			if (kind != POLE_DEBYE) it++;
+			const int nw = (kind == POLE_LORENTZ) ? 3 : (kind == POLE_SIGMA) ? 1 : 2;
+			if ((it + nw) > ntoken) {
+				*err = 1;
+				break;
+			}
+			const int k = e->npole;
+			e->pkind[k] = kind;
+			if (kind == POLE_SIGMA) {
+				e->pde[k] = atof(token[it]);
+			}
+			else if (kind == POLE_DRUDE) {
+				e->pf[k] = atof(token[it]);
+				e->pg[k] = atof(token[it + 1]);
+			}
+			else {
+				e->pf[k] = atof(token[it]);
+				e->pde[k] = atof(token[it + 1]);
+				if (kind == POLE_LORENTZ) e->pg[k] = atof(token[it + 2]);
+			}
+			e->npole++;
+			it += nw;
+		}
+	}
+
+	// eps_inf は 1 以上 epsr 以下 (強度 de_k > 0 の和だけ下がる)。
+	// 定数 tand と分散の併用は損失の二重計上なので拒否する
+	if ((e->epsinf < 1) || (e->epsinf > e->epsr) || (e->tand != 0)) *err = 1;
+	// 各項の正値性。Drude / 導電率は直流で発散するので直流極限の和に入れない
+	double sde = 0;
+	for (int k = 0; k < e->npole; k++) {
+		const int kind = e->pkind[k];
+		if (kind == POLE_SIGMA) {
+			if (e->pde[k] <= 0) *err = 1;
+			continue;
+		}
+		if (e->pf[k] <= 0) *err = 1;
+		if (((kind == POLE_LORENTZ) || (kind == POLE_DRUDE)) && (e->pg[k] <= 0)) *err = 1;
+		if (kind == POLE_DRUDE) continue;
+		if (e->pde[k] <= 0) *err = 1;
+		sde += e->pde[k];
+	}
+	// 直流極限の整合 : eps_inf + sum de_k = epsr
+	// (単極では定義上厳密に成り立つ。多極は書き間違いの番人)
+	if (!*err && (fabs(sde - (e->epsr - e->epsinf)) > 1e-9 * e->epsr)) {
+		printf("*** %s : sum of pole strengths must equal epsr - eps_inf\n", key);
+		return 1;
+	}
+	return 0;
+}
+
 int input_data(FILE *fp, peec_t *p)
 {
 	int    nline = 0;
@@ -132,11 +209,12 @@ int input_data(FILE *fp, peec_t *p)
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
 	int    ctl = 0, cexcit = 0, csb = 0, cml = 0;
-	int    cplate = 0, cpanel = 0, cdiel = 0, cnf = 0, chelix = 0;
+	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cnf = 0, chelix = 0;
 
 	// initialize (既定値 : キー省略時は従来動作)
 	memset(p, 0, sizeof(peec_t));
 	p->nodetol = 1e-8;
+	p->gppair = -1;
 	p->gmin = 0;
 	p->refnode = -1;
 	p->tranatt = 40;              // 過渡応答 : 帯域端でのガウス励振の減衰 [dB]
@@ -431,18 +509,43 @@ int input_data(FILE *fp, peec_t *p)
 			for (int i = 0; i < 3 * e->n; i++) e->wx[i] = atof(token[2 + i]);
 			e->nwx = e->n;
 		}
+		else if (!strcmp(strkey, "mtl_bar")) {
+			// mtl_bar = x1 y1 w1 t1 [x2 y2 w2 t2 ...] (信号導体の断面が矩形。x 方向の幅 w、y 方向の厚さ t)
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			if ((e == NULL) || (ntoken != 2 + (4 * e->n))) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			for (int i = 0; i < 4 * e->n; i++) e->bx[i] = atof(token[2 + i]);
+			e->bar = 1;
+		}
+		else if (!strcmp(strkey, "mtl_sub")) {
+			// mtl_sub = 厚さ εr [tanδ] (地板の上の誘電体の層。繰り返すと上へ重なる)
+			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
+			if ((e == NULL) || (e->nsub >= MTL_MAXSUB) || (ntoken < 4) || (ntoken > 5) || !(atof(token[2]) > 0) || !(atof(token[3]) >= 1) ||
+			    ((ntoken == 5) && !(atof(token[4]) >= 0))) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			for (int i = 2; i < ntoken; i++) e->sub[e->nsub][i - 2] = atof(token[i]);
+			e->nsub++;
+		}
 		else if (!strcmp(strkey, "mtl_ref")) {
-			// mtl_ref = plane / wire x y r / shield R [厚さ] (基準導体)
+			// mtl_ref = plane / wire x y r / shield R [厚さ] / bar x y w t (基準導体)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
 			const int ref = (!strcmp(token[2], "plane") && (ntoken == 3)) ? 1 :
 			                (!strcmp(token[2], "wire") && (ntoken == 6)) ? 2 :
-			                (!strcmp(token[2], "shield") && ((ntoken == 4) || ((ntoken == 5) && (atof(token[4]) > 0)))) ? 3 : 0;
+			                (!strcmp(token[2], "shield") && ((ntoken == 4) || ((ntoken == 5) && (atof(token[4]) > 0)))) ? 3 :
+			                (!strcmp(token[2], "bar") && (ntoken == 7)) ? 4 : 0;
 			if ((e == NULL) || (ref == 0)) {
 				printf(errfmt2, strkey);
 				return 1;
 			}
 			e->ref = ref;
-			for (int i = 3; i < ntoken; i++) e->refp[i - 3] = atof(token[i]);
+			for (int i = 3; i < ntoken; i++) {
+				if (ref == 4) e->bx[(4 * e->n) + i - 3] = atof(token[i]);
+				else e->refp[i - 3] = atof(token[i]);
+			}
 		}
 		else if (!strcmp(strkey, "mtl_er") || !strcmp(strkey, "mtl_sigma")) {
 			// mtl_er = εr / mtl_sigma = σ [σ基準]
@@ -459,6 +562,26 @@ int input_data(FILE *fp, peec_t *p)
 				e->sigr = v2;
 			}
 		}
+		else if (!strcmp(strkey, "tline_diel") || !strcmp(strkey, "mtl_diel")) {
+			// tline_diel / mtl_diel = f0 [f1 f2] (直前の線路の tanδ を因果的な広帯域 Debye 分散にする)
+			const int ist = !strcmp(strkey, "tline_diel");
+			double *fd = ist ? ((p->ntl > 0) ? p->tl[p->ntl - 1].fd : NULL) : ((p->nml > 0) ? p->ml[p->nml - 1].fd : NULL);
+			const double f1 = (ntoken > 3) ? atof(token[3]) : 1e3, f2 = (ntoken > 4) ? atof(token[4]) : 1e12;
+			const double f0 = atof(token[2]);
+			int bad = (fd == NULL) || ((ntoken != 3) && (ntoken != 5)) || !(f1 > 0) || !(f0 > f1) || !(f2 > f0);
+			if (!bad) {
+				fd[0] = f0;
+				fd[1] = f1;
+				fd[2] = f2;
+				// tline は tanδ がもう決まっている (mtl は mtl_check で調べる)
+				const tline_t *t = ist ? &p->tl[p->ntl - 1] : NULL;
+				if (ist && (!t->rlgc || !(t->tand > 0) || !(1 + (t->tand * diel_hinf(fd)) > 0))) bad = 1;
+			}
+			if (bad) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "mtl_skin")) {
 			// mtl_skin = 0 / 1 (1 = 円柱導体の中の渦電流まで解いた周波数依存の Zs)
 			if ((p->nml == 0) || (strcmp(token[2], "0") && strcmp(token[2], "1"))) {
@@ -470,21 +593,31 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "mtl_coat")) {
 			// mtl_coat = b1 εr1 [b2 εr2 ...] (絶縁被覆の外半径と比誘電率。n + 1 組なら最後は基準の丸線)
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
-			if ((e == NULL) || ((ntoken != 2 + (2 * e->n)) && (ntoken != 4 + (2 * e->n)))) {
+			// 2 行目からは外側の層 (組の数は 1 行目と同じ)
+			if ((e == NULL) || ((ntoken != 2 + (2 * e->n)) && (ntoken != 4 + (2 * e->n))) ||
+			    (e->nlay >= MTL_MAXLAY) || ((e->nlay > 0) && (e->ncoat != (ntoken - 2) / 2))) {
 				printf(errfmt2, strkey);
 				return 1;
 			}
 			e->ncoat = (ntoken - 2) / 2;
-			for (int i = 0; i < 2 * e->ncoat; i++) e->coat[i] = atof(token[2 + i]);
+			for (int i = 0; i < 2 * e->ncoat; i++) e->coat[e->nlay][i] = atof(token[2 + i]);
+			e->nlay++;
 		}
 		else if (!strcmp(strkey, "mtl_tand")) {
-			// mtl_tand = tanδ [tanδ被覆]
+			// mtl_tand = tanδ [tanδ被覆 (内側の層から) ...]
 			mtl_t *e = (p->nml > 0) ? &p->ml[p->nml - 1] : NULL;
-			if (e != NULL) {
-				e->tand = atof(token[2]);
-				e->tandc = (ntoken > 3) ? atof(token[3]) : e->tand;
+			int bad = (e == NULL) || (ntoken > 3 + MTL_MAXLAY);
+			if (!bad) {
+				e->tand = e->tandc = atof(token[2]);
+				if (e->tand < 0) bad = 1;
+				for (int l = 0; l < MTL_MAXLAY; l++) {
+					e->tandl[l] = (ntoken > 3 + l) ? atof(token[3 + l]) : ((l > 0) ? e->tandl[l - 1] : e->tand);
+					if (e->tandl[l] < 0) bad = 1;
+					if (e->tandl[l] != e->tand) e->tandc = e->tandl[l];
+				}
+				e->ntandl = (ntoken > 3) ? (ntoken - 3) : 0;
 			}
-			if ((e == NULL) || (e->tand < 0) || (e->tandc < 0)) {
+			if (bad) {
 				printf(errfmt2, strkey);
 				return 1;
 			}
@@ -702,78 +835,7 @@ int input_data(FILE *fp, peec_t *p)
 				e->ndivt = atoi(token[15]);
 				e->tand = (ntoken >= 17) ? atof(token[16]) : 0;
 				if (e->tand < 0) err = 1;
-				if (ntoken >= 19) {
-					e->epsinf = atof(token[17]);
-					const int nrest = ntoken - 18;   // eps_inf の後ろの語数
-					if (nrest == 1) {
-						// 単極 (従来の書き方) : 強度は epsr - eps_inf
-						e->npole = 1;
-						e->pf[0] = atof(token[18]);
-						e->pde[0] = e->epsr - e->epsinf;
-					}
-					else {
-						// 多極 : Debye 極 (f_k de_k) と Lorentz 極
-						// (lorentz f_k de_k g_k) の並び。語が余ったら誤り
-						int it = 18;
-						while (!err && (it < ntoken)) {
-							if (e->npole >= DIEL_MAXPOLE) {
-								printf("%s\n", "*** dielectric : too many poles");
-								return 1;
-							}
-							// 種類 : lorentz f0 de g / drude fp g / sigma s / (既定) Debye f de
-							int kind = POLE_DEBYE;
-							if (!strcmp(token[it], "lorentz")) kind = POLE_LORENTZ;
-							else if (!strcmp(token[it], "drude")) kind = POLE_DRUDE;
-							else if (!strcmp(token[it], "sigma")) kind = POLE_SIGMA;
-							if (kind != POLE_DEBYE) it++;
-							const int nw = (kind == POLE_LORENTZ) ? 3 : (kind == POLE_SIGMA) ? 1 : 2;
-							if ((it + nw) > ntoken) {
-								err = 1;
-								break;
-							}
-							const int k = e->npole;
-							e->pkind[k] = kind;
-							if (kind == POLE_SIGMA) {
-								e->pde[k] = atof(token[it]);
-							}
-							else if (kind == POLE_DRUDE) {
-								e->pf[k] = atof(token[it]);
-								e->pg[k] = atof(token[it + 1]);
-							}
-							else {
-								e->pf[k] = atof(token[it]);
-								e->pde[k] = atof(token[it + 1]);
-								if (kind == POLE_LORENTZ) e->pg[k] = atof(token[it + 2]);
-							}
-							e->npole++;
-							it += nw;
-						}
-					}
-
-					// eps_inf は 1 以上 epsr 以下 (強度 de_k > 0 の和だけ下がる)。
-					// 定数 tand と分散の併用は損失の二重計上なので拒否する
-					if ((e->epsinf < 1) || (e->epsinf > e->epsr) || (e->tand != 0)) err = 1;
-					// 各項の正値性。Drude / 導電率は直流で発散するので直流極限の和に入れない
-					double sde = 0;
-					for (int k = 0; k < e->npole; k++) {
-						const int kind = e->pkind[k];
-						if (kind == POLE_SIGMA) {
-							if (e->pde[k] <= 0) err = 1;
-							continue;
-						}
-						if (e->pf[k] <= 0) err = 1;
-						if (((kind == POLE_LORENTZ) || (kind == POLE_DRUDE)) && (e->pg[k] <= 0)) err = 1;
-						if (kind == POLE_DRUDE) continue;
-						if (e->pde[k] <= 0) err = 1;
-						sde += e->pde[k];
-					}
-					// 直流極限の整合 : eps_inf + sum de_k = epsr
-					// (単極では定義上厳密に成り立つ。多極は書き間違いの番人)
-					if (!err && (fabs(sde - (e->epsr - e->epsinf)) > 1e-9 * e->epsr)) {
-						printf("%s\n", "*** dielectric : sum of pole strengths must equal epsr - eps_inf");
-						return 1;
-					}
-				}
+				if ((ntoken >= 19) && diel_poles(token, ntoken, 17, "dielectric", e, &err)) return 1;
 				const double la = sqrt((e->ea[0] * e->ea[0]) + (e->ea[1] * e->ea[1]) + (e->ea[2] * e->ea[2]));
 				const double lb = sqrt((e->eb[0] * e->eb[0]) + (e->eb[1] * e->eb[1]) + (e->eb[2] * e->eb[2]));
 				const double ab = (e->ea[0] * e->eb[0]) + (e->ea[1] * e->eb[1]) + (e->ea[2] * e->eb[2]);
@@ -795,6 +857,39 @@ int input_data(FILE *fp, peec_t *p)
 				printf(errfmt2, "dielectric");
 				return 1;
 			}
+		}
+		else if (!strcmp(strkey, "dball") || !strcmp(strkey, "drod")) {
+			// dball = cx cy cz 半径 分割  epsr [tand [eps_inf 分散]]
+			// drod  = x1 y1 z1 x2 y2 z2 半径 内半径 分割(軸 周 端面)  epsr [tand [eps_inf 分散]]
+			const int ball = !strcmp(strkey, "dball");
+			const int it = ball ? 7 : 13;          // epsr の位置
+			APPEND(p->dbody, p->ndbody, cdb, dbody_t);
+			dbody_t *b = &p->dbody[p->ndbody];
+			memset(b, 0, sizeof(dbody_t));
+			if (ntoken <= it) err = 1;
+			else {
+				b->kind = ball ? DBODY_BALL : DBODY_ROD;
+				for (int k = 0; k < 3; k++) {
+					b->c1[k] = atof(token[2 + k]);
+					if (!ball) b->c2[k] = atof(token[5 + k]);
+				}
+				b->r = atof(token[ball ? 5 : 8]);
+				if (!ball) b->ri = atof(token[9]);
+				for (int k = 0; k < (ball ? 1 : 3); k++) b->n[k] = atoi(token[(ball ? 6 : 10) + k]);
+				b->mat.epsr = atof(token[it]);
+				b->mat.tand = (ntoken > it + 1) ? atof(token[it + 1]) : 0;
+				if ((b->r <= 0) || (b->ri < 0) || (b->ri >= b->r) || (b->mat.epsr < 1) || (b->mat.tand < 0)) err = 1;
+				if ((b->n[0] < 1) || (b->n[0] > 1000)) err = 1;
+				if (!ball && ((b->n[1] < 3) || (b->n[1] > 1000) || (b->n[2] < 1) || (b->n[2] > 1000)
+				 || ((b->c1[0] == b->c2[0]) && (b->c1[1] == b->c2[1]) && (b->c1[2] == b->c2[2])))) err = 1;
+				if (ntoken == it + 3) err = 1;         // eps_inf だけで極が無い
+				if ((ntoken > it + 3) && diel_poles(token, ntoken, it + 2, strkey, &b->mat, &err)) return 1;
+			}
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			p->ndbody++;
 		}
 		else if (!strcmp(strkey, "quad")) {
 			// quad = x1 y1 z1  x2 y2 z2  x3 y3 z3  x4 y4 z4  厚さ 導電率 分割a 分割b [分割t]
@@ -861,6 +956,60 @@ int input_data(FILE *fp, peec_t *p)
 			}
 			if (err) {
 				printf(errfmt2, "quad");
+				return 1;
+			}
+		}
+		else if (!strcmp(strkey, "tube")) {
+			// tube = cx cy cz  ax ay az  sx sy sz  厚さ 導電率 面数 分割z [分割c [半径比]]
+			// 円筒・円錐台の側面を平面の quad に展開する (頂点が円の上)。軸は c から a (長さも a)、
+			// s = 端の縁の始点 (半径 = s と軸の距離、+a に対して右ねじに回る)。もう一方の端の半径は 半径比 倍
+			const int nf = (ntoken >= 15) ? atoi(token[13]) : 0;
+			double c[3], a[3], u[3], v[3];
+			if (ntoken < 15) err = 1;
+			else {
+				double al = 0, us = 0, ul = 0;
+				for (int k = 0; k < 3; k++) {
+					c[k] = atof(token[2 + k]);
+					a[k] = atof(token[5 + k]);
+					u[k] = atof(token[8 + k]) - c[k];
+					al += a[k] * a[k];
+					us += u[k] * a[k];
+				}
+				const double ratio = (ntoken >= 17) ? atof(token[16]) : 1;
+				if (!(al > 0) || !(ratio > 0) || (nf < 3)) err = 1;
+				for (int k = 0; !err && (k < 3); k++) {
+					u[k] -= us / al * a[k];
+					ul += u[k] * u[k];
+				}
+				// 始点は縁の面の上 (軸に垂直) になければならない
+				if (!err && (!(ul > 0) || (fabs(us) > 1e-6 * sqrt(al * ul)))) err = 1;
+				al = sqrt(al);
+				v[0] = ((a[1] * u[2]) - (a[2] * u[1])) / al;
+				v[1] = ((a[2] * u[0]) - (a[0] * u[2])) / al;
+				v[2] = ((a[0] * u[1]) - (a[1] * u[0])) / al;
+				for (int i = 0; !err && (i < nf); i++) {
+					APPEND(p->panel, p->npanel, cpanel, panel_t);
+					panel_t *e = &p->panel[p->npanel];
+					memset(e, 0, sizeof(panel_t));
+					e->kind = PANEL_QUAD;
+					// 頂点 : (i, 端 1)、(i + 1, 端 1)、(i + 1, 端 2)、(i, 端 2)
+					for (int q = 0; q < 4; q++) {
+						const int j = (i + (((q == 1) || (q == 2)) ? 1 : 0)) % nf;
+						const double w = (q >= 2) ? 1 : 0, r = (q >= 2) ? ratio : 1;
+						const double cs = cos(2 * PI * j / nf), sn = sin(2 * PI * j / nf);
+						for (int k = 0; k < 3; k++) e->v[(3 * q) + k] = c[k] + (w * a[k]) + (r * ((cs * u[k]) + (sn * v[k])));
+					}
+					e->thick = atof(token[11]);
+					e->sigma = atof(token[12]);
+					e->ndiva = (ntoken >= 16) ? atoi(token[15]) : 1;
+					e->ndivb = atoi(token[14]);
+					e->ndivt = 1;
+					if ((e->thick <= 0) || (e->sigma < 0) || (e->ndiva < 1) || (e->ndivb < 1)) err = 1;
+					else p->npanel++;
+				}
+			}
+			if (err) {
+				printf(errfmt2, "tube");
 				return 1;
 			}
 		}
@@ -1070,6 +1219,14 @@ int input_data(FILE *fp, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "vfweight")) {
+			// vfweight = 1 : 要素・周波数ごとの重み 1/|H| (相対誤差の最小二乗)、0 : 一様 (既定)
+			p->vfweight = atoi(token[2]);
+			if (strcmp(token[2], "0") && strcmp(token[2], "1")) {
+				printf(errfmt2, "vfweight");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "vfpassive")) {
 			// vfpassive = 1 : vectfit = N S / N Y / N Z のモデルの受動性を検査、2 : 受動化もする
 			p->vfpassive = atoi(token[2]);
@@ -1116,10 +1273,13 @@ int input_data(FILE *fp, peec_t *p)
 			}
 		}
 		else if (!strcmp(strkey, "spice")) {
-			// spice = 1 [kmin] : 準静的な等価回路を peec.cir に書く (|k| <= kmin の結合は省く)
+			// spice = 1 [kmin [分割数]] : 準静的な等価回路を peec.cir に書く (|k| <= kmin の結合は省く。
+			// 分割数は損失のある線路の区間の数)
 			p->spice = atoi(token[2]);
 			p->spkmin = (ntoken >= 4) ? atof(token[3]) : 0;
-			if (((p->spice != 0) && (p->spice != 1)) || (p->spkmin < 0) || (p->spkmin >= 1)) {
+			p->spsect = (ntoken >= 5) ? atoi(token[4]) : 0;
+			if (((p->spice != 0) && (p->spice != 1)) || (p->spkmin < 0) || (p->spkmin >= 1) ||
+			    ((ntoken >= 5) && ((p->spsect < 1) || (p->spsect > 1000)))) {
 				printf(errfmt2, "spice");
 				return 1;
 			}
@@ -1144,6 +1304,22 @@ int input_data(FILE *fp, peec_t *p)
 		else if (!strcmp(strkey, "groundplane")) {
 			// groundplane = z0            (z = z0 の面 : 従来の書き方)
 			// groundplane = x|y|z c       (軸に垂直な面。互いに直交する 3 枚まで)
+			// groundplane = normal nx ny nz d   (斜めの面 n・r = d、導体は n・r >= d の側)
+			if (!strcmp(token[2], "normal")) {
+				const double nx = (ntoken == 7) ? atof(token[3]) : 0, ny = (ntoken == 7) ? atof(token[4]) : 0, nz = (ntoken == 7) ? atof(token[5]) : 0;
+				const double r = sqrt((nx * nx) + (ny * ny) + (nz * nz));
+				if (!(r > 0) || (p->ngo >= 3)) {
+					printf(errfmt2, "groundplane");
+					return 1;
+				}
+				p->gon[p->ngo][0] = nx / r;
+				p->gon[p->ngo][1] = ny / r;
+				p->gon[p->ngo][2] = nz / r;
+				p->gon[p->ngo][3] = atof(token[6]) / r;
+				p->ngo++;
+				p->gp = 1;
+				continue;
+			}
 			int ax = 2;
 			double c;
 			if (!strcmp(token[2], "x") || !strcmp(token[2], "y") || !strcmp(token[2], "z")) {
@@ -1154,9 +1330,19 @@ int input_data(FILE *fp, peec_t *p)
 			else {
 				c = atof(token[2]);
 			}
-			// 平行な 2 面 (同じ軸) は鏡像が無限級数になるので扱わない
+			// 同じ軸の 2 枚目は平行な 2 面 (1 組だけ)。小さい方を gpc、間隔を gpd に入れる
+			int pair = -1;
 			for (int k = 0; k < p->ngp; k++) {
-				if (p->gpax[k] == ax) err = 1;
+				if (p->gpax[k] == ax) pair = k;
+			}
+			if (pair >= 0) {
+				if ((p->gppair >= 0) || (c == p->gpc[pair])) err = 1;
+				else {
+					p->gppair = pair;
+					p->gpd = fabs(c - p->gpc[pair]);
+					if (c < p->gpc[pair]) p->gpc[pair] = c;
+					continue;
+				}
 			}
 			if (p->ngp >= 3) err = 1;
 			if (err) {
@@ -1276,6 +1462,10 @@ int input_data(FILE *fp, peec_t *p)
 		printf("%s\n", "*** vftran requires vectfit");
 		return 1;
 	}
+	if (p->vfweight && (p->vfnp <= 0)) {
+		printf("%s\n", "*** vfweight requires vectfit");
+		return 1;
+	}
 	if (p->vfpassive && ((p->vfnp <= 0) || (p->vfpar == 'V'))) {
 		printf("%s\n", "*** vfpassive requires vectfit = npoles S, Y or Z");
 		return 1;
@@ -1299,6 +1489,17 @@ int input_data(FILE *fp, peec_t *p)
 		printf("%s\n", "*** dielectric requires capacitance = 1");
 		return 1;
 	}
+	// 曲面の誘電体は束縛電荷だけの準静的な扱い (dsurf.c)
+	if (p->ndbody > 0) {
+		const char *why = NULL;
+		if (!p->capacitance) why = "capacitance = 1";
+		else if (p->retardation) why = "retardation = 0 (use dielectric bricks for full wave)";
+		else if (p->spice && dsurf_lossy(p)) why = "lossless non-dispersive dielectric with spice = 1";
+		if (why != NULL) {
+			printf("*** dball / drod requires %s\n", why);
+			return 1;
+		}
+	}
 	// acceleration は密 LU の再利用が前提なので圧縮とは併用できない
 	if (p->compress && p->accel) {
 		printf("%s\n", "*** compression = 1 and acceleration = 1 are mutually exclusive");
@@ -1308,19 +1509,34 @@ int input_data(FILE *fp, peec_t *p)
 		printf("%s\n", "*** compression = 1 requires conductor geometry (wire/bar/plate/quad/disk)");
 		return 1;
 	}
+	if (p->ngo > 0) {
+		const char *why = gp_group(p);
+		if (why != NULL) {
+			printf("*** groundplane : %s\n", why);
+			return 1;
+		}
+	}
+	// 平行な 2 面 : 外へは放射せず、外からの平面波も入らない (垂直なセルは遅延ありのときだけ。wire.c)
+	if (p->gppair >= 0) {
+		const char *why = NULL;
+		if (p->retardation && p->basis) why = "basis = 0 with retardation = 1";
+		else if (p->ffnth > 0) why = "no farfield (nothing radiates out of the plates)";
+		else if (p->npw > 0) why = "no planewave (the plates shield it)";
+		if (why != NULL) {
+			printf("*** groundplane : two parallel planes require %s\n", why);
+			return 1;
+		}
+	}
 	// spice = 1 は準静的な R / L / C で書ける構成だけ : 密な Lp / C が要る (圧縮不可)、
-	// basis = 1 の傾斜関数・誘電損と分散・損失のある線路は周波数依存で書けない
+	// basis = 1 の傾斜関数・分散の無い tanδ (因果的でない) は書けない。線路は spice_lines()
 	if (p->spice) {
 		const char *why = NULL;
 		if (p->compress) why = "compression = 0";
 		else if (p->basis) why = "basis = 0";
 		for (int i = 0; (why == NULL) && (i < p->ndiel); i++) {
-			if ((p->diel[i].tand != 0) || (p->diel[i].npole > 0)) why = "lossless non-dispersive dielectric";
+			if ((p->diel[i].tand != 0) && (p->diel[i].npole <= 0)) why = "causal dielectric loss (poles or sigma instead of tan(delta))";
 		}
-		for (int i = 0; (why == NULL) && (i < p->ntl); i++) {
-			if (p->tl[i].rlgc || (p->tl[i].att != 1)) why = "lossless tline (Z0 / delay)";
-		}
-		if ((why == NULL) && (p->nml > 0)) why = "no mtl (use tline for uncoupled lossless lines)";
+		if (why == NULL) why = spice_lines(p);
 		if ((why == NULL) && (p->nsb > 0)) why = "no sparam (S-parameter blocks have no SPICE equivalent here)";
 		if (why != NULL) {
 			printf("*** spice = 1 requires %s\n", why);
@@ -1367,6 +1583,8 @@ void peec_free(peec_t *p)
 	free(p->plate);
 	free(p->panel);
 	free(p->diel);
+	free(p->dbody);
+	dsurf_free(p->dsf);
 	free(p->res);
 	free(p->cap);
 	free(p->ind);

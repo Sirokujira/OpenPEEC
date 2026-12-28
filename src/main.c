@@ -83,7 +83,7 @@ int main(int argc, char *argv[])
 			const char *key[5] = {"mtl_l", "mtl_c", "mtl_r", "mtl_rs", "C*tand"};
 			for (int k = 0; k < 5; k++) {
 				if (((k == 2) || (k == 3)) && !(peec.ml[b].sig > 0)) continue;
-				if ((k == 4) && ((peec.ml[b].ncoat == 0) || !(peec.ml[b].tand + peec.ml[b].tandc > 0))) continue;
+				if ((k == 4) && (!peec.ml[b].usecd || !(peec.ml[b].tand + peec.ml[b].tandc > 0))) continue;
 				int len = snprintf(str, sizeof(str), "  %s =", key[k]);
 				for (int i = 0; i < peec.ml[b].n; i++) {
 					for (int j = 0; j <= i; j++) {
@@ -96,7 +96,7 @@ int main(int argc, char *argv[])
 	}
 	for (int b = 0; b < peec.nsb; b++) {
 		snprintf(str, sizeof(str), "sparam %d : %s (%c parameters, %d ports, %d frequencies %g - %g Hz, Zr = %g ohm%s)",
-			b + 1, peec.sb[b].fn, "SYZ"[peec.sb[b].ptype], peec.sb[b].np, peec.sb[b].nf, peec.sb[b].freq[0],
+			b + 1, peec.sb[b].fn, "SYZHG"[peec.sb[b].ptype], peec.sb[b].np, peec.sb[b].nf, peec.sb[b].freq[0],
 			peec.sb[b].freq[peec.sb[b].nf - 1], peec.sb[b].zr[0], (peec.sb[b].np > 1) ? " at port 1" : "");
 		monitor(fp_log, str);
 	}

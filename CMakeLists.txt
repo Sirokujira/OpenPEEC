@@ -29,10 +29,12 @@ add_executable(peec
     src/input_data.c
     src/wire.c
     src/partial.c
+    src/gpmode.c
     src/surface.c
     src/volume.c
     src/polygon.c
     src/potential.c
+    src/dsurf.c
     src/basis.c
     src/spice.c
     src/sparam.c

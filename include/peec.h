@@ -38,7 +38,7 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 #define FN_VFTRAN "vftran.csv"
 #define VF_MAXPOLE 200               // vectfit の極の数の上限
 #define PW_MAX 8                  // planewave の行 (同時入射の波) の上限
-#define PW_WMAX (8 * PW_MAX)      // 地板 (3 面まで) の反射波を含む波の数の上限
+#define PW_WMAX (GP_MAXGRP * PW_MAX)    // 地板 (3 面まで) の反射波を含む波の数の上限
 
 // 数学・物理定数 (自前マクロ : <math.h> の M_PI には依存しない)
 #define PI   (4.0 * atan(1.0))
@@ -75,7 +75,7 @@ typedef struct {
 	double *freq;                 // [nf] 周波数 [Hz] (狭義単調増加)
 	d_complex_t *s;               // [nf*np*np] P_ij = s[(k*np + i)*np + j] (行 = 応答、列 = 励振、P = S / Y / Z)
 	double *zr;                   // [np] 基準抵抗 [ohm]
-	int    ptype;                 // 0 = S、1 = Y [S]、2 = Z [ohm] (s[] の中身。Y / Z は規格化を外した値)
+	int    ptype;                 // 0 = S、1 = Y [S]、2 = Z [ohm]、3 = H、4 = G (s[] の中身。Y / Z は規格化を外した値)
 	int    off;                   // ポート電流の未知数の先頭 index (offB + 累積ポート数)
 } sblock_t;
 // 伝送線路 : 端子対 1 = (n1, n2)、端子対 2 = (n3, n4)。
@@ -96,6 +96,7 @@ typedef struct {
 	int    rlgc;
 	double len, r, l, g, c, rs, tand;
 	int    rsx;
+	double fd[3];                 // tline_diel : tanδ と C を与える周波数、分散の下限 / 上限 (fd[0] = 0 なら一定)
 	double ra, rb, rc, sigma, sigs;   // coax の寸法 [m] と芯線 / シールドの導電率 [S/m]
 } tline_t;
 // 導体断面
@@ -206,6 +207,18 @@ typedef struct {
 	int    ndiva, ndivb, ndivt;
 } diel_t;
 
+// 曲面の誘電体 (dsurf.c)。表面を平面のパネルに分け、束縛電荷を未知数にする (準静的)
+#define DBODY_BALL 0
+#define DBODY_ROD  1
+#define DS_MAXPAN  8000               // 表面パネルの総数の上限
+typedef struct {
+	int    kind;
+	double c1[3], c2[3];          // 球の中心 / 円柱の軸の両端
+	double r, ri;                 // 半径、円筒の内半径 (0 = 中実)
+	int    n[3];                  // 球 : 正二十面体の辺の分割 / 円柱 : 軸・周・端面の半径方向の分割
+	diel_t mat;                   // 材料 (epsr / tand / 分散だけを使う)
+} dbody_t;
+
 // 分割後の 1 セル。導体電流 (枝) にも電荷セルにも使う。
 // wid = 0 なら細線フィラメント、wid > 0 なら幅 wid の帯 (リボン)。
 // リボンは x1->x2 を軸、wv を面内の横方向単位ベクトルとする矩形。
@@ -245,24 +258,36 @@ typedef struct {
 //   mtl_l / mtl_c / mtl_r / mtl_rs / mtl_g = 単位長さあたりの行列の下三角 (直前の mtl に付く)
 //   mtl_tand = tanδ
 #define MTL_MAXN 8
+#define MTL_MAXLAY 4                 // mtl_coat の層の数の上限
+#define GP_MAXGRP    48          // 斜めの地板の反射の群の大きさの上限
+#define MTL_MAXSUB   8           // mtl_sub の層の数の上限
 typedef struct {
 	int    n;                     // 信号導体の数
 	int    *node;                 // [2*n+2] a1 b1 a2 b2 ... 基準1 基準2
 	double len;
 	double *l, *c, *r, *rs, *g, *cd; // [n*n] (l が確保の先頭、残りはその続き。cd = 被覆があるときの C tanδ)
 	double tand;
+	double fd[3];                 // mtl_diel (tline_t の fd と同じ)
 	int    setl, setc;            // mtl_l / mtl_c が与えられた
 	int    setr;                  // mtl_r / mtl_rs が与えられた
 	// 断面の寸法で書く形 (xsect.c が l / c / r / rs を作る)
 	int    nwx;                   // mtl_wire で与えた導体の数 (0 = 行列で書く形)
 	double wx[3 * MTL_MAXN];      // 中心 x, y と半径
-	int    ref;                   // 基準導体 : 1 = 地板 y = 0 / 2 = 丸線 / 3 = 円筒シールド
+	int    bar;                   // mtl_bar : 断面が矩形 (1)。bx を使う (nwx も n になる)
+	double bx[4 * (MTL_MAXN + 1)]; // 中心 x, y、幅、厚さ (最後は基準の角線)
+	int    ref;                   // 基準導体 : 4 = 角線 / 1 = 地板 y = 0 / 2 = 丸線 / 3 = 円筒シールド
 	double refp[3];               // 2 : x, y, r / 3 : 内半径、厚さ (0 = 省略)
 	int    skin;                  // mtl_skin : 1 = 直流から高周波まで厳密な Zs (xs_zs)
 	struct xskin_t *xk;           // その係数 (xsect.c が確保、xs_free で解放)
 	int    ncoat;                 // mtl_coat の組の数 (0 = 被覆なし、n + 1 なら最後は基準の丸線)
-	double coat[2 * (MTL_MAXN + 1)]; // 被覆の外半径と比誘電率
-	double tandc;                 // 被覆の tanδ (mtl_tand の 2 個目、省略時は tand と同じ)
+	int    nlay;                  // 被覆の層の数 (mtl_coat の行数、内側から)
+	double coat[MTL_MAXLAY][2 * (MTL_MAXN + 1)]; // 層ごとの外半径と比誘電率
+	double tandc;                 // 被覆の tanδ の最大値 (tand と違う層があれば tand と違う値)
+	int    ntandl;                // mtl_tand に書いた層の tanδ の数
+	double tandl[MTL_MAXLAY];     // 層ごとの tanδ (mtl_tand の 2 個目から、省略した層は前の値と同じ)
+	int    nsub;                  // mtl_sub の行数 (0 = 基板なし)
+	double sub[MTL_MAXSUB][3];    // mtl_sub : 地板から順に誘電体の層の厚さ、比誘電率、tanδ (mtl_bar だけ)
+	int    usecd;                 // 1 = 誘電損は材料ごとの重み付き (cd)、0 = C tanδ
 	double er, sig, sigr;         // 比誘電率、導電率 (信号導体、基準導体。0 = 損失なし)
 	int    off;                   // 端子電流の未知数の先頭 (端 1 が off + i、端 2 が off + n + i)
 } mtl_t;
@@ -277,6 +302,9 @@ typedef struct {
 	plate_t *plate;
 	panel_t *panel;
 	diel_t *diel;
+	int    ndbody;                // 曲面の誘電体 (dball / drod)
+	dbody_t *dbody;
+	struct dsurf_t *dsf;          // その表面パネル (dsurf_build)
 	rc_t   *res, *cap;
 	ind_t  *ind;
 	mut_t  *mut;
@@ -357,6 +385,12 @@ typedef struct {
 	int    ngp;
 	int    gpax[3];
 	double gpc[3];
+	int    gppair;                // 平行な 2 枚目の面がある面の番号 (-1 = 無い)
+	int    ngo;                   // groundplane = normal ... の行数 (0 = 全部軸に垂直)
+	double gon[3][4];             // その単位法線 (導体側を向く) と原点からの距離
+	int    ngimg;                 // 斜めの面があるときの鏡像の数 (gp_group が作る。0 = 使わない)
+	double gpm[GP_MAXGRP][13];    // 鏡像の変換 x -> M x + t (M 9 個、t 3 個) と符号
+	double gpd;                   // その間隔 (2 枚目は gpc + gpd)
 	int    ffnth, ffnph;          // farfield = 分割数theta 分割数phi (0 = 無効)
 	int    nnf;                   // nearfield = ... の行数 (0 = 無効)
 	nf_t   *nf;                   // [nnf] 観測格子
@@ -382,11 +416,13 @@ typedef struct {
 	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
 	int    vfpar;                 // 近似するパラメータ 'S' (既定) / 'Y' / 'Z' / 'V' (平面波の誘起電圧)
 	int    vfspice;               // vfspice = 1 : Y の有理モデルを SPICE のサブサーキットに書く (vfit.cir)
+	int    vfweight;              // vfweight = 1 : 当てはめの重みを 1/|H| にする (相対誤差の最小二乗)、0 = 一様
 	int    vfpassive;             // vfpassive = 1 : S / Y / Z の有理モデルの受動性を全周波数で検査、2 : 受動化もする
 	int    vftran;                // vftran = tstop samples tr [width [tf]] : 有理モデルの時間応答の区間数 (0 で無効)
 	double vftstop;               // 計算する時間の長さ [s]
 	double vftr, vftw, vftf;      // 台形波の立上り・平坦部・立下り [s] (vftw < 0 : ステップ)
 	int    vfiter;                // 極の同定の反復回数 (既定 10)
+	int    spsect;                // spice の 3 個目 : 損失のある線路の分割数 (0 = 損失のある線路は拒否)
 	double spkmin;                // spice の結合係数の打ち切り (|k| <= spkmin は省く、既定 0)
 	int    compress;              // compression = 1 : 部分インダクタンスを H 行列で圧縮
 	double ctol;                  // ACA の相対許容誤差 (既定 1e-6)
@@ -437,9 +473,15 @@ void sp_free(sblock_t *b);
 void mtl_wave(const mtl_t *e, double omega, d_complex_t *zc, d_complex_t *pp);
 const char *mtl_check(mtl_t *e);
 void mtl_free(mtl_t *e);
+d_complex_t diel_shape(double f, const double *fd);
+double diel_hinf(const double *fd);
+double diel_weight(const double *fd);
+void mtl_modes(const mtl_t *e, double *tv, double *zm, double *td);
 
 // xsect.c
 const char *xs_matrices(mtl_t *e);
+const char *xs_bars(mtl_t *e);
+const char *xs_barskin(mtl_t *e);
 void xs_zs(const struct xskin_t *k, double f, d_complex_t *zs);
 void xs_free(struct xskin_t *k);
 
@@ -494,8 +536,13 @@ double hmat_memory_mb(const struct hmat_t *h);
 double hmat_dense_mb(int n);
 
 // partial.c
-int    gp_nimg(const peec_t *p);                       // 鏡像の個数 2^ngp - 1
-double gp_sign(int m);                                  // 鏡像 m の電流・電荷の符号
+const char *gp_group(peec_t *p);                        // 斜めの地板 : 反射の群を作る (作れなければ理由)
+int    gp_nimg(const peec_t *p);                       // 鏡像の個数 2^ngp (2 GP_NSHIFT + 1) - 1 (平行な面が無ければ 2^ngp - 1)
+double gp_zcut(const peec_t *p);                       // 平行な 2 面 : 静的な鏡像の級数を切った高さ Z
+void   gp_mode(double D, double zc, double kw, double rho, double z, double zs, d_complex_t gd[3], d_complex_t gn[3]);
+void   gp_corr(const peec_t *p, int m, double kw, const double *x, const double *y, d_complex_t gd[4], d_complex_t gn[4]);
+d_complex_t gp_pair(const peec_t *p, const seg_t *s1, const seg_t *s2, const double *t1, const double *t2, double kw);
+double gp_sign(const peec_t *p, int m);                                  // 鏡像 m の電流・電荷の符号
 void   gp_pt(const peec_t *p, int m, double *x);        // 点 x を鏡像 m へ (その場で)
 void   gp_vec(const peec_t *p, int m, double *v);       // 方向 v を鏡像 m へ (その場で)
 int    gp_hasax(const peec_t *p, int ax);               // 軸 ax の面があるか
@@ -508,6 +555,29 @@ d_complex_t neumann_self_k(const seg_t *s, double a, double kw);
 d_complex_t neumann_pair_k(const seg_t *s1, const seg_t *s2, double a1, double a2, double kw);
 double lp_self(double l, double a);
 void lp_fill(peec_t *p, double f, FILE *fp_log);
+
+// 平面波 1 波 (pw_waves)
+typedef struct {
+	double rh[3];                 // 到来方向 (単位ベクトル)
+	double ev[3];                 // 偏波 (単位ベクトル)
+	d_complex_t e0;               // 複素振幅 [V/m] (原点での値)
+} pw_wave_t;
+
+// dsurf.c
+d_complex_t diel_eps(const diel_t *dl, double f);
+int  dsurf_lossy(const peec_t *p);
+int  dsurf_build(peec_t *p, FILE *fp_log);
+int  dsurf_pot(const peec_t *p, double f, const d_complex_t *ig, d_complex_t *pmat);
+void dsurf_free(struct dsurf_t *d);
+int  dsurf_lowrank(const peec_t *p, double f);
+d_complex_t dsurf_invenv(const peec_t *p, int h);
+d_complex_t dsurf_entry(const peec_t *p, int i, int j);
+void dsurf_apply(const peec_t *p, const d_complex_t *x, d_complex_t *y);
+int  dsurf_bound(const peec_t *p, double f, const d_complex_t *q, const pw_wave_t *w, int nw, double kw, d_complex_t *x);
+int  dsurf_vinc(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *v);
+const seg_t *dsurf_panels(const peec_t *p, int *np);
+void dsurf_dipole(const peec_t *p, const d_complex_t *x, d_complex_t *mom);
+void dsurf_ff_add(const peec_t *p, const d_complex_t *mom, double omega, double kw, const double rh[3], d_complex_t nv[3]);
 
 // potential.c
 int  pot_fill(peec_t *p, double f, FILE *fp_log);
@@ -558,13 +628,8 @@ void mna_apply(const peec_t *p, const mna_sparse_t *sp,
 void mna_rhs_port(const peec_t *p, int iport, d_complex_t *b);
 void mna_rhs_sources(const peec_t *p, d_complex_t *b);
 // 平面波 (planewave) の 1 波 : E(r) = e0 ev exp(+j k rh・r)、伝搬方向は -rh
-typedef struct {
-	double rh[3];                 // 到来方向 (単位ベクトル)
-	double ev[3];                 // 偏波 (単位ベクトル)
-	d_complex_t e0;               // 複素振幅 [V/m] (原点での値)
-} pw_wave_t;
 int  pw_waves(const peec_t *p, double kw, pw_wave_t *w);   // w は PW_WMAX 個
-void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b);
+int  mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b);
 double pw_advance(const peec_t *p);
 
 // lu.c
@@ -626,6 +691,7 @@ void basis_ff_add(const peec_t *p, const d_complex_t *q, double omega, double kw
 	const double rh[3], d_complex_t nv[3]);
 
 // spice.c (spice = 1 : 準静的な PEEC 等価回路の SPICE ネットリスト)
+const char *spice_lines(const peec_t *p);
 int  output_spice(const peec_t *p, const char *fn, FILE *fp_log);
 
 // farfield.c

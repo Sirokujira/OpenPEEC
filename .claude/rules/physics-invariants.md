@@ -170,11 +170,26 @@ wv の a 成分反転、pv/papex も鏡像) を `seg_image()` (partial.c) で作
 鏡像が 1 つ (2^ngp − 1 個)。幾何鏡像は反射の合成、符号は (−1)^|m|
 (`gp_sign()`) なので **2 回反射した鏡像は加算**になる (z 面と x 面の角では
 (x, z) 両方を反射した鏡像の電流が元と同じ符号)。反射は直交面どうしなら可換
-なので順序に依らず、反射波の位相は面ごとの 2 k r̂_a c_a の和。平行な 2 面は
-無限級数になるのでパーサが拒否する。遠方界は導体側の領域だけを積分する :
+なので順序に依らず、反射波の位相は面ごとの 2 k r̂_a c_a の和。平行な 2 面
+(1 組、間隔 D) の鏡像は 2 k D ずらした無限級数で、±k の組の寄与は導体が D より長いと 1/k² でしか減らない。
+±6 で打ち切ると 0.3 % ずれる (実際に踏んだ) ので、遠方は倍々の区間の Gauss 求積にし、重みを `gp_sign()` に
+入れる。遅延ありでは鏡像の位相を足しても収束しないので、鏡像は**静的 (kw = 0) のまま**足し、G(k) − G(0) を
+導波モードの和 (gpmode.c) で足す。面に平行な電流と電荷は sin·sin (n ≥ 1)、垂直な電流は cos·cos (n = 0 の
+H0⁽²⁾ を含む)。垂直な電流の静的な級数は対数で発散するが、求積が届く高さ Z (`gp_zcut()`) の対数を引いて H0⁽²⁾ に
+置き換える。**GP_NNEAR / GP_NBLOCK を変えても Z が追随するのは gp_zcut() が同じ重みを足しているから**で、
+片方だけ直すと垂直な導体の L が静かにずれる。実セルの (e^{−jkR} − 1)/R は二重に数えない (gp_corr の m = 0)。
+静的な極限が無いので、垂直なセルは遅延なしでは拒否する
+(`2 planes L (series)` / `2 planes Z0 (exact)` / `2 planes guard` / `plates post Z (Hankel)` / `plates post E H` /
+`plates horizontal Z21` / `plates TEM velocity` / `plates no radiation` / `plates low f = static`)。遠方界は導体側の領域だけを積分する :
 z 面があれば θ ≤ 90°、x / y 面は裏 (r̂_a < 0) を 0、面上を台形則の重み 1/2
 (`ff_region()`)。z 面 1 枚のときは演算が以前の z 専用の実装と同一 (出力は
 ビット一致を確認済み)。
+
+**斜めの面 (`groundplane = normal ...`)** : 面の反射を掛け合わせた群を `gp_group()` が表 (gpm) にし、`gp_pt` /
+`gp_vec` / `gp_sign` / `gp_nimg` が m をその番号として読む (ビットの部分集合ではない。ngp は 0 になる)。
+導体側の角度が π/n でなければ拒否する : 120 度のように群が有限でも、鏡像が導体側に入る角度がある。反射波の
+位相は −k (M r̂)·t。くさびの回転は対合ではないが、群が逆元を含み、逆元の符号は同じなので行列の対称性は保たれる
+(`oblique gp = rotated` / `oblique gp E tang H norm` / `wedge 60 L (5 images)` / `wedge 45 efficiency`)。
 
 M は等長変換かつ対合なので I(s₁, M s₂) = I(M s₁, s₂) が成り立ち、
 行列の対称性は保たれる (片側だけ鏡像を取ってよい根拠)。
@@ -605,7 +620,7 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
   2 本では正しいまま、対称でない線路だけがずれる。
 - **電流の和は同じ端の基準導体へ戻す**。落とすと基準が接地されている回路では気付かない。
 
-断面の寸法 (`mtl_wire`、xsect.c) から行列を作るときの約束は 5 つ。
+断面の寸法 (`mtl_wire` / `mtl_bar`、xsect.c) から行列を作るときの約束。
 
 - **境界条件は A_ck + conj(L_ck) = 0**。自分の多重極は e^{−ikθ}、他から来た局所展開は e^{+ikθ} なので、
   実部が打ち消し合うのは共役のとき。係数は複素数の一次式にならず、実部と虚部を分けて解く。
@@ -615,10 +630,35 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
   被覆の付いた断面の P から L を作ると L が変わってしまう (磁界に誘電体は効かない)。
 - **被覆の反射係数は導体の反射を含む** : Γ_k = (εc g − ε)/(εc g + ε)、g = (1 + s)/(1 − s)、
   s = (a/b)^2k。g を 1 にすると誘電体の丸棒になる。導体の電位には λ (ε/εc) ln(b/a) を足す。
-  誘電損は C tanδ ではなく、材料ごとの Σ tanδ_i ε_i ∂C/∂ε_i。
+  誘電損は C tanδ ではなく、材料ごとの Σ tanδ_i ε_i ∂C/∂ε_i。層が複数なら Y = ε ρ (∂φ/∂ρ)/(k φ) を
+  内側から順に伝える (導体の表面は Y = ∞)。
 - **`mtl_skin = 1` の Zs に R や Rs√f を足さない** : 近接効果の損失は複素数になった P(f) の虚部に入り、
   残りは孤立した円柱の内部インピーダンスだけ。シールドの Γ_k の分母は K_{k+1}/K_{k−1} **−**
   F_k I_{k+1}/I_{k−1}。符号を間違えても直流と高周波の極限は正しく、中間の周波数だけがずれる (実際に踏んだ)。
+- **`mtl_skin = 1` の地板は鏡像の項だけに補正を足す** : 1/D^n + (−j)^n/(n−1)! ∫ u^{n−1}(ρ − 1) e^{juD} du と
+  ln D + 2∫ e^{juD}/(u + s) du、s = √(u² + jωμ0σ)。e^{juD} の j は空間の、s の j は時間の虚数単位で、
+  混ぜて 1 つの複素数で計算すると左右が非対称な配置だけがずれる。
+- **損失のある線路の SPICE 出力は区間について左右対称に並べる** : [Y/2] 線路h/2 [Z] 線路h/2 [Y] ...。片側に
+  寄せると誤差が区間長の 1 次になる (`lossy line spice S` の比 ≥ 3.5 が番人)。線路の側の C には f → ∞ の
+  C + Cd h∞ を使い、残りの分散を正の R–C 枝にする (C のままだと負の容量が要る)。
+- **厳密な内部インピーダンスの SPICE 出力は Zs − jωL を当てはめる** : 外部インダクタンス L は遅延として線路の側に
+  入っているので、Zs のまま当てはめると L を二重に数える (`exact line spice S` が番人)。
+- **角線の断面 (`mtl_bar`) は角の特異性を要素の寄せ方と補外の両方に使う** : 電荷密度は d^{-1/3} なので js² は
+  可積分だが収束が遅い。要素 (寄せ 5 乗) と補外の次数 5/3 (= 5 × 1/3) は対で、片方だけ変えると Rs が静かにずれる。
+  7 乗を超えると角の座標が桁落ちして連立方程式が壊れる (`mtl bar Rs (exact)` が番人)。
+  要素の密度には 1/(ほかの導体までの距離) も足す : 幅の広い基準導体の中ほどが粗いと、すぐ上の細い配線の電荷を分解できず、
+  幅が距離の 100 倍で L が 34 % ずれた (`mtl bar plane = slab` が番人)。
+- **角線の厳密な Zs (`bs_zs()`) は、粗い格子とそれを 2 等分した格子の組で補外する** : 誤差がセルの 2 乗に比例するのは
+  全部のセルを同じ比で細かくしたときだけなので、細かい方を別に作らない。深いセルを省く判定も元のセルで行う。近い矩形の
+  対は ∬∬ ln r の閉形式を使う (外側を求積にすると、細長いセルの対で 1 % ずれた)。
+  (`bar skin = filaments` / `bar skin plane = slab` が番人)
+- **基板 (`mtl_sub`) の鏡像の係数は和が −1** : 打ち切った残りを最後の項に足す。捨てると地板で電荷が閉じず、
+  εr が大きいときに C がずれる。L と Rs は基板の無い断面で解き、誘電損は C tanδ ではなく
+  tanδu (C − D) + tanδs D、D = εs ∂C/∂εs (`microstrip C (spectral)` / `microstrip loss weight` が番人)。層が複数か埋め込みのときは
+  導体の**全**電荷を解くので、C には接する媒質の εr を掛けた自由電荷を使う (`microstrip layers` が番人)。
+- **誘電体の分散 (`tline_diel` / `mtl_diel`) は C の実部と損失を一緒に動かす** : C(f) = C + Cd h(f)、
+  h(f0) = −j。Cd は一定 tanδ のときと同じ行列 (被覆があれば材料ごとの重み付き) で、C tanδ と取り違えると
+  被覆のある断面がずれる。f → ∞ の C が正定値でなければ拒否する。
 
 未知数ブロック (offT, 1 本 2 個。mtl は offM から 1 本 2n 個) は offS より前 = 回路側なので、圧縮経路
 (compression = 1) では前処理の Schur 補元に入る。対角が −Z0 で構造的に
@@ -642,7 +682,9 @@ e^{−2k(c−b)} だけにする (そのままだと |ka| ≳ 700 で溢れる)�
 `mtl coat coax C and G` / `mtl coat limits` (εr = 周り / ∞) / `mtl coat C (CSM)` / `mtl coat G (CSM)` /
 `mtl coat = tline tanD` / `mtl coat guard` /
 `mtl skin Zs (ODE)` (中間の周波数) / `mtl skin = tline coax` / `mtl skin dc limit` / `mtl skin HF limit` /
-`mtl skin guard`
+`mtl skin guard` /
+`tline diel Zin (Debye)` / `tline diel = tanD at f0` / `mtl diel = tline diel` / `mtl diel with coats` /
+`tline diel causality` / `line diel guard`
 
 ## (22) 励振の重みはポート解の重ね合わせ (excitation)
 
@@ -730,7 +772,12 @@ basis_bent・basis_mono_pw の `recip` (遠方界と平面波の右辺の整合)
 表せない (注記して DC / 準静的の値を書く)。誘電損・分散、損失のある線路、
 basis = 1、圧縮とは併用不可 (パーサが拒否)。
 
-**番人**: `spice reimport (mixed)` / `spice reimport S` / `spice reimport (gp 4-port)` /
+- **`mtl` はモードごとの理想線路 T + 従属電源** : V = Tv Vm、Im = Tvᵀ I (同じ Tv の転置。逆行列を使うと
+  電力が合わない)。対角化は Kᵀ L K (C = K Kᵀ) の対称固有値問題で行う。L C をそのまま対角化すると、
+  均質な媒質で固有値が全部重なって固有ベクトルが決まらない。損失のある `mtl` は拒否する。
+
+**番人**: `mtl spice S (netlist)` / `mtl spice S (homog.)` (ネットリストだけを読む AC 解析と一致) /
+`mtl spice modal delay` / `mtl spice guard` / `spice reimport (mixed)` / `spice reimport S` / `spice reimport (gp 4-port)` /
 `spice reimport (diel)` (読み戻しが元の PEEC と 1e-7 で一致) /
 `spice netlist integrity` / `spice dielectric C_e` / `spice kmin threshold` /
 `spice parser guard`
@@ -767,8 +814,12 @@ Y / Z のファイルは同じ行に `V_i − Σ_j Z_ij I_j = 0` / `Σ_j Y_ij V_
 
 ファイルは解析の前に `input_data()` が全部読み (行長の上限なし)、オプション行は
 最初の 1 行だけ有効 (仕様)。1.1 の 2 ポートで周波数が戻ったらそこから先は雑音
-パラメータとして読み飛ばす。H / G、混合モードのファイル、`spice = 1` との併用は
-拒否する。
+パラメータとして読み飛ばす。`spice = 1` との併用は拒否する。
+
+2 ポートの H / G も [V1 I2] = H [I1 V2] / [I1 V2] = G [V1 I2] をそのまま 2 行で組む。1.1 の規格化は
+**11 と 22 だけ** (h11 と g22 は R 倍、h22 と g11 は 1/R 倍、非対角は無次元)。混合モード (2.0 の
+`[Mixed-Mode Order]`) は読み込み時に単端へ戻す。変換は種類で違い、S は直交行列 (1/√2)、Z は**電流**の
+定義 (D ½, −½ / C 1, 1)、Y は**電圧**の定義 (D 1, −1 / C ½, ½)。取り違えると差動が 4 倍ずれる。
 
 **番人**: `sparam line Zin` (75 Ω 線路を 50 Ω 基準の S で読んだ終端線路の
 電信方程式、半波長・全波長を含む : 実測 3.6e-10) / `sparam 1.1 2-port RI` /
@@ -777,7 +828,9 @@ Y / Z のファイルは同じ行に `V_i − Σ_j Z_ij I_j = 0` / `Σ_j Y_ij V_
 `sparam = tline (dipole)` (ビット一致) / `sparam compress = dense` /
 `sparam parser guard` / `sparam Z 1.1 (R 50)` / `sparam Z 2.0 Lower` /
 `sparam Y 2.0 Upper` / `sparam Y 1.1 (R 25)` (星形回路の閉形式の Z / Y を読んで
-解いた S から Z を組み直す : 実測 2.7e-10) / `sparam Z normalization`
+解いた S から Z を組み直す : 実測 2.7e-10) / `sparam Z normalization` /
+`sparam H 1.x` / `sparam H 2.x` / `sparam G 1.x` / `sparam G 2.x` (教科書の変換式) /
+`sparam mixed-mode S` / `sparam mixed-mode Z` / `sparam mixed-mode Y` / `sparam H/G/mixed guard`
 
 ## (26) 受動性は S の最大特異値をべき乗法で求める (passivity = 1)
 
@@ -823,6 +876,8 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 - **SPICE の枝の符号と行和 (`vfspice = 1`)** : 端子 i–j の枝は −Y_ij、端子 i と基準の
   間の枝は Σ_j Y_ij。1 ポートでは符号も行和も現れないので、多ポートの判定が要る。
   素子の値は負になってよい (受動化しても個々の素子は負になり得る)。
+- **`vfweight = 1` の重み 1/|H| は極と留数の両方の最小二乗に掛ける** : 緩和版の正規化行の尺度も重み付きの
+  ノルムに揃える。ログの rms は重みなしの値のまま (`vfweight` の有無で比べられるように)。
 - **受動性は全周波数の固有値で見る (`vfpassive`)** : Re Y の対称部の最小固有値を、
   Hamiltonian 行列の虚軸固有値と**全部の極の周辺** (|Re a| の倍数) で区切った区間ごとに
   調べ、区間の中の落ち込みは黄金分割で詰める。掃引点だけ・対角要素だけの検査は見逃す。
@@ -854,7 +909,7 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 経路、e = C) / `vectfit RLC S real` (実の極 2 個) / `vectfit RLC Z` (d = R、e = L) /
 `vectfit PEEC poles` / `vectfit PEEC rms` / `vectfit default/guard` /
 `vfspice RLC elements` / `vfspice pi elements` / `vfspice retarded dipole` /
-`vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard` / `vfpassive worst 1-port` /
+`vfweight relative` / `vfweight exact poles` / `vfweight passive` (受動化の重み。各尺度での最適性) / `vfweight default/guard` / `vfspice 4-port` (端子間の枝と行和) / `vfspice default/guard` / `vfpassive worst 1-port` /
 `vfpassive worst 2-port` (対角ではなく固有値) / `vfpassive 4-port` (vfit.csv から組んだ
 Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default/guard` /
 `vfpassive S worst 1-port` / `vfpassive S worst 2-port` (要素ではなく特異値) /
@@ -866,6 +921,29 @@ Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default
 `vftran PEEC dipole` (掃引値のフーリエ級数) / `vftran default/guard` / `vfit V loop (d/dt)` /
 `vfit V resonant loop` / `vfit V translation` (到達時刻の補正) / `vfit V PEEC dipole` /
 `vfit V guard`
+
+## (28) 曲面の誘電体は全電荷で組み、電束は立体角で書く (dball / drod)
+
+- **P に掛けるのは自由電荷ではなく全電荷** : 導体を囲む媒質の ε で割る (q_c/ε_c)。割るのを忘れると、中に埋めた導体だけが
+  静かにずれる (外の導体では気付かない)。囲む物体の判定は軸上の点の丸めで漏れやすい (実際に踏んだ : 中実の棒の軸上で
+  r² が −1e-17 になり「内半径以上」を外れて空気中と扱われ、容量が 34 % ずれた)。
+- **電束は E·n の求積ではなく立体角の閉形式** : 閉じた面で Σ Ω = 4π / 2π / 0 が厳密に成り立つので束縛電荷の総和が分割に
+  よらない。パネルが自分自身を貫く分は 0 (平面の主値)。面の向き (頂点の巻き方) は外から見て反時計回り。
+- **損失・分散があれば周波数ごとに P' を作り直す** (solve.c)。main.c の f = 0 の呼び出しでは σ や Drude の項が発散するので
+  最初の周波数の材料を使う。
+- **平面波の φ は右辺と電荷の取り出しの両方に入れる** : 分極が導体に作る電位 φ があると q = C (V − φ)。右辺に jω C φ、
+  `cell_charges()` でも φ を引く。近傍界・遠方界は `dsurf_bound()` の束縛電荷 (導体に接する q (1/ε − 1) とパネル) を足す。
+- **電荷を未知数にする経路 (圧縮 / basis = 1) は P' = P_env + (UV + VᵀUᵀ)/2** : `pot_entry()` がサブセルの対ごとに 1/ε の平均を掛け、
+  `dsurf_lowrank()` の低ランク項を密行列では要素で、圧縮では `mna_apply()` で足す。どちらを落としても値が静かにずれる。
+  平面波の φ は電荷行の右辺 (−φ) に入れる。損失があれば P の H 行列も周波数ごとに作り直す。
+- ブリックの電荷セルは空気中の電荷として扱うので、ブリックは物体の外に置く (`brick_overlap()`)。
+- 分極電流は回路に無いので、遅延とは併用させない (`input_data.c` が拒否する)。遠方界は物体ごとの双極子 (最低次)。
+
+**番人**: `dball inside (series)` / `dball outside (series)` / `dball loss (series)` / `dball nested (exact)` /
+`dball over gp = mirror` / `drod in coax (exact)` / `drod tube in coax` / `dball spice S` / `dball guard` /
+`dball near E (Gauss)` / `dball in plane wave E` / `dball Voc 3/(e+2)` / `dball far field 3/(e+2)` / `dball Rayleigh scatter` /
+`dball gp E tang = 0` / `dball gp near = mirror` / `dball floating wire q = 0` /
+`dball compression = dense` / `dball basis = dense` / `dball + brick coupling` / `dball parallel planes`
 
 ## 並列化
 

@@ -1,0 +1,24 @@
+# 検証 (cm) : 斜めの地板 (groundplane = normal nx ny nz d、面 n・r = d、導体は n・r >= d の側)
+#   ダイポールを、直交する 2 枚の地板ごと任意の回転 (z 軸まわり 25 度 -> x 軸まわり 40 度) で回す。
+#   (1) 回す前 (軸に垂直な 2 枚) と Zin・平面波の誘起電圧・近傍界の大きさが一致
+#   (2) 開き角 60 度のくさびの中の平行線 : 鏡像 5 本の Grover の公式の L と、鏡像電荷の C
+#   (3) 開き角 45 度のくさびの面の上で、平面波を含む全電界の接線成分が 0 (鏡像 7 個と反射波 7 個)
+#   (4) 遠方界の全放射電力 = Rin (くさび、z 軸を含む面)
+#   (5) 書き間違い・使えない角度の拒否
+# この入力は (3) : z 軸を縁とする 45 度のくさび (y >= 0 と x >= y)
+OpenPEEC 1 0
+title = dipole in a 45 degree wedge
+capacitance = 1
+retardation = 1
+groundplane = normal 0 1 0 0
+groundplane = normal 1 -1 0 0
+node = 1 0.6 0.25 0
+node = 2 0.6 0.25 0.001
+wire = 0.6 0.25 -0.23 0.6 0.25 0 1e-3 5.8e7 8
+wire = 0.6 0.25 0.001 0.6 0.25 0.25 1e-3 5.8e7 8
+port = 2 1 50
+planewave = 70 20 1 1.0
+nearfield = 0.3 0 0.1 0.8 0 0.1 2 0 0
+nearfield = 0.3 0.3 0.1 0.6 0.6 0.1 1 1 0
+frequency = 3e8 3e8 0
+end

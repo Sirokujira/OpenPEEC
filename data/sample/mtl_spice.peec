@@ -1,0 +1,25 @@
+# 検証 (cd) : 多導体の線路 (mtl) を含む SPICE ネットリスト出力 (spice = 1)
+#   不均質な媒質 (L C が単位行列の定数倍でない) の 3 本 + 基準の無損失線路。端 2 の基準導体は
+#   抵抗で浮かせ、遠端に R / C / L を付ける。peec.cir ではモードごとの理想線路 T と従属電源
+#   (E / F、0 V の電流計 V) になる。
+#   (1) peec.cir だけを読む小さな AC 解析 (awk の複素 MNA。素子は R / C / L / V / E / F / T) で
+#       求めた S 行列が、OpenPEEC の S と一致
+#   (2) 均質な媒質 (mtl_wire、全モードの遅延が重なる) の 4 本でも一致し、遅延が全部 len √εr / c0
+#   (3) 損失のある線路 : 分割数を書くと区間に分けて書き出し、誤差は区間長の 2 乗で減る。
+#       分割数を省いたとき・分散の無い tanδ・内部リアクタンスの無い √f は拒否
+OpenPEEC 1 0
+title = lossless coupled line for the SPICE export
+spice = 1
+mtl = 0.5 0 7 1 4 2 5 3 6
+mtl_l = 3.5e-7 7e-8 4e-7 2e-8 9e-8 3e-7
+mtl_c = 1.2e-10 -1.5e-11 1e-10 -2e-12 -2e-11 1.4e-10
+resistor = 7 0 3
+resistor = 4 7 40
+capacitor = 5 7 3e-12
+inductor = L1 6 0 2e-8
+resistor = 5 6 120
+port = 1 0 50
+port = 2 0 50
+port = 3 0 50
+frequency = 1e6 4e8 4 log
+end

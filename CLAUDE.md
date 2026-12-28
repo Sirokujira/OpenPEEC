@@ -5,10 +5,10 @@ OpenFDTD の姉妹プロジェクトで、ビルド規約・移植性規則を�
 
 集中定数 MNA + 導体形状からの部分要素抽出 (インダクタンス L / 電位係数 P /
 抵抗 R) → 入力インピーダンス Zin(f)。集中定数には伝送線路 (`tline`、TEM 線路を
-進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線の断面の寸法 `mtl_wire`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) も含む。
+進行波の関係で組む。Z0/遅延・RLGC・同軸の寸法 `coax` の 3 形) と多導体の伝送線路 (`mtl`、単位長さあたりの L / C / R / Rs / G 行列、または丸線 / 角線の断面の寸法 `mtl_wire` / `mtl_bar`、基板 `mtl_sub`、絶縁被覆 `mtl_coat`、周波数依存の厳密な損失 `mtl_skin`) と、線路の誘電体の因果的な分散 (`tline_diel` / `mtl_diel`) も含む。
 導体は丸線 (`wire`) / 角線 (`bar`) (どちらも断面分割で表皮・近接効果) / 面導体 (`plate` = 矩形、
-`quad` = 凸四辺形、`disk` = 円板。いずれも厚み方向の層分割可)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。ほかに無限 PEC 地板 (`groundplane`、
-鏡像法)、誘電体ブリック (`dielectric`、Ruehli の過剰容量)、
+`quad` = 凸四辺形、`disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開。いずれも厚み方向の層分割可)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。ほかに無限 PEC 地板 (`groundplane`、
+鏡像法)、誘電体ブリック (`dielectric`、Ruehli の過剰容量)、曲面の誘電体 (`dball` / `drod`、表面の束縛電荷、準静的)、
 遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`、`excitation` で多ポートの重み付き励振)、近傍界後処理 (`nearfield` →
 `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射 (`planewave` → `pw.csv`、
 EMC イミュニティ)、過渡応答 (`transient` → `tran.csv`、掃引の逆 FFT)、
@@ -18,12 +18,12 @@ EMC イミュニティ)、過渡応答 (`transient` → `tran.csv`、掃引の�
 SPICE ネットリスト (`spice = 1` → `peec.cir`) に書き出せる。
 S パラメータは Touchstone 1.1 (`peec.sNp`) に加えて 2.0 (`touchstone = 2` → `peec.ts`) でも書ける。
 S の受動性 (最大特異値) と相反性を検査できる (`passivity = 1` → `passivity.csv`)。
-掃引した S / Y / Z を共通の極の有理関数に当てはめられる (vector fitting、`vectfit` → `vfit.csv`)。
+掃引した S / Y / Z を共通の極の有理関数に当てはめられる (vector fitting、`vectfit` → `vfit.csv`、相対誤差の重みは `vfweight = 1`)。
 Y の有理モデルは遅延込みの SPICE サブサーキットに書ける (`vfspice = 1` → `vfit.cir`)。
 S / Y / Z の有理モデルの受動性を全周波数で検査し、受動化もできる (`vfpassive = 1` / `2`)。
 有理モデルのステップ / 台形波応答を閉形式で計算できる (`vftran` → `vftran.csv`)。
 平面波の誘起端子電圧も当てはめられる (`vectfit = N V`)。
-逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z パラメータを N ポートの素子として読める (`sparam`)。
+逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z / H / G パラメータ (混合モードも可) を N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
 `nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` / `vftran` は既定で無効 (キー省略時は従来動作と
 完全一致)。
@@ -63,15 +63,17 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/input_data.c` | `.peec` パーサ (key = value) |
 | `src/wire.c` | 幾何段 : 電流セル (`p->seg`) と電荷セル (`p->chg`) を作る |
 | `src/partial.c` | 幾何二重積分と部分インダクタンス (細線) |
+| `src/gpmode.c` | 平行な 2 枚の地板の間の遅延グリーン関数 (導波モードの和、静的な鏡像との差) |
 | `src/surface.c` | 面セル (リボン) の幾何二重積分 |
 | `src/volume.c` | 体積セル (矩形バー) の Hoer–Love 閉形式 (plate の厚み分割) |
 | `src/polygon.c` | 多角形セル (quad/disk パネル) の幾何二重積分 (多角形閉形式) |
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ (圧縮時は P の要素評価のみ) |
+| `src/dsurf.c` | 曲面の誘電体 (`dball` / `drod`) の表面パネルと、束縛電荷を消去した電位係数 (準静的、立体角の閉形式) |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) : 傾斜関数の結合 K / X、平面波の右辺・遠方界の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → `peec.cir`) |
 | `src/mtl.c` | 多導体の伝送線路 (`mtl`) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
-| `src/xsect.c` | `mtl` の L / C / R / Rs 行列を丸線の断面の寸法から求める (多重極展開の 2 次元静電界) |
-| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z パラメータ素子 (`sparam`) の読み込みと周波数補間 |
+| `src/xsect.c` | `mtl` の L / C / R / Rs 行列を断面の寸法から求める (丸線は多重極展開、角線は境界要素の 2 次元静電界) |
+| `src/sparam.c` | Touchstone (1.1 / 2.0) の S / Y / Z / H / G パラメータ素子 (`sparam`) の読み込みと周波数補間 |
 | `src/vfit.c` | 有理関数近似 (`vectfit` → `vfit.csv`、Y の SPICE サブサーキット `vfspice` → `vfit.cir`、受動性の検査と受動化 `vfpassive`、vector fitting。最小二乗は Householder QR、極は Hessenberg + 複素 QR 法の固有値) |
 | `src/skin.c` | 表皮効果 (丸線は Bessel、角線は合成式)、同軸の芯線・シールドの内部インピーダンス (`tline ... coax`) |
 | `src/mna.c` | MNA 番号付けとスタンプ |
@@ -96,7 +98,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 - `.claude/rules/portability.md` — MSVC で実際に踏んだ落とし穴
   (VLA 禁止 / OpenMP インデックス事前宣言 / `<complex.h>` 不可 など)。
   編集のたびに `.claude/hooks/check-portability.sh` が自動検査する。
-- `.claude/rules/physics-invariants.md` — **壊すと結果が静かに狂う 27 個の
+- `.claude/rules/physics-invariants.md` — **壊すと結果が静かに狂う 28 個の
   不変条件**と、その番人になっている検証判定の対応。幾何積分・セル構成・
   MNA・圧縮経路に触る前に必読。
 - `.claude/rules/validation.md` — 入力キーの後方互換規則と、検証ケースの
@@ -147,7 +149,7 @@ Touchstone 1.1 は 1 個しか記録できないので port#1 の値を書いて
 OpenMP で並列化しているのは `lp_fill` (partial.c)、`pot_fill` (potential.c)、
 `lu_decomp` の残余行列更新 (lu.c)、GMRES の行列ベクトル積 (iterative.c)、
 H 行列のブロック充填と matvec (hmatrix.c)、前処理の葉 LU (precond.c)、
-近傍界の観測点ループ (nearfield.c) の 7 箇所。**いずれも要素・行・ブロック・
+近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c)、誘電体の表面パネル (dsurf.c) の 9 箇所。**いずれも要素・行・ブロック・
 観測点ごとに独立で、順序依存の加算 (リダクション) を持たない**
 (GMRES の内積・Gram-Schmidt は直列。H 行列の
 matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化し、区間内の
