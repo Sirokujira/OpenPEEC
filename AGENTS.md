@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、429 判定)
+# 検証 (解析解・文献値との比較、437 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 429 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 437 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -440,6 +440,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     掛ける。パネルを貫く電束は立体角の閉形式 (自分自身は 0) なので束縛電荷の総和が分割によらない。損失・分散が
     あれば周波数ごとに P' を作り直す。(`dball inside (series)` / `dball outside (series)` / `dball loss (series)` /
     `dball nested (exact)` / `dball over gp = mirror` / `drod in coax (exact)` / `drod tube in coax` / `dball spice S` / `dball guard`)
+    平面波では分極が導体に作る電位 φ を右辺に入れ、電荷は q = C (V − φ) で取り出す (片方だけだと全界が静かにずれる)。
+    (`dball near E (Gauss)` / `dball in plane wave E` / `dball Voc 3/(e+2)` / `dball far field 3/(e+2)` /
+    `dball Rayleigh scatter` / `dball gp E tang = 0` / `dball gp near = mirror` / `dball floating wire q = 0`)
 
 ## メモリ
 
@@ -565,7 +568,7 @@ Touchstone 2.0 の `peec.ts` も書き、全ポートの基準抵抗を `[Refere
   増えない。導体は各面の + 側に置く (はみ出しはエラー)。x / y 面の遠方界は
   面の手前の半空間を φ の台形則 (面上は重み 1/2) で積分するので、φ 分割数は
   4 の倍数にして面上を格子点に載せる。
-- 曲面の誘電体 (`dball` / `drod`) は準静的で、遅延・遠方界・近傍界・平面波・圧縮・ブリックと併用できない。
+- 曲面の誘電体 (`dball` / `drod`) は準静的で、遅延・圧縮・ブリックと併用できない。近傍界の H は導体の電流の分だけ。
 - 誘電体 (`dielectric`) の単位は直交直方体。ほかの形は格子を揃えたブリックを並べる (`dielectric dC (L shape)` /
   `dielectric split = one`)。損失は一定 tanδ または多極分散
   (Debye 極 `f de`、Lorentz 極 `lorentz f0 de g`、導電性の Drude 項

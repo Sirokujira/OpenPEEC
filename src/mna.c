@@ -784,6 +784,19 @@ void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 		}
 		b[p->offS + k] = d_rmul(-1, emf);
 	}
+	if (p->ndbody > 0) {
+		// 曲面の誘電体 : 分極が導体に作る電位 φ。電荷は q = C (V - φ) なので右辺に jω C φ
+		d_complex_t *v = (d_complex_t *)malloc((size_t)p->ncell * sizeof(d_complex_t));
+		if ((v != NULL) && !dsurf_vinc(p, f, w, nw, kw, v)) {
+			for (int i = 0; i < p->ncell; i++) {
+				const int m = p->nodemap[p->cellid[i]];
+				for (int j = 0; (m >= 0) && (j < p->ncell); j++) {
+					b[m] = d_add(b[m], d_mul(d_complex(0, 2 * PI * f), d_mul(p->cmat[((size_t)i * p->ncell) + j], v[j])));
+				}
+			}
+		}
+		free(v);
+	}
 	// basis = 1 : 電荷行 (傾斜関数の試験) の右辺 + <chi_n, E_inc>
 	basis_rhs_planewave(p, kw, w, nw, b);
 }

@@ -3686,6 +3686,73 @@ set -- $(awk '{c[NR] = -1 / (8 * atan2(1, 1) * $2)} END {
 	}' "$WORK/db_cx.txt")
 tlok "drod in coax (exact)" "$1" 6 "$2" 2e-3
 tlok "drod tube in coax" "$1" 6 "$3" 2e-3
+# (6) 場。中心の短い線に 1 A を入れた入れ子の球の E = q/(4πε0 ε r²) (ガウスの法則、殻と外で)
+sed -e 's/^node = 1 .*/node = 1 0 0 -0.02/; s/^node = 2 .*/node = 2 0 0 0.02/; /^node = [34]/d' -e 's/^wire = 0\.3 .*/wire = 0 0 -0.02 0 0 0.02 1e-5 5.8e7 2/; /^wire = -/d' -e 's/^port = .*/port = 1 0 50/' \
+	-e 's/^dball = .*/dball = 0 0 0 1 6 2\ndball = 0 0 0 0.5 6 5\nnearfield = 0.75 0 0 2.75 0 0 4 0 0/' "$SRC/dball.peec" > "$WORK/db_n.peec"
+run db_n.peec
+set -- $(awk -F, '$1 + 0 > 0 {
+		PI = 4 * atan2(1, 1); r = $2; q = 1 / (2 * PI * $1); x = q / (4 * PI * 8.8541878128e-12 * ((r < 1) ? 2 : 1) * r * r);      # q = 1/jω
+		e = sqrt(($5 ^ 2) + (($6 + x) ^ 2)) / x; if (!(e <= m)) m = e; n++
+	} END {printf "%d %.3e\n", n, m}' "$WORK/near.csv")
+tlok "dball near E (Gauss)" "$1" 5 "$2" 2e-3
+# 平面波 (準静的) : 球の中は 3/(ε+2) 倍の一様な電界、外は双極子。短いダイポールの開放端電圧と放射は 3/(ε+2) 倍、散乱界は k²(ε-1)/(ε+2)
+for c in 0 1; do
+	{
+		printf 'OpenPEEC 1 0\ntitle = sphere in a plane wave\ncapacitance = 1\nnode = 1 0 0 -1e-6\nnode = 2 0 0 1e-6\nwire = 0 0 -0.05 0 0 -1e-6 1e-5 5.8e7 8\nwire = 0 0 1e-6 0 0 0.05 1e-5 5.8e7 8\n'
+		if [ $c = 1 ]; then echo 'dball = 0 0 0 1 8 4 0.5'; fi
+		printf 'port = 2 1 50\nplanewave = 90 0 1 1\nnearfield = 0.5 0 0.3 0.5 0 1.8 0 0 5\nfarfield = 18 8\nfrequency = 1e5 1e5 0\nend\n'
+	} > "$WORK/db_w$c.peec"
+	run db_w$c.peec
+	{
+		awk -F, '$1 + 0 > 0 {print "v", $3, $4}' "$WORK/pw.csv"
+		awk -F, '$1 + 0 > 0 && $2 + 0 == 90 && $3 + 0 == 0 {print "f", $4, $5}' "$WORK/far.csv"
+		awk -F, '$1 + 0 > 0 && $2 + 0 == 90 && $3 + 0 == 0 {print "s", $4, $5}' "$WORK/farpw.csv"
+		awk -F, '$1 + 0 > 0 {print "n", $2, $4, $5, $6, $9, $10}' "$WORK/nearpw.csv"
+	} > "$WORK/db_w$c.txt"
+done
+set -- $(awk '
+	function err(a, b, c, d) {return sqrt((((a - c) ^ 2) + ((b - d) ^ 2)) / ((c * c) + (d * d)))}
+	FNR == NR {if ($1 != "n") {r0[$1] = $2; i0[$1] = $3}; next}
+	FNR == 1 {
+		# g = 3/(ε+2)、a = (ε-1)/(ε+2)、ε = 4 - 2j
+		er = 4; ei = -2; q = ((er + 2) ^ 2) + (ei * ei); gr = 3 * (er + 2) / q; gi = -3 * ei / q; ar = 1 - gr; ai = -gi
+	}
+	$1 == "v" {ev = err($2, $3, (r0["v"] * gr) - (i0["v"] * gi), (r0["v"] * gi) + (i0["v"] * gr)); n++}
+	$1 == "f" {ef = err($2, $3, (r0["f"] * gr) - (i0["f"] * gi), (r0["f"] * gi) + (i0["f"] * gr)); n++}
+	$1 == "s" {k = 8 * atan2(1, 1) * 1e5 / 299792458; es = err($2, $3, k * k * ar, k * k * ai); n++}
+	$1 == "n" {
+		# θ 偏波 (θ = 90 度) は -z 向き。外は一様な界 + 双極子
+		r = sqrt(($2 ^ 2) + ($3 ^ 2)); n++;
+		if (r < 1) {xr = xi = 0; zr = -gr; zi = -gi}
+		else if (r > 1.2) {u = -3 * $2 * $3 / (r ^ 5); v = -((3 * $3 * $3 / (r ^ 5)) - (1 / (r ^ 3))); xr = u * ar; xi = u * ai; zr = (v * ar) - 1; zi = v * ai}
+		else next;
+		e = sqrt((($4 - xr) ^ 2) + (($5 - xi) ^ 2) + (($6 - zr) ^ 2) + (($7 - zi) ^ 2)); if (!(e <= en)) en = e
+	}
+	END {printf "%d %.3e %.3e %.3e %.3e\n", n, en, ev, ef, es}' "$WORK/db_w0.txt" "$WORK/db_w1.txt")
+tlok "dball in plane wave E" "$1" 9 "$2" 5e-3
+tlok "dball Voc 3/(e+2)" "$1" 9 "$3" 5e-3
+tlok "dball far field 3/(e+2)" "$1" 9 "$4" 1e-2
+tlok "dball Rayleigh scatter" "$1" 9 "$5" 5e-3
+# 地板の上の球 : 面上の接線電界 = 0 (送信と平面波の全界)
+sed -e 's/^groundplane = .*/&\nplanewave = 40 30 1 1\nnearfield = -1 0.2 0 1 0.2 0 4 0 0\nnearfield = 0.3 0.2 0.05 0.3 0.2 0.05 0 0 0/' -e 's/^frequency = .*/frequency = 1e6 1e6 0/' "$WORK/db_g.peec" > "$WORK/db_gn.peec"
+run db_gn.peec
+set -- $(awk -F, '$1 + 0 > 0 {n++; e = sqrt((($5 ^ 2) + ($6 ^ 2) + ($7 ^ 2) + ($8 ^ 2)) / (($9 ^ 2) + ($10 ^ 2))); if ($4 == 0) {if (!(e <= m)) m = e} else if (!(e > 1e-4)) m = 1} END {printf "%d %.3e\n", n, m}' "$WORK/near.csv" "$WORK/nearpw.csv")
+tlok "dball gp E tang = 0" "$1" 12 "$2" 1e-10
+# 地板の上の電界 = 鏡映の構造を置いた空間の電界
+for c in g m; do
+	sed 's/^port = .*/&\nnearfield = -1.5 0.3 0.4 1.5 0.3 2.6 3 0 2/' "$WORK/db_$c.peec" > "$WORK/db_e$c.peec"
+	run db_e$c.peec
+	cp "$WORK/near.csv" "$WORK/db_e$c.csv"
+done
+set -- $(awk -F, 'FNR == NR {for (i = 5; i <= 10; i++) v[FNR, i] = $i; next}
+	$1 + 0 > 0 {n++; a = b = 0; for (i = 5; i <= 10; i++) {a += ($i - v[FNR, i]) ^ 2; b += $i ^ 2}; e = sqrt(a / b); if (!(e <= m)) m = e}
+	END {printf "%d %.3e\n", n, m}' "$WORK/db_eg.csv" "$WORK/db_em.csv")
+tlok "dball gp near = mirror" "$1" 12 "$2" 1e-6
+# 球の脇に浮いた線 : 線の正味の電荷は 0 なので、散乱界は遠くで 1/r³ (電荷が残ると 1/r²)。z 軸上は入射界の位相が 0
+printf 'OpenPEEC 1 0\ntitle = floating wire\ncapacitance = 1\nnode = 1 0 0 1.2\nwire = 0 0 1.2 0 0 2.2 1e-3 5.8e7 8\nport = 1 0 50\ndball = 0 0 0 1 4 4\nplanewave = 90 0 1 1\nnearfield = 0 0 -100 0 0 100 0 0 1\nnearfield = 0 0 -200 0 0 200 0 0 1\nfrequency = 1e3 1e3 0\nend\n' > "$WORK/db_f.peec"
+run db_f.peec
+set -- $(awk -F, '$1 + 0 > 0 {n++; e[n] = $9 + 1} END {d = (e[2] - e[1]) / (e[2] + e[1]); if (d < 0) d = -d; r = (e[1] + e[2]) / (e[3] + e[4]) / 8 - 1; if (r < 0) r = -r; printf "%d %.3e\n", n, (d > r) ? d : r}' "$WORK/nearpw.csv")
+tlok "dball floating wire q = 0" "$1" 4 "$2" 5e-2
 # 損失が無ければ束縛電荷を消去した C は実数なので、SPICE にもそのまま書ける
 sed -e 's/^capacitance = 1/&\nspice = 1/' -e 's/^frequency = .*/frequency = 1e4 1e5 1/' -e 's/ 50$/ 1e6/' "$SRC/dball.peec" > "$WORK/db_sp.peec"
 run db_sp.peec
@@ -3693,19 +3760,19 @@ run db_sp.peec
 grep -v '^K' "$WORK/peec.cir" > "$WORK/db_sp.cir"
 set -- $(cirsim "$WORK/db_sp.cir" "$WORK/peec.s1p")
 tlok "dball spice S" "$1" 2 "$2" 1e-6
-# 使えない指定 : 分割 0、εr < 1、交差、地板の下、内半径 > 外半径、eps_inf だけ、遅延、容量なし、ブリック・圧縮・遠方界・平面波との併用、分散 + spice
+# 使えない指定 : 分割 0、εr < 1、交差、地板の下、内半径 > 外半径、eps_inf だけ、遅延、容量なし、ブリック・圧縮との併用、分散 + spice
 dbbad=0
 n=0
 for ed in 's/ 1 6 4$/ 1 0 4/' 's/ 1 6 4$/ 1 6 0.5/' 's/^dball = .*/&\ndball = 0.8 0 0 0.5 3 2/' 's/^dball = .*/&\ngroundplane = -0.5/' 's/^dball = .*/drod = 0 0 -1 0 0 1 0.4 0.5 4 8 2 3/' \
           's/ 1 6 4$/ 1 6 4 0 2/' 's/^capacitance = 1/&\nretardation = 1/' 's/^capacitance = 1/capacitance = 0/' 's/^dball = .*/&\ndielectric = 3 0 0 1 0 0 0 1 0 0.1 2 1 1 1/' 's/^capacitance = 1/&\ncompression = 1/' \
-          's/^dball = .*/&\nfarfield = 8 8/' 's/^dball = .*/&\nplanewave = 90 0 1 1/' 's/ 1 6 4$/ 1 6 4 0 2 1e3/; s/^capacitance = 1/&\nspice = 1/'; do
+          's/ 1 6 4$/ 1 6 4 0 2 1e3/; s/^capacitance = 1/&\nspice = 1/'; do
 	sed "$ed" "$SRC/dball.peec" > "$WORK/db_bad.peec"
 	n=$((n + 1))
 	(cd "$WORK" && "$PEEC" -n 1 db_bad.peec > db_bad.out 2>&1) && dbbad=1
 	grep -q '\*\*\*.*\(dball\|drod\)' "$WORK/db_bad.out" || dbbad=1
 done
 if [ "$dbbad" = 0 ]; then
-	printf "%-24s -> OK (%d/13 unusable bodies rejected)\n" "dball guard" $n
+	printf "%-24s -> OK (%d/11 unusable bodies rejected)\n" "dball guard" $n
 else
 	printf "%-24s -> NG\n" "dball guard" >&2
 	status=1

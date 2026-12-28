@@ -318,6 +318,24 @@ static void nf_point(const peec_t *p, const nfq_t *qi, const nfq_t *qc,
 	if ((p->gppair >= 0) && (kw > 0)) nf_modes(p, qi, qc, cur0, chg, pt, f, kw, ev, hv);
 }
 
+// 曲面の誘電体の束縛電荷 x (導体に接する分 [nchg] と表面パネル) が作る静電界を ev に加える
+static void nf_bound(const peec_t *p, const nfq_t *qc, const nfq_t *qp, const seg_t *pan, int npan,
+	const d_complex_t *x, const double *pt, d_complex_t *ev)
+{
+	for (int m = 0; m <= gp_nimg(p); m++) {
+		const double sgn = (m > 0) ? gp_sign(p, m) : 1;
+		for (int i = 0; i < p->nchg + npan; i++) {
+			const int h = i - p->nchg;
+			const seg_t *s = (h < 0) ? &p->chg[i] : &pan[h];
+			if ((x[i].r == 0) && (x[i].i == 0)) continue;
+			d_complex_t gs, gv[3];
+			nf_kernel((h < 0) ? qc : qp, (h < 0) ? i : h, pt, 0, p, m, NULL, 0, &gs, gv);
+			const d_complex_t q = d_rmul(sgn / (4 * PI * EPS0 * s->len * ((s->wid > 0) ? s->wid : 1)), x[i]);
+			for (int c = 0; c < 3; c++) ev[c] = d_add(ev[c], d_mul(q, gv[c]));
+		}
+	}
+}
+
 // 平面波の入射界 (地板があれば反射波も) を ev / hv に加える
 static void nf_incident(const pw_wave_t *w, int nw, double kinc, const double *pt,
 	d_complex_t *ev, d_complex_t *hv)
@@ -457,14 +475,30 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 	nf_header(fp);
 	if (fpw != NULL) nf_header(fpw);
 
+	// 曲面の誘電体 : 表面パネルの求積点と束縛電荷
+	nfq_t qp = {NULL, NULL, NULL};
+	const seg_t *pan = NULL;
+	int npan = 0, ret = 0;
+	d_complex_t *xb = NULL;
+	if (p->ndbody > 0) {
+		pan = dsurf_panels(p, &npan);
+		xb = (d_complex_t *)malloc((size_t)(p->nchg + npan) * sizeof(d_complex_t));
+		if ((xb == NULL) || nfq_build(pan, npan, &qp)) ret = 1;
+		fprintf(fp_log, "nearfield : H holds the conductor currents only (polarization currents of dball / drod are left out)\n");
+	}
+
 	const int np = (int)npt;
-	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
+	for (int ifreq = 0; (ret == 0) && (ifreq < p->nfreq); ifreq++) {
 		const double f = freq_at(p, ifreq);
 		// retardation = 0 の解は静的な部分要素から出ているので場も静的に評価する
 		const double kw = p->retardation ? (2 * PI * f / C0) : 0;
 		const d_complex_t *cur = exc_mix(p, &p->segi[DIDX(p, ifreq, 0, 0)], p->nseg, cbuf);
 		const d_complex_t *chg = hascharge
 			? exc_mix(p, &p->cellq[QIDX(p, ifreq, 0, 0)], p->ncell, qbuf) : NULL;
+		if ((xb != NULL) && dsurf_bound(p, f, chg, NULL, 0, 0, xb)) {
+			ret = 1;
+			break;
+		}
 		int i;
 #ifdef _OPENMP
 #pragma omp parallel for
@@ -472,6 +506,7 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		for (i = 0; i < np; i++) {
 			nf_point(p, &qi, hascharge ? &qc : NULL, cur, chg, &pts[3 * i], f, kw,
 				&ev[3 * i], &hv[3 * i]);
+			if (xb != NULL) nf_bound(p, &qc, &qp, pan, npan, xb, &pts[3 * i], &ev[3 * i]);
 		}
 		nf_write(fp, f, pts, ev, hv, np);
 
@@ -483,12 +518,17 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 			const d_complex_t *curpw = &p->segipw[(size_t)ifreq * p->nseg];
 			const d_complex_t *chgpw = (hascharge && (p->cellqpw != NULL))
 				? &p->cellqpw[(size_t)ifreq * p->ncell] : NULL;
+			if ((xb != NULL) && dsurf_bound(p, f, chgpw, w, nw, kinc, xb)) {
+				ret = 1;
+				break;
+			}
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
 			for (i = 0; i < np; i++) {
 				nf_point(p, &qi, (chgpw != NULL) ? &qc : NULL, curpw, chgpw, &pts[3 * i],
 					f, kw, &ev[3 * i], &hv[3 * i]);
+				if (xb != NULL) nf_bound(p, &qc, &qp, pan, npan, xb, &pts[3 * i], &ev[3 * i]);
 				nf_incident(w, nw, kinc, &pts[3 * i], &ev[3 * i], &hv[3 * i]);
 			}
 			nf_write(fpw, f, pts, ev, hv, np);
@@ -499,6 +539,8 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		p->nnf, np, p->nfreq, dopw ? " (+ plane-wave total field)" : "");
 	fflush(fp_log);
 
+	nfq_free(&qp);
+	free(xb);
 	nfq_free(&qi);
 	nfq_free(&qc);
 	free(pts);
@@ -509,5 +551,5 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 	fclose(fp);
 	if (fpw != NULL) fclose(fpw);
 
-	return 0;
+	return ret;
 }

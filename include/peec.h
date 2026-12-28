@@ -556,12 +556,24 @@ d_complex_t neumann_pair_k(const seg_t *s1, const seg_t *s2, double a1, double a
 double lp_self(double l, double a);
 void lp_fill(peec_t *p, double f, FILE *fp_log);
 
+// 平面波 1 波 (pw_waves)
+typedef struct {
+	double rh[3];                 // 到来方向 (単位ベクトル)
+	double ev[3];                 // 偏波 (単位ベクトル)
+	d_complex_t e0;               // 複素振幅 [V/m] (原点での値)
+} pw_wave_t;
+
 // dsurf.c
 d_complex_t diel_eps(const diel_t *dl, double f);
 int  dsurf_lossy(const peec_t *p);
 int  dsurf_build(peec_t *p, FILE *fp_log);
 int  dsurf_pot(const peec_t *p, double f, const d_complex_t *ig, d_complex_t *pmat);
 void dsurf_free(struct dsurf_t *d);
+int  dsurf_bound(const peec_t *p, double f, const d_complex_t *q, const pw_wave_t *w, int nw, double kw, d_complex_t *x);
+int  dsurf_vinc(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *v);
+const seg_t *dsurf_panels(const peec_t *p, int *np);
+void dsurf_dipole(const peec_t *p, const d_complex_t *x, d_complex_t *mom);
+void dsurf_ff_add(const peec_t *p, const d_complex_t *mom, double omega, double kw, const double rh[3], d_complex_t nv[3]);
 
 // potential.c
 int  pot_fill(peec_t *p, double f, FILE *fp_log);
@@ -612,11 +624,6 @@ void mna_apply(const peec_t *p, const mna_sparse_t *sp,
 void mna_rhs_port(const peec_t *p, int iport, d_complex_t *b);
 void mna_rhs_sources(const peec_t *p, d_complex_t *b);
 // 平面波 (planewave) の 1 波 : E(r) = e0 ev exp(+j k rh・r)、伝搬方向は -rh
-typedef struct {
-	double rh[3];                 // 到来方向 (単位ベクトル)
-	double ev[3];                 // 偏波 (単位ベクトル)
-	d_complex_t e0;               // 複素振幅 [V/m] (原点での値)
-} pw_wave_t;
 int  pw_waves(const peec_t *p, double kw, pw_wave_t *w);   // w は PW_WMAX 個
 void mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b);
 double pw_advance(const peec_t *p);

@@ -23,7 +23,9 @@ q_d を消去すると、導体どうしの電位係数は
 になる (相反なので対称。離散化の誤差で崩れる分は平均して対称にする)。損失・分散があれば P' は複素で周波数による。
 地板は導体の電荷・束縛電荷とも鏡像 (符号 gp_sign) を足す。
 
-分極電流は回路に入れないので、遅延・遠方界・近傍界・平面波とは併用できない (input_data.c で拒否する)。
+平面波は、右辺の電束に ε0 ∫E_inc·n dS を足す。できた束縛電荷が導体に作る電位 φ を MNA の右辺に入れる (q = C (V - φ))。
+近傍界の E は導体の全電荷 q_c/ε_c とパネルの電荷の和。遠方界は物体ごとの束縛電荷の双極子 p の電流 jω p
+(波長より十分小さい物体の最低次)。分極電流は回路に入れないので、遅延とは併用できない (input_data.c で拒否する)。
 */
 
 #include "peec.h"
@@ -36,6 +38,10 @@ struct dsurf_t {
 	double *odd;                  // <Ω>/4π (パネル <- パネル) [np^2]
 	double *odc;                  // <Ω>/4π (パネル <- 導体の電荷セル) [np x nchg]
 	double *pcd;                  // 1/4πε0 <1/R> (導体の電荷セル - パネル) [nchg x np]
+	double *nv;                   // 外向き法線 x 面積 [np x 3]
+	d_complex_t *lu, *er;         // 周波数 flu で分解した係数行列と、媒質の比誘電率 (er[0] = 空気)
+	int    *piv;
+	double flu;
 };
 
 static void cross(const double *a, const double *b, double *c)
@@ -107,6 +113,11 @@ static double solid_angle(const seg_t *s, const double *r)
 		lb = lc;
 	}
 	return sum;
+}
+
+static void dbody_center(const dbody_t *b, double *c)
+{
+	for (int i = 0; i < 3; i++) c[i] = (b->kind == DBODY_BALL) ? b->c1[i] : (0.5 * (b->c1[i] + b->c2[i]));
 }
 
 // 物体 b が点 x を含むか
@@ -277,6 +288,10 @@ void dsurf_free(struct dsurf_t *d)
 	free(d->odd);
 	free(d->odc);
 	free(d->pcd);
+	free(d->nv);
+	free(d->lu);
+	free(d->er);
+	free(d->piv);
 	free(d);
 }
 
@@ -351,6 +366,16 @@ int dsurf_build(peec_t *p, FILE *fp_log)
 		}
 	}
 	const int np = d->np;
+	d->nv = (double *)calloc((size_t)3 * np, sizeof(double));
+	if (d->nv == NULL) return 1;
+	for (int i = 0; i < np; i++) {
+		const seg_t *s = &d->pan[i];
+		for (int k = 0; k < s->npv; k++) {
+			double u[3];
+			cross(&s->pv[3 * k], &s->pv[3 * ((k + 1) % s->npv)], u);
+			for (int c = 0; c < 3; c++) d->nv[(3 * i) + c] += 0.5 * u[c];
+		}
+	}
 	for (int h = 0; h < nh; h++) {
 		const seg_t *s = &p->chg[h];
 		double x[3];
@@ -394,6 +419,142 @@ int dsurf_build(peec_t *p, FILE *fp_log)
 	return 0;
 }
 
+// 係数行列を周波数 f の材料で分解する (無損失なら 1 回だけ)
+static int dsurf_factor(const peec_t *p, double f)
+{
+	struct dsurf_t *d = p->dsf;
+	const int np = d->np;
+	if ((d->lu != NULL) && (!dsurf_lossy(p) || (d->flu == f))) return 0;
+	if (d->lu == NULL) {
+		d->lu = (d_complex_t *)malloc((size_t)np * np * sizeof(d_complex_t));
+		d->er = (d_complex_t *)malloc((size_t)(p->ndbody + 1) * sizeof(d_complex_t));
+		d->piv = (int *)malloc((size_t)np * sizeof(int));
+		if ((d->lu == NULL) || (d->er == NULL) || (d->piv == NULL)) return 1;
+	}
+	d->flu = f;
+	d->er[0] = d_complex(1, 0);
+	for (int b = 0; b < p->ndbody; b++) d->er[b + 1] = diel_eps(&p->dbody[b].mat, f);
+	for (int i = 0; i < np; i++) {
+		const d_complex_t ei = d->er[d->in[i] + 1], eo = d->er[d->out[i] + 1], de = d_sub(ei, eo);
+		d_complex_t *a = &d->lu[(size_t)i * np];
+		for (int j = 0; j < np; j++) a[j] = d_rmul(-d->odd[((size_t)i * np) + j], de);
+		a[i] = d_add(a[i], d_rmul(0.5, d_add(ei, eo)));
+	}
+	if (lu_decomp(np, d->lu, d->piv) >= 0) {
+		printf("%s\n", "*** singular dielectric surface matrix");
+		return 1;
+	}
+	return 0;
+}
+
+// 平面波の電束 ε0 ∫E·n dS (パネルの重心で評価) を x に足す
+static void inc_flux(const struct dsurf_t *d, const pw_wave_t *w, int nw, double kw, d_complex_t *x)
+{
+	for (int i = 0; i < d->np; i++) {
+		for (int k = 0; k < nw; k++) {
+			const double ph = kw * dot(w[k].rh, d->pan[i].papex);
+			x[i] = d_add(x[i], d_rmul(EPS0 * dot(w[k].ev, &d->nv[3 * i]), d_mul(w[k].e0, d_complex(cos(ph), sin(ph)))));
+		}
+	}
+}
+
+// 束縛電荷 x[nchg + np] : 導体の電荷セルに接する分 q (1/ε - 1) と、表面パネルの電荷。
+// q = 容量セルの自由電荷 [ncell] (NULL 可)、w = 平面波 (nw = 0 なら無し)
+int dsurf_bound(const peec_t *p, double f, const d_complex_t *q, const pw_wave_t *w, int nw, double kw, d_complex_t *x)
+{
+	const struct dsurf_t *d = p->dsf;
+	const int nh = p->nchg, np = d->np;
+	if (dsurf_factor(p, f)) return 1;
+	d_complex_t *xp = &x[nh];
+	for (int i = 0; i < nh + np; i++) x[i] = d_complex(0, 0);
+	for (int h = 0; (q != NULL) && (h < nh); h++) {
+		const int c = p->cellof[h];
+		const d_complex_t qf = d_rmul(p->chg[h].len / p->carea[c], q[c]);
+		const d_complex_t qt = d_mul(qf, d_inv(d->er[d->env[h] + 1]));
+		x[h] = d_sub(qt, qf);
+		for (int i = 0; i < np; i++) xp[i] = d_add(xp[i], d_rmul(d->odc[((size_t)i * nh) + h], qt));
+	}
+	if (nw > 0) inc_flux(d, w, nw, kw, xp);
+	for (int i = 0; i < np; i++) xp[i] = d_mul(xp[i], d_sub(d->er[d->in[i] + 1], d->er[d->out[i] + 1]));
+	lu_solve(np, d->lu, d->piv, xp);
+	return 0;
+}
+
+// 平面波で分極した誘電体が容量セルに作る平均電位 v[ncell]
+int dsurf_vinc(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *v)
+{
+	const struct dsurf_t *d = p->dsf;
+	d_complex_t *x = (d_complex_t *)malloc((size_t)(p->nchg + d->np) * sizeof(d_complex_t));
+	if ((x == NULL) || dsurf_bound(p, f, NULL, w, nw, kw, x)) {
+		free(x);
+		return 1;
+	}
+	for (int c = 0; c < p->ncell; c++) v[c] = d_complex(0, 0);
+	for (int h = 0; h < p->nchg; h++) {
+		const int c = p->cellof[h];
+		d_complex_t s = d_complex(0, 0);
+		for (int i = 0; i < d->np; i++) s = d_add(s, d_rmul(d->pcd[((size_t)h * d->np) + i], x[p->nchg + i]));
+		v[c] = d_add(v[c], d_rmul(p->chg[h].len / p->carea[c], s));
+	}
+	free(x);
+	return 0;
+}
+
+const seg_t *dsurf_panels(const peec_t *p, int *np)
+{
+	*np = p->dsf->np;
+	return p->dsf->pan;
+}
+
+// 物体 b を含む最も外側の物体
+static int body_root(const peec_t *p, int b)
+{
+	const struct dsurf_t *d = p->dsf;
+	for (int i = 0; i < d->np; i++) {
+		if ((d->in[i] == b) && (d->out[i] >= 0)) return body_root(p, d->out[i]);
+	}
+	return b;
+}
+
+// 束縛電荷 x (dsurf_bound) の、外側の物体ごとの双極子モーメント mom[ndbody][3] (入れ子の内側の分は 0)。
+// 物体ごとの束縛電荷の和は 0 なので、基準点によらない
+void dsurf_dipole(const peec_t *p, const d_complex_t *x, d_complex_t *mom)
+{
+	const struct dsurf_t *d = p->dsf;
+	for (int i = 0; i < 3 * p->ndbody; i++) mom[i] = d_complex(0, 0);
+	for (int b = 0; b < p->ndbody; b++) {
+		const int r = body_root(p, b);
+		double c0[3];
+		dbody_center(&p->dbody[r], c0);
+		for (int i = 0; i < p->nchg + d->np; i++) {
+			const seg_t *s = (i < p->nchg) ? &p->chg[i] : &d->pan[i - p->nchg];
+			if (((i < p->nchg) ? d->env[i] : d->in[i - p->nchg]) != b) continue;
+			for (int c = 0; c < 3; c++) mom[(3 * r) + c] = d_add(mom[(3 * r) + c], d_rmul((0.5 * (s->x1[c] + s->x2[c])) - c0[c], x[i]));
+		}
+	}
+}
+
+// 放射ベクトルに分極電流 jω p (外側の物体の中心に置く。地板は鏡像) を足す
+void dsurf_ff_add(const peec_t *p, const d_complex_t *mom, double omega, double kw, const double rh[3], d_complex_t nv[3])
+{
+	if ((p->ndbody <= 0) || (mom == NULL)) return;
+	for (int b = 0; b < p->ndbody; b++) {
+		for (int m = 0; m <= gp_nimg(p); m++) {
+			double c0[3];
+			dbody_center(&p->dbody[b], c0);
+			if (m > 0) gp_pt(p, m, c0);
+			const double ph = kw * dot(rh, c0), sg = (m > 0) ? gp_sign(p, m) : 1;
+			const d_complex_t e = d_mul(d_complex(0, sg * omega), d_complex(cos(ph), sin(ph)));
+			for (int a = 0; a < 3; a++) {
+				double u[3] = {0, 0, 0};
+				u[a] = 1;
+				if (m > 0) gp_vec(p, m, u);
+				for (int c = 0; c < 3; c++) nv[c] = d_add(nv[c], d_rmul(u[c], d_mul(e, mom[(3 * b) + a])));
+			}
+		}
+	}
+}
+
 /*
 電荷セルどうしの幾何二重積分 ig (地板の鏡像込み) から、束縛電荷を消去した P' を作る
 
@@ -403,23 +564,11 @@ int dsurf_pot(const peec_t *p, double f, const d_complex_t *ig, d_complex_t *pma
 {
 	const struct dsurf_t *d = p->dsf;
 	const int nh = p->nchg, nc = p->ncell, np = d->np;
-	d_complex_t *a = (d_complex_t *)malloc((size_t)np * np * sizeof(d_complex_t));
+	if (dsurf_factor(p, f)) return 1;
+	const d_complex_t *a = d->lu, *er = d->er;
+	const int *piv = d->piv;
 	d_complex_t *x = (d_complex_t *)malloc((size_t)np * sizeof(d_complex_t));
-	d_complex_t *er = (d_complex_t *)malloc((size_t)(p->ndbody + 1) * sizeof(d_complex_t));
-	int *piv = (int *)malloc((size_t)np * sizeof(int));
-	if ((a == NULL) || (x == NULL) || (er == NULL) || (piv == NULL)) return 1;
-	// er[0] = 空気、er[b + 1] = 物体 b
-	er[0] = d_complex(1, 0);
-	for (int b = 0; b < p->ndbody; b++) er[b + 1] = diel_eps(&p->dbody[b].mat, f);
-	for (int i = 0; i < np; i++) {
-		const d_complex_t ei = er[d->in[i] + 1], eo = er[d->out[i] + 1], de = d_sub(ei, eo);
-		for (int j = 0; j < np; j++) a[((size_t)i * np) + j] = d_rmul(-d->odd[((size_t)i * np) + j], de);
-		a[((size_t)i * np) + i] = d_add(a[((size_t)i * np) + i], d_rmul(0.5, d_add(ei, eo)));
-	}
-	if (lu_decomp(np, a, piv) >= 0) {
-		printf("%s\n", "*** singular dielectric surface matrix");
-		return 1;
-	}
+	if (x == NULL) return 1;
 	for (int j = 0; j < nc; j++) {
 		for (int i = 0; i < np; i++) x[i] = d_complex(0, 0);
 		for (int n = 0; n < nc; n++) pmat[((size_t)n * nc) + j] = d_complex(0, 0);
@@ -448,9 +597,6 @@ int dsurf_pot(const peec_t *p, double f, const d_complex_t *ig, d_complex_t *pma
 			pmat[((size_t)i * nc) + j] = pmat[((size_t)j * nc) + i] = v;
 		}
 	}
-	free(a);
 	free(x);
-	free(er);
-	free(piv);
 	return 0;
 }

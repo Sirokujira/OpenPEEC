@@ -931,10 +931,14 @@ Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default
   よらない。パネルが自分自身を貫く分は 0 (平面の主値)。面の向き (頂点の巻き方) は外から見て反時計回り。
 - **損失・分散があれば周波数ごとに P' を作り直す** (solve.c)。main.c の f = 0 の呼び出しでは σ や Drude の項が発散するので
   最初の周波数の材料を使う。
-- 分極電流は回路に無いので、遅延・遠方界・近傍界・平面波とは併用させない (`input_data.c` が拒否する)。
+- **平面波の φ は右辺と電荷の取り出しの両方に入れる** : 分極が導体に作る電位 φ があると q = C (V − φ)。右辺に jω C φ、
+  `cell_charges()` でも φ を引く。近傍界・遠方界は `dsurf_bound()` の束縛電荷 (導体に接する q (1/ε − 1) とパネル) を足す。
+- 分極電流は回路に無いので、遅延とは併用させない (`input_data.c` が拒否する)。遠方界は物体ごとの双極子 (最低次)。
 
 **番人**: `dball inside (series)` / `dball outside (series)` / `dball loss (series)` / `dball nested (exact)` /
-`dball over gp = mirror` / `drod in coax (exact)` / `drod tube in coax` / `dball spice S` / `dball guard`
+`dball over gp = mirror` / `drod in coax (exact)` / `drod tube in coax` / `dball spice S` / `dball guard` /
+`dball near E (Gauss)` / `dball in plane wave E` / `dball Voc 3/(e+2)` / `dball far field 3/(e+2)` / `dball Rayleigh scatter` /
+`dball gp E tang = 0` / `dball gp near = mirror` / `dball floating wire q = 0`
 
 ## 並列化
 

@@ -1497,9 +1497,6 @@ int input_data(FILE *fp, peec_t *p)
 		else if (p->compress) why = "compression = 0";
 		else if (p->basis) why = "basis = 0";
 		else if (p->ndiel > 0) why = "no dielectric brick";
-		else if (p->ffnth > 0) why = "no farfield";
-		else if (p->nnf > 0) why = "no nearfield";
-		else if (p->npw > 0) why = "no planewave";
 		else if (p->gppair >= 0) why = "no parallel ground planes";
 		else if (p->spice && dsurf_lossy(p)) why = "lossless non-dispersive dielectric with spice = 1";
 		if (why != NULL) {
