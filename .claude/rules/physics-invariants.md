@@ -1040,6 +1040,13 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   ΔL'' ≥ 0 だけが残る (ΔL' は負になり得る)。drude / sigma は透磁率の式ではないので拒否する。
   表 (`table`) は μ'' ≥ 0 を読むときに確かめ、μ'・μ'' を log f について線形に補間する (凸結合なので μ'' ≥ 0 が保たれる)。外挿はしない。
 
+- **場の計算の符号と求積** (平面波・近傍界・遠方界、`msurf_field()`)。荷重は r_a = ∫curlφ_a・A dS/μ0 = −∫φ_a n・H dS と置いてあるので、
+  解 t の符号は物理の磁荷と逆 : 磁荷 = −t、表面電流 M×n = +Σψ_a curlφ_a + χ c h×n。ΔLp は 2 次形式なのでどちらの符号でも合ってしまい、
+  場を見るまで間違いに気づけない (c の向きは実際に逆だった)。平面波の荷重 (`wave_load()`) と放射ベクトル (`msurf_ff_add()`) は同じ三角形の
+  重心・同じ位相 exp(jδ) − 1 で組む (送受の相反が離散化した後も成り立つ)。片方だけ求積を上げないこと。
+  場を出すときは μr が一定でも `p->msf` の経路 (磁荷が残る) を使い、`msurf_lp()` の終わりで 1 回だけ ΔLp を足す (SPICE 出力は solve() の前)。
+  番人は `mball plane wave (dipole)` / `mrod reciprocity` / `mrod toroid field` / `mball field noop`。
+
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
 `mrod N turns, 2 windings` / `mrod linked cores` / `mrod open wire` / `mball bar/plate/quad` / `mrod subdivided turn` /

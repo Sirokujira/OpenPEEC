@@ -1748,9 +1748,6 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		else if (p->compress) why = "compression = 0";
 		else if (p->basis) why = "basis = 0";
 		else if (p->gp) why = "no groundplane";
-		else if (p->npw > 0) why = "no planewave";
-		else if (p->ffnth > 0) why = "no farfield";
-		else if (p->nnf > 0) why = "no nearfield";
 		else if ((p->ndiel > 0) || (p->ndbody > 0)) why = "no dielectric / dball / drod";
 		else if ((p->nwire + p->nplate + p->npanel) <= 0) why = "conductor geometry (wire/bar/plate/quad/disk)";
 		for (int b = 0; (why == NULL) && p->spice && (b < p->nmbody); b++) {
@@ -1858,6 +1855,8 @@ void peec_free(peec_t *p)
 	dsurf_free(p->dsf);
 	for (int b = 0; b < p->nmbody; b++) free(p->mbody[b].tab);
 	free(p->mbody);
+	free(p->msx);
+	free(p->msxpw);
 	msurf_free(p->msf);
 	free(p->res);
 	free(p->cap);

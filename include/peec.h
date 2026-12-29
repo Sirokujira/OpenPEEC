@@ -313,7 +313,8 @@ typedef struct {
 	struct dsurf_t *dsf;          // その表面パネル (dsurf_build)
 	int    nmbody;                // 磁性体 (mball / mrod、msurf.c)
 	dbody_t *mbody;
-	struct msurf_t *msf;          // 透磁率の分散があるときの、周波数によらない行列 (msurf_lp)
+	struct msurf_t *msf;          // 透磁率の分散か場の計算があるときの、周波数によらない行列 (msurf_lp)
+	d_complex_t *msx, *msxpw;     // 磁化の状態 (msurf_state) [nfreq x nport x n]、平面波 [nfreq x n]。遠方界・近傍界のとき
 	rc_t   *res, *cap;
 	ind_t  *ind;
 	mut_t  *mut;
@@ -603,6 +604,12 @@ void dsurf_ff_add(const peec_t *p, const d_complex_t *mom, double omega, double 
 // msurf.c
 int  msurf_lp(peec_t *p, FILE *fp_log);
 int  msurf_disp(const peec_t *p);
+int  msurf_field(const peec_t *p);
+int  msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b);
+int  msurf_nstate(const peec_t *p);
+int  msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int nw, double kw, d_complex_t *x);
+void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double rh[3], d_complex_t nv[3]);
+void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const double *pt, d_complex_t *ev, d_complex_t *hv);
 int  mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nmsg);
 int  msurf_freq(peec_t *p, double f);
 void msurf_free(struct msurf_t *m);

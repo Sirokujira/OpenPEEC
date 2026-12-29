@@ -161,8 +161,12 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 
 	fprintf(fp, "frequency[Hz],theta[deg],phi[deg],rEtheta_real[V],rEtheta_imag[V],rEphi_real[V],rEphi_imag[V],D[dBi],G[dBi]\n");
 
-	int bad = 0;
-	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
+	// 磁性体の磁化の状態 (励振の重みで重ね合わせる)
+	const int nms = (p->msx != NULL) ? msurf_nstate(p) : 0;
+	d_complex_t *mbuf = (d_complex_t *)malloc((size_t)(nms + 1) * sizeof(d_complex_t));
+	int bad = (mbuf == NULL);
+	if (bad) printf("%s\n", "*** memory allocation error (farfield)");
+	for (int ifreq = 0; !bad && (ifreq < p->nfreq); ifreq++) {
 		const double f = freq_at(p, ifreq);
 		const double kw = 2 * PI * f / C0;
 		const double coef = 2 * PI * f * MU0 / (4 * PI);   // omega mu0 / 4 pi
@@ -175,6 +179,8 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 			bad = 1;
 			break;
 		}
+
+		const d_complex_t *msx = (nms > 0) ? exc_mix(p, &p->msx[(size_t)ifreq * p->nport * nms], nms, mbuf) : NULL;
 
 		// 方向ごとの遠方界と放射強度 U
 		for (int it = 0; it <= nth; it++) {
@@ -193,6 +199,7 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 				ff_nvec(p, cur, kw, rh, nv);
 				basis_ff_add(p, qcur, 2 * PI * f, kw, rh, nv);
 				dsurf_ff_add(p, mom, 2 * PI * f, kw, rh, nv);
+				msurf_ff_add(p, msx, kw, rh, nv);
 
 				// 横成分 : Etheta = -j coef (N・theta^)、Ephi = -j coef (N・phi^)
 				d_complex_t nt = d_complex(0, 0), np = d_complex(0, 0);
@@ -262,6 +269,7 @@ int output_far(const peec_t *p, const char *fn, FILE *fp_log)
 	free(cbuf);
 	free(wreg);
 	free(qbuf);
+	free(mbuf);
 	fclose(fp);
 
 	return bad;
@@ -342,6 +350,7 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 		const d_complex_t *cur = &p->segipw[(size_t)ifreq * p->nseg];
 		const d_complex_t *qcur = ((p->basis || (p->ndbody > 0)) && (p->cellqpw != NULL))
 			? &p->cellqpw[(size_t)ifreq * p->ncell] : NULL;
+		const d_complex_t *msx = (p->msxpw != NULL) ? &p->msxpw[(size_t)ifreq * msurf_nstate(p)] : NULL;
 		free(mom);
 		mom = NULL;
 		if (p->ndbody > 0) {
@@ -370,6 +379,7 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 				ff_nvec(p, cur, kw, rh, nv);
 				basis_ff_add(p, qcur, 2 * PI * f, kw, rh, nv);
 				dsurf_ff_add(p, mom, 2 * PI * f, kw, rh, nv);
+				msurf_ff_add(p, msx, kw, rh, nv);
 				d_complex_t nt = d_complex(0, 0), np = d_complex(0, 0);
 				for (int c = 0; c < 3; c++) {
 					nt = d_add(nt, d_rmul(thh[c], nv[c]));
@@ -430,6 +440,7 @@ int output_farpw(const peec_t *p, const char *fn, FILE *fp_log)
 		ff_nvec(p, cur, kw, dv, nv);
 		basis_ff_add(p, qcur, 2 * PI * f, kw, dv, nv);
 		dsurf_ff_add(p, mom, 2 * PI * f, kw, dv, nv);
+		msurf_ff_add(p, msx, kw, dv, nv);
 		d_complex_t en = d_complex(0, 0);              // e^・N(d)
 		for (int c = 0; c < 3; c++) {
 			en = d_add(en, d_rmul(w[0].ev[c], nv[c]));
