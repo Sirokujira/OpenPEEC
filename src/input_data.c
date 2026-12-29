@@ -1747,7 +1747,6 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		if (p->retardation) why = "retardation = 0";
 		else if (p->compress) why = "compression = 0";
 		else if (p->basis) why = "basis = 0";
-		else if (p->gp) why = "no groundplane";
 		else if ((p->ndiel > 0) || (p->ndbody > 0)) why = "no dielectric / dball / drod";
 		else if ((p->nwire + p->nplate + p->npanel) <= 0) why = "conductor geometry (wire/bar/plate/quad/disk)";
 		for (int b = 0; (why == NULL) && p->spice && (b < p->nmbody); b++) {

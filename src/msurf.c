@@ -36,6 +36,11 @@ c_j の線積分は、円と枝の折れ線の対ごとの Gauss の積分 = 平
 分割によらず厳密にまつわり数になる。μr が大きいほど ΔLp はこの項で決まるので、近似してはいけない。c h は面に垂直な成分を持たないので
 (A) には現れない (鎖のようにつながった芯でも、芯ごとの c は導体の電流だけで決まる)。
 
+【地板】 完全導体の鏡像 (partial.c の gp_*) で、表面電流は電流と同じ (符号 s_m と幾何の写し M_m)、磁荷 -div M は s_m det(M_m) = +|s_m| 倍
+(どの鏡像も同じ符号)。S と N は磁性体の中の作用素なので鏡像と無関係で、(A) の外側の V と、荷重 r・循環 c だけに鏡像を足す :
+V <- Σ_m |s_m| ∬σσ'G(x, M_m x')。s_m は 1 枚・直交・斜めの面では ±1、平行な 2 面では無限級数の求積の重みを含む。
+鏡像を足した V は、導体側の空間の磁界のエネルギー (の 2 倍) なので正定値のまま。
+
 端の開いた枝 (電荷が溜まる枝、集中素子で閉じる枝) では rot H_j ≠ 0 (変位電流) なので w が残る。∇g・h と ∫ の意味で直交するので、
 捨てた ΔLp も対称で半正定値。w は回路全体で足すと、電流が閉じる分だけ消える (残りは芯の中を通る変位電流の寄与で、準静的な回路では
 落としてよい)。c_j は w と直交するように、芯の断面での平均にする。
@@ -275,6 +280,31 @@ static void panel_pot(const mpan_t *s, const double *x, int self, double *v, dou
 	}
 }
 
+/*
+パネル s の、地板の鏡像 m を o に作る。磁荷の重みを返す (m = 0 は自分自身で 1)
+
+頂点の巻き方は反転するので、panel_pot() の法線は M n の逆向き (det M = -1 のとき)。curl は電流の向きなので、写した上で鏡像の
+電流の符号 (±1) を掛ける。返す重み (絶対値) は curl に入っていない
+*/
+static double image_panel(const peec_t *p, const mpan_t *s, int m, mpan_t *o)
+{
+	*o = *s;
+	if (m == 0) return 1;
+	const double sg = gp_sign(p, m), d = (sg < 0) ? -1 : 1;
+	for (int k = 0; k <= s->nv; k++) gp_pt(p, m, o->x[k]);
+	gp_vec(p, m, o->n);
+	for (int i = 0; i < 3; i++) o->n[i] *= d;
+	for (int t = 0; t < s->nt; t++) {
+		gp_pt(p, m, o->cen[t]);
+		for (int a = 0; a < s->nv; a++) {
+			gp_vec(p, m, o->curl[t][a]);
+			gp_vec(p, m, o->grad[t][a]);
+			for (int i = 0; i < 3; i++) o->curl[t][a][i] *= d;
+		}
+	}
+	return fabs(sg);
+}
+
 // 三角形の求積点 (重心座標と、和が 1 の重み) : 0 = 1 点、1 = 3 点、2 = 7 点、3 以上 = 三角形を 4 分割した 7 点を (段階 - 2) 回くり返す
 #define MS_NQ (7 * 16)
 static int tri_rule(int lv, double (*q)[4])
@@ -338,6 +368,41 @@ static int quad_level(const mpan_t *a, const mpan_t *b)
 	}
 	g /= a->rad;
 	return (g > 12) ? 0 : (g > 4) ? 1 : (g > 1.5) ? 2 : 3;
+}
+
+// パネル a と、パネル s の鏡像全部との単層の Galerkin 積分 (rule, nr は tri_rule の表)
+static double image_single(const peec_t *p, const mpan_t *a, const mpan_t *s, double (*const rule)[4], const int *nr)
+{
+	double sum = 0, ca[3] = {0, 0, 0}, cs[3] = {0, 0, 0};
+	for (int i = 0; i < 3; i++) {
+		for (int t = 0; t < a->nt; t++) ca[i] += a->at[t] * a->cen[t][i] / a->area;
+		for (int t = 0; t < s->nt; t++) cs[i] += s->at[t] * s->cen[t][i] / s->area;
+	}
+	for (int m = 1; m <= gp_nimg(p); m++) {
+		double y[3] = {cs[0], cs[1], cs[2]}, r2 = 0, v = 0;
+		gp_pt(p, m, y);
+		for (int i = 0; i < 3; i++) r2 += (y[i] - ca[i]) * (y[i] - ca[i]);
+		const double rm = fmax(a->rad, s->rad);
+		// 十分遠い鏡像は重心どうし (残りは四重極 : (rm/r)^2 の程度)
+		if (r2 > 900 * rm * rm) {
+			sum += fabs(gp_sign(p, m)) * a->area * s->area / (4 * PI * sqrt(r2));
+			continue;
+		}
+		mpan_t e;
+		const double w = image_panel(p, s, m, &e);
+		const int lv = quad_level(a, &e);
+		for (int t = 0; t < a->nt; t++) {
+			for (int q = 0; q < nr[lv]; q++) {
+				const double *z = rule[(lv * MS_NQ) + q];
+				double x[3], vq[4];
+				tri_point(a, t, z, x);
+				panel_pot(&e, x, 0, vq, NULL, NULL);
+				for (int k = 0; k < e.nt; k++) v += a->at[t] * z[3] * vq[k];
+			}
+		}
+		sum += w * v / (4 * PI);
+	}
+	return sum;
 }
 
 /*
@@ -421,11 +486,12 @@ static void node_near(const peec_t *p, int id, const double *x, double *y)
 }
 
 /*
-円筒の芯 b の中の、枝 s による循環 / 2π。芯の断面の 2 x 2 点 (軸方向と ln ρ の Gauss 点。∫h・H dV の求積) を通る円の平均
+円筒の芯 b の中の、枝 s (img > 0 なら地板の鏡像) による循環 / 2π。芯の断面の 2 x 2 点 (軸方向と ln ρ の Gauss 点。∫h・H dV の求積) を通る円の平均
 
-断面を分けた枝は節点の位置から折れ線でつなぐ (どの枝も同じ節点で閉じるので、和が厳密に整数になる)
+断面を分けた枝は節点の位置から折れ線でつなぐ (どの枝も同じ節点で閉じるので、和が厳密に整数になる)。
+地板に落ちる回路は鏡像の枝とあわせて閉じる
 */
-static double circulation(const peec_t *p, const dbody_t *b, const seg_t *s)
+static double circulation(const peec_t *p, const dbody_t *b, const seg_t *s, int img)
 {
 	double t[3], u[3], w[3], x[4][3], sum = 0;
 	const double l = rod_frame(b, t, u, w), g = log(b->r / b->ri);
@@ -436,6 +502,8 @@ static double circulation(const peec_t *p, const dbody_t *b, const seg_t *s)
 	memcpy(x[1], s->x1, sizeof(x[1]));
 	memcpy(x[2], s->x2, sizeof(x[2]));
 	node_near(p, s->n2, s->x2, x[3]);
+	const double sg = (img > 0) ? gp_sign(p, img) : 1;
+	for (int m = 0; (img > 0) && (m < 4); m++) gp_pt(p, img, x[m]);
 	for (int q = 0; q < 4; q++) {
 		const double z = l * ((q & 1) ? 0.7886751345948129 : 0.2113248654051871);
 		const double r = sc * b->ri * exp(g * ((q & 2) ? 0.7886751345948129 : 0.2113248654051871));
@@ -451,7 +519,7 @@ static double circulation(const peec_t *p, const dbody_t *b, const seg_t *s)
 			memcpy(y[0], y[1], sizeof(y[0]));
 		}
 	}
-	return -sum / (4 * 2 * PI);           // 軸 t の向きの電流で正 (Gauss の積分は逆の向き)
+	return -sg * sum / (4 * 2 * PI);           // 軸 t の向きの電流で正 (Gauss の積分は逆の向き)
 }
 
 
@@ -1061,6 +1129,19 @@ static int disp_setup(peec_t *p, struct msurf_t *m, int nu, int st, const int *f
 	return 0;
 }
 
+// 点 x が、どの地板についても導体側にあるか (面の上も可)
+static int gp_inside(const peec_t *p, const double *x)
+{
+	for (int k = 0; k < p->ngp; k++) {
+		const double z = x[p->gpax[k]] - p->gpc[k];
+		if ((z < -p->nodetol) || ((k == p->gppair) && (z > p->gpd + p->nodetol))) return 0;
+	}
+	for (int k = 0; (p->ngimg > 0) && (k < p->ngo); k++) {
+		if (dot(p->gon[k], x) < p->gon[k][3] - p->nodetol) return 0;
+	}
+	return 1;
+}
+
 // 磁性体の分を p->lp に足す (分散を持つ物体があるときは準備だけで、周波数ごとに msurf_freq() が足す。
 // 場の計算があるときは μr が一定でも同じ経路を使い、最後に 1 回足す)
 int msurf_lp(peec_t *p, FILE *fp_log)
@@ -1070,7 +1151,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	const int *first;
 	const int fld = msurf_field(p), disp = fld || msurf_disp(p);     // 場の計算 : 磁荷が要るので、一定の μr でも同じ経路を使う
 	struct msurf_t *ms = NULL;
-	double *v = NULL, *vi = NULL, *w = NULL, *b = NULL, *r = NULL, *u = NULL, *nn = NULL, *g = NULL, *c = NULL, *hh = NULL, *qh = NULL;
+	double *v = NULL, *vi = NULL, *vg = NULL, *w = NULL, *b = NULL, *r = NULL, *u = NULL, *nn = NULL, *g = NULL, *c = NULL, *hh = NULL, *qh = NULL;
 	double (*rule)[4] = NULL;
 	mpan_t *pan = NULL;
 	d_complex_t *chi = NULL, *lu = NULL, *gam = NULL;
@@ -1092,6 +1173,15 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 			goto done;
 		}
 		near += nj;
+	}
+	for (int o = 0; p->gp && (o < nb); o++) {
+		for (int k = first[o]; k < first[o + 1]; k++) {
+			for (int q = 0; q < sp[k].npv; q++) {
+				if (gp_inside(p, &sp[k].pv[3 * q])) continue;
+				printf("*** mball / mrod #%d reaches behind a ground plane\n", o + 1);
+				goto done;
+			}
+		}
 	}
 	if (gap_check(p, sp, first)) goto done;
 	pan = (mpan_t *)malloc((size_t)np * sizeof(mpan_t));
@@ -1136,7 +1226,8 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	g = (double *)malloc((size_t)ns * np * sizeof(double));
 	c = (double *)calloc((size_t)nb * ns, sizeof(double));
 	hh = (double *)malloc((size_t)2 * np * sizeof(double));
-	if ((rule == NULL) || (v == NULL) || (lossy && (vi == NULL)) || (g == NULL) || (c == NULL) || (hh == NULL)) goto nomem;
+	vg = p->gp ? (double *)malloc((size_t)np * np * sizeof(double)) : NULL;
+	if ((rule == NULL) || (v == NULL) || (lossy && (vi == NULL)) || (p->gp && (vg == NULL)) || (g == NULL) || (c == NULL) || (hh == NULL)) goto nomem;
 	for (int k = 0; k < 5; k++) nr[k] = tri_rule(k, &rule[k * MS_NQ]);
 
 	if (disp) {
@@ -1206,6 +1297,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 						}
 					}
 					v[((size_t)i * np) + k] = sum;
+					if (vg != NULL) vg[((size_t)i * np) + k] = image_single(p, a, s, rule, nr);
 				}
 			}
 			for (int k = i0; k < i1; k++) {
@@ -1225,17 +1317,26 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 #pragma omp parallel for schedule(dynamic)
 #endif
 		for (j = 0; j < ns; j++) {
-			const seg_t *s = &p->seg[j];
-			double e[3], *rj = &r[(size_t)j * nd];
-			for (int k = 0; k < 3; k++) e[k] = (s->x2[k] - s->x1[k]) / (s->len * 4 * PI);
-			for (int k = p0; k < p0 + n; k++) {
-				double a[4];
-				panel_vecpot(&pan[k], s, rule, nr, a);
-				for (int t = 0; t < pan[k].nt; t++) {
-					for (int q = 0; q < pan[k].nv; q++) rj[pan[k].node[q]] += a[t] * dot(e, pan[k].curl[t][q]);
+			double *rj = &r[(size_t)j * nd];
+			for (int m = 0; m <= gp_nimg(p); m++) {
+				seg_t im;
+				const seg_t *s = &p->seg[j];
+				const double sg = (m > 0) ? gp_sign(p, m) : 1;
+				double e[3];
+				if (m > 0) {
+					seg_image(p, s, m, &im);
+					s = &im;
 				}
+				for (int k = 0; k < 3; k++) e[k] = sg * (s->x2[k] - s->x1[k]) / (s->len * 4 * PI);
+				for (int k = p0; k < p0 + n; k++) {
+					double a[4];
+					panel_vecpot(&pan[k], s, rule, nr, a);
+					for (int t = 0; t < pan[k].nt; t++) {
+						for (int q = 0; q < pan[k].nv; q++) rj[pan[k].node[q]] += a[t] * dot(e, pan[k].curl[t][q]);
+					}
+				}
+				if (p->mbody[o].ri > 0) c[((size_t)o * ns) + j] += circulation(p, &p->mbody[o], &p->seg[j], m);
 			}
-			if (p->mbody[o].ri > 0) c[((size_t)o * ns) + j] = circulation(p, &p->mbody[o], s);
 		}
 
 		const int err = body_solve(n, nd, &pan[p0], &v[((size_t)p0 * np) + p0], np, b, w, ns, r, nn, &g[p0], fld ? &ms->qs[o] : NULL);
@@ -1246,7 +1347,11 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 		const d_complex_t xi = d_inv(chi[o]);
 		for (int k = p0; k < p0 + n; k++) {
 			double *vk = &v[(size_t)k * np];
-			for (int q = 0; q < np; q++) vk[q] /= sqrt(pan[k].area * pan[q].area);
+			for (int q = 0; q < np; q++) {
+				// 鏡像は S (磁性体の中の作用素) を作った後の V だけに足す
+				if (vg != NULL) vk[q] += vg[((size_t)k * np) + q];
+				vk[q] /= sqrt(pan[k].area * pan[q].area);
+			}
 			for (int q = p0; q < p0 + n; q++) {
 				const double x = 0.5 * (nn[((size_t)(k - p0) * n) + q - p0] + nn[((size_t)(q - p0) * n) + k - p0]);
 				// 分散があるときは V と N を分けたまま持つ (v = V、vi = N)
@@ -1382,6 +1487,7 @@ done:
 	free(rule);
 	free(v);
 	free(vi);
+	free(vg);
 	free(w);
 	free(b);
 	free(r);
@@ -1411,6 +1517,7 @@ K は頂点の値 ψ = S^-1 P^T τ (= χΓ) と環状の芯の循環 χ c から
 荷重は r_a = ∫ curlφ_a・A dS/μ0 (= -∫ φ_a n・H dS) と置いてあるので、解 t の符号は磁荷と逆 : τ = -t、K = +Σ ψ(t)_a curlφ_a。
 
 平面波は A/μ0 = jE/(ωμ0) を同じ荷重に入れるだけで、枝の起電力は -jωμ0 [g_i・(N/χ + V)^-1 g_inc + χ c_i ∫ (A/μ0)・(h x n) dS]。
+地板があるときは、荷重の側は反射波も含めた波の和、場の側は K と磁荷の鏡像の和になる。
 放射ベクトルと同じ K と同じ求積 (三角形の重心) を使うので、送受の相反は離散化した後でも成り立つ。
 閉じた面では ∫ curlφ dS = 0、∫ h x n dS = 0 なので、位相は物体の中心で割り出し、exp(jδ) - 1 だけを積分する (小さい物体で桁落ちしない)。
 */
@@ -1632,22 +1739,35 @@ void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double
 	for (int o = 0; o < m->nb; o++) {
 		const dbody_t *b = &p->mbody[o];
 		const d_complex_t *ps = &x[m->np + m->nv0[o]], cr = x[m->np + m->nvt + o];
-		d_complex_t s[3] = {{0, 0}, {0, 0}, {0, 0}};
-		double xc[3];
-		body_center(b, xc);
-		for (int i = m->first[o]; i < m->first[o + 1]; i++) {
-			const mpan_t *e = &m->pan[i];
-			for (int t = 0; t < e->nt; t++) {
-				d_complex_t k[3];
-				double kh[3] = {0, 0, 0};
-				const d_complex_t v = d_rmul(e->at[t], phase1(kw, rh, e->cen[t], xc));
-				tri_current(e, t, ps, k);
-				if (b->ri > 0) ring_k(b, e->n, e->cen[t], kh);
-				for (int c = 0; c < 3; c++) s[c] = d_add(s[c], d_mul(v, d_add(k[c], d_rmul(kh[c], cr))));
+		for (int im = 0; im <= gp_nimg(p); im++) {
+			const double sg = (im > 0) ? gp_sign(p, im) : 1;
+			d_complex_t s[3] = {{0, 0}, {0, 0}, {0, 0}};
+			double xc[3];
+			body_center(b, xc);
+			if (im > 0) gp_pt(p, im, xc);
+			for (int i = m->first[o]; i < m->first[o + 1]; i++) {
+				const mpan_t *e = &m->pan[i];
+				for (int t = 0; t < e->nt; t++) {
+					d_complex_t k[3];
+					double kh[3] = {0, 0, 0}, kr[3], ki[3], y[3] = {e->cen[t][0], e->cen[t][1], e->cen[t][2]};
+					tri_current(e, t, ps, k);
+					if (b->ri > 0) ring_k(b, e->n, y, kh);
+					for (int c = 0; c < 3; c++) {
+						kr[c] = k[c].r + (kh[c] * cr.r);
+						ki[c] = k[c].i + (kh[c] * cr.i);
+					}
+					if (im > 0) {
+						gp_pt(p, im, y);
+						gp_vec(p, im, kr);
+						gp_vec(p, im, ki);
+					}
+					const d_complex_t v = d_rmul(sg * e->at[t], phase1(kw, rh, y, xc));
+					for (int c = 0; c < 3; c++) s[c] = d_add(s[c], d_mul(v, d_complex(kr[c], ki[c])));
+				}
 			}
+			const double ph = kw * dot(rh, xc);
+			for (int c = 0; c < 3; c++) nv[c] = d_add(nv[c], d_mul(d_complex(cos(ph), sin(ph)), s[c]));
 		}
-		const double ph = kw * dot(rh, xc);
-		for (int c = 0; c < 3; c++) nv[c] = d_add(nv[c], d_mul(d_complex(cos(ph), sin(ph)), s[c]));
 	}
 }
 
@@ -1662,27 +1782,36 @@ void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const dou
 		const dbody_t *b = &p->mbody[o];
 		const d_complex_t *ps = &x[m->np + m->nv0[o]], cr = x[m->np + m->nvt + o];
 		for (int i = m->first[o]; i < m->first[o + 1]; i++) {
-			const mpan_t *e = &m->pan[i];
-			double v[4], h[3] = {0, 0, 0};
-			panel_pot(e, pt, 0, v, NULL, h);
-			for (int c = 0; c < 3; c++) hv[c] = d_sub(hv[c], d_rmul(h[c] / (4 * PI), x[i]));
-			for (int t = 0; t < e->nt; t++) {
-				d_complex_t k[3];
-				tri_current(e, t, ps, k);
-				for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(v[t], k[c]));
-				if (b->ri <= 0) continue;
-				double k0[3], s[3];
-				ring_k(b, e->n, e->cen[t], k0);
-				for (int c = 0; c < 3; c++) s[c] = v[t] * k0[c];
-				for (int q = 0; q < nq; q++) {
-					double y[3], kq[3], d[3];
-					tri_point(e, t, rule[q], y);
-					ring_k(b, e->n, y, kq);
-					for (int c = 0; c < 3; c++) d[c] = pt[c] - y[c];
-					const double r = sqrt(dot(d, d));
-					for (int c = 0; (r > 0) && (c < 3); c++) s[c] += e->at[t] * rule[q][3] * (kq[c] - k0[c]) / r;
+			const mpan_t *e0 = &m->pan[i];
+			for (int im = 0; im <= gp_nimg(p); im++) {
+				mpan_t e;
+				double v[4], h[3] = {0, 0, 0};
+				const double sg = (im > 0) ? gp_sign(p, im) : 1, w = image_panel(p, e0, im, &e);
+				panel_pot(&e, pt, 0, v, NULL, h);
+				for (int c = 0; c < 3; c++) hv[c] = d_sub(hv[c], d_rmul(w * h[c] / (4 * PI), x[i]));
+				for (int t = 0; t < e.nt; t++) {
+					d_complex_t k[3];
+					tri_current(&e, t, ps, k);
+					for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(w * v[t], k[c]));
+					if (b->ri <= 0) continue;
+					double k0[3], s[3];
+					ring_k(b, e0->n, e0->cen[t], k0);
+					if (im > 0) gp_vec(p, im, k0);
+					for (int c = 0; c < 3; c++) s[c] = v[t] * k0[c];
+					for (int q = 0; q < nq; q++) {
+						double y[3], kq[3], d[3];
+						tri_point(e0, t, rule[q], y);
+						ring_k(b, e0->n, y, kq);
+						if (im > 0) {
+							gp_pt(p, im, y);
+							gp_vec(p, im, kq);
+						}
+						for (int c = 0; c < 3; c++) d[c] = pt[c] - y[c];
+						const double r = sqrt(dot(d, d));
+						for (int c = 0; (r > 0) && (c < 3); c++) s[c] += e.at[t] * rule[q][3] * (kq[c] - k0[c]) / r;
+					}
+					for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(sg * s[c], cr));
 				}
-				for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(s[c], cr));
 			}
 		}
 	}
