@@ -221,6 +221,8 @@ typedef struct {
 	int    n[3];                  // 球 : 正二十面体の辺の分割 / 円柱 : 軸・周・端面の半径方向の分割
 	int    grade;                 // 1 = 円柱の軸・端面の分割を縁に寄せる (磁性体)
 	diel_t mat;                   // 材料 (epsr / tand / 分散だけを使う)。磁性体 (mball / mrod) は epsr が比透磁率、tand が tanδμ
+	int    nt;                    // 磁性体の透磁率の表 (mu_table_read) の点数 (0 = 表を使わない)
+	double *tab;                  // [3 nt] f [Hz], μ', μ''
 } dbody_t;
 
 // 分割後の 1 セル。導体電流 (枝) にも電荷セルにも使う。
@@ -601,6 +603,7 @@ void dsurf_ff_add(const peec_t *p, const d_complex_t *mom, double omega, double 
 // msurf.c
 int  msurf_lp(peec_t *p, FILE *fp_log);
 int  msurf_disp(const peec_t *p);
+int  mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nmsg);
 int  msurf_freq(peec_t *p, double f);
 void msurf_free(struct msurf_t *m);
 

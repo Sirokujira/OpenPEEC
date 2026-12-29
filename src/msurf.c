@@ -42,6 +42,7 @@ c_j の線積分は、円と枝の折れ線の対ごとの Gauss の積分 = 平
 */
 
 #include "peec.h"
+#include <ctype.h>
 
 #define MS_NB    64             // ブロックの幅 (Cholesky、W の足し込み)
 #define MS_THIN  50             // パネルの最も長い辺 / 物体の最も小さい寸法 がこれを超えたら警告する
@@ -628,7 +629,7 @@ static int gap_check(const peec_t *p, const seg_t *sp, const int *first)
   1 周波数は三重対角の連立方程式だけなので、点数を増やしても時間はほとんど変わらない
 - 材料が 2 種類以上 : 周波数ごとに N/χ + V を LU 分解する
 
-【受動】 極の和の μ は μ'' ≥ 0 なので Im(1/χ) ≥ 0。Lorentz 極の共振より上では μ' < 1 (χ' < 0) になり、M の実部は正定値と限らないが、
+【受動】 極の和の μ は μ'' ≥ 0 (表は読むときに確かめ、線形補間でも保たれる) なので Im(1/χ) ≥ 0。Lorentz 極の共振より上では μ' < 1 (χ' < 0) になり、M の実部は正定値と限らないが、
 M^-1 の虚部 = -M^-H Mi M^-1 は半負定値のままなので ΔL'' ≥ 0 (損失が負にならない) は成り立つ。T + χ I は枢軸選択つきで解く。
 */
 struct msurf_t {
@@ -660,17 +661,98 @@ void msurf_free(struct msurf_t *m)
 	free(m);
 }
 
+/*
+透磁率の表 : 1 行に f μ' μ'' (区切りは空白・タブ・コンマ・セミコロン)。'#' '!' '%' から後ろは注釈、最初のデータより前の、
+英字・漢字などで始まる行は見出しとして読み飛ばす。f は正で増加、μ'' は 0 以上。0 = 正常、1 = 誤り (msg に理由)
+*/
+int mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nmsg)
+{
+	char line[1024];
+	int cap = 0, no = 0, bad = 0;
+	FILE *fp = fopen(fn, "r");
+	if (fp == NULL) {
+		snprintf(msg, nmsg, "cannot open %s", fn);
+		return 1;
+	}
+	while (!bad && (fgets(line, sizeof(line), fp) != NULL)) {
+		char *tok[4];
+		double v[3];
+		const char *why = NULL;
+		no++;
+		if ((strchr(line, '\n') == NULL) && !feof(fp)) why = "the line is too long";
+		char *s = ((no == 1) && !strncmp(line, "\xEF\xBB\xBF", 3)) ? &line[3] : line;     // UTF-8 の BOM
+		s[strcspn(s, "#!%")] = '\0';
+		const int nt = tokenize(s, " \t,;\r\n", tok, 4);
+		if ((why == NULL) && (nt == 0)) continue;
+		if ((why == NULL) && (b->nt == 0)) {
+			// 見出し : 英字か英数字以外の文字 (漢字など) で始まる。書き損じた数値は見出しとみなさない
+			const unsigned char h = (unsigned char)((tok[0][0] == '"') ? tok[0][1] : tok[0][0]);
+			if (isalpha(h) || (h >= 0x80)) continue;
+		}
+		if ((why == NULL) && (nt != 3)) why = "three columns (f, mu', mu'') are required";
+		for (int k = 0; (why == NULL) && (k < 3); k++) {
+			if (!str_real(tok[k], &v[k])) why = "not a finite number";
+		}
+		if (why == NULL) {
+			v[0] *= unit;
+			if (!(v[0] > 0) || ((b->nt > 0) && (v[0] <= b->tab[3 * (b->nt - 1)]))) why = "frequencies must be positive and increasing";
+			else if (v[2] < 0) why = "mu'' must not be negative (loss is positive)";
+			else if ((fabs(v[1]) > 1e6) || (v[2] > 1e6)) why = "|mu'| and mu'' must not exceed 1e6";
+		}
+		if ((why == NULL) && (b->nt == cap)) {
+			cap = (cap > 0) ? (2 * cap) : 64;
+			double *q = (double *)realloc(b->tab, (size_t)3 * cap * sizeof(double));
+			if (q == NULL) why = "memory allocation error";
+			else b->tab = q;
+		}
+		if (why != NULL) {
+			snprintf(msg, nmsg, "%s, line %d : %s", fn, no, why);
+			bad = 1;
+			break;
+		}
+		memcpy(&b->tab[3 * b->nt], v, sizeof(v));
+		b->nt++;
+	}
+	fclose(fp);
+	if (!bad && (b->nt == 0)) {
+		snprintf(msg, nmsg, "%s has no data", fn);
+		bad = 1;
+	}
+	return bad;
+}
+
+// 周波数 f の複素比透磁率。表は log f についての線形補間 (範囲の外は入力検査で拒否。丸めの分だけ端の値にする)
+static d_complex_t body_mu(const dbody_t *b, double f)
+{
+	if (b->nt <= 0) return diel_eps(&b->mat, f);
+	int lo = 0, hi = b->nt - 1;
+	const double *t = b->tab;
+	if (f <= t[0]) hi = 0;
+	if (f >= t[3 * hi]) return d_complex(t[(3 * hi) + 1], -t[(3 * hi) + 2]);
+	while (hi - lo > 1) {
+		const int k = (lo + hi) / 2;
+		if (t[3 * k] <= f) lo = k;
+		else hi = k;
+	}
+	const double *a = &t[3 * lo], *c = &t[3 * hi];
+	const double x = log(f / a[0]) / log(c[0] / a[0]);
+	return d_complex(a[1] + (x * (c[1] - a[1])), -(a[2] + (x * (c[2] - a[2]))));
+}
+
 // 磁性体のどれかが分散を持つ
 int msurf_disp(const peec_t *p)
 {
 	for (int o = 0; o < p->nmbody; o++) {
-		if (p->mbody[o].mat.npole > 0) return 1;
+		if ((p->mbody[o].mat.npole > 0) || (p->mbody[o].nt > 0)) return 1;
 	}
 	return 0;
 }
 
-static int same_mat(const diel_t *a, const diel_t *b)
+static int same_mat(const dbody_t *ba, const dbody_t *bb)
 {
+	const diel_t *a = &ba->mat, *b = &bb->mat;
+	if (ba->nt != bb->nt) return 0;
+	if (ba->nt > 0) return memcmp(ba->tab, bb->tab, (size_t)3 * ba->nt * sizeof(double)) == 0;
 	if ((a->epsr != b->epsr) || (a->tand != b->tand) || (a->npole != b->npole)) return 0;
 	if ((a->npole > 0) && (a->epsinf != b->epsinf)) return 0;
 	for (int k = 0; k < a->npole; k++) {
@@ -837,7 +919,7 @@ int msurf_freq(peec_t *p, double f)
 		return 1;
 	}
 	for (int o = 0; o < m->nb; o++) {
-		chi[o] = diel_eps(&p->mbody[o].mat, f);
+		chi[o] = body_mu(&p->mbody[o], f);
 		chi[o].r -= 1;
 		// 高い周波数で μr -> 1 : 1/χ があふれないように (この χ の ΔLp は丸めより小さい)
 		if (d_abs(chi[o]) < 1e-12) chi[o] = d_complex(1e-12, 0);
@@ -878,7 +960,7 @@ static int disp_setup(peec_t *p, int nu, int st, const int *first, double *v, do
 {
 	const int ns = p->nseg, nb = p->nmbody;
 	int i, one = 1;
-	for (int o = 1; o < nb; o++) one = one && same_mat(&p->mbody[0].mat, &p->mbody[o].mat);
+	for (int o = 1; o < nb; o++) one = one && same_mat(&p->mbody[0], &p->mbody[o]);
 	struct msurf_t *m = (struct msurf_t *)calloc(1, sizeof(struct msurf_t));
 	if (m == NULL) {
 		free(v);
@@ -1216,6 +1298,11 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 report:
 	printf("magnetic surfaces = %d bodies, %d panels\n", nb, np);
 	fprintf(fp_log, "magnetic surfaces = %d bodies, %d panels\n", nb, np);
+	for (int o = 0; o < nb; o++) {
+		const dbody_t *e = &p->mbody[o];
+		if (e->nt <= 0) continue;
+		fprintf(fp_log, "permeability table : body #%d, %d points, %g - %g Hz\n", o + 1, e->nt, e->tab[0], e->tab[3 * (e->nt - 1)]);
+	}
 	if (disp) {
 		fprintf(fp_log, "magnetic dispersion : %s\n", p->msf->one ? "one material, tridiagonal system per frequency" : "several materials, LU per frequency");
 	}

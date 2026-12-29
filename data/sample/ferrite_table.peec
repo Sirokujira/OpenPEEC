@@ -1,0 +1,15 @@
+OpenPEEC 1 0
+# 透磁率を表 (ferrite_table.txt) で与えた環状の芯。電線を 1 回通す (ferrite.peec の芯 #1 と同じ配置)
+# 芯の有無の差は厳密に ΔL(f) = μ0 (μr(f) - 1) h ln(ro/ri)/2π なので、表の点ではその行の値、
+# 隣の点との対数の中点 (sqrt(f1 f2)) では 2 行の平均から求めた ΔL になる。許容 1e-4 (peec_check.sh の "ferrite table (exact)")
+title = ferrite core with a permeability table
+node = 1 0 0 -4
+node = 2 1e-4 0 -4
+wire = 0 0 -4  0 0 4  1e-4 5.8e7 1
+wire = 0 0 4  4 0 4  1e-4 5.8e7 1
+wire = 4 0 4  4 0 -4  1e-4 5.8e7 1
+wire = 4 0 -4  1e-4 0 -4  1e-4 5.8e7 1
+mrod = 0 0 -0.012  0 0 -0.002  0.02 0.01  2 24 2  table ferrite_table.txt kHz
+port = 1 2 50
+frequency = 1e4 1e8 8 log
+end

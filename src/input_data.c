@@ -1061,13 +1061,33 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				b->r = num(strkey, token[ball ? 5 : 8], &err);
 				if (!ball) b->ri = num(strkey, token[9], &err);
 				for (int k = 0; k < (ball ? 1 : 3); k++) b->n[k] = count(strkey, token[(ball ? 6 : 10) + k], &err);
-				b->mat.epsr = num(strkey, token[it], &err);
-				b->mat.tand = (ntoken > it + 1) ? num(strkey, token[it + 1], &err) : 0;
+				const int tab = !strcmp(token[it], "table");
+				b->mat.epsr = tab ? 2 : num(strkey, token[it], &err);
+				b->mat.tand = (!tab && (ntoken > it + 1)) ? num(strkey, token[it + 1], &err) : 0;
 				if ((b->r <= 0) || (b->ri < 0) || (b->ri >= b->r) || (b->mat.epsr < 1) || (b->mat.epsr > 1e6) || (b->mat.tand < 0)) err = 1;
 				if ((b->n[0] < 1) || (b->n[0] > 1000)) err = 1;
 				if (!ball && ((b->n[1] < 6) || (b->n[1] > 1000) || (b->n[2] < 1) || (b->n[2] > 1000)
 				 || ((b->c1[0] == b->c2[0]) && (b->c1[1] == b->c2[1]) && (b->c1[2] == b->c2[2])))) err = 1;
-				if (ntoken == it + 3) err = 1;         // μ_inf だけで極が無い
+				if (tab) {
+					// table ファイル [Hz|kHz|MHz|GHz] : 透磁率の表
+					static const char *const uname[4] = {"Hz", "kHz", "MHz", "GHz"};
+					static const double uval[4] = {1, 1e3, 1e6, 1e9};
+					double unit = (ntoken == it + 2) ? 1 : 0;
+					for (int k = 0; (ntoken == it + 3) && (k < 4); k++) {
+						if (!strcmp(token[it + 2], uname[k])) unit = uval[k];
+					}
+					if (unit == 0) err = 1;
+					if (!err) {
+						char msg[BUFSIZ];
+						p->nmbody++;     // 失敗しても peec_free() が表を解放できるように数える
+						if (mu_table_read(b, token[it + 1], unit, msg, sizeof(msg))) {
+							printf("*** %s : %s\n", strkey, msg);
+							return 1;
+						}
+						p->nmbody--;     // 下で数え直す
+					}
+				}
+				else if (ntoken == it + 3) err = 1;    // μ_inf だけで極が無い
 				if (!err && (ntoken > it + 3)) {
 					if (diel_poles(token, ntoken, it + 2, strkey, &b->mat, &err)) return 1;
 					for (int k = 0; !err && (k < b->mat.npole); k++) {
@@ -1734,11 +1754,21 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		else if ((p->ndiel > 0) || (p->ndbody > 0)) why = "no dielectric / dball / drod";
 		else if ((p->nwire + p->nplate + p->npanel) <= 0) why = "conductor geometry (wire/bar/plate/quad/disk)";
 		for (int b = 0; (why == NULL) && p->spice && (b < p->nmbody); b++) {
-			if ((p->mbody[b].mat.tand > 0) || (p->mbody[b].mat.npole > 0)) why = "tan(delta) = 0 and no dispersion with spice = 1";
+			if ((p->mbody[b].mat.tand > 0) || (p->mbody[b].mat.npole > 0) || (p->mbody[b].nt > 0)) why = "tan(delta) = 0 and no dispersion with spice = 1";
 		}
 		if (why != NULL) {
 			printf("*** mball / mrod requires %s\n", why);
 			return 1;
+		}
+		// 透磁率の表は外挿しない (端の丸めは許す)
+		for (int b = 0; b < p->nmbody; b++) {
+			const dbody_t *e = &p->mbody[b];
+			for (int k = 0; (e->nt > 0) && (k < p->nfreq); k++) {
+				const double f = freq_at(p, k);
+				if ((f >= e->tab[0] * (1 - 1e-9)) && (f <= e->tab[3 * (e->nt - 1)] * (1 + 1e-9))) continue;
+				printf("*** mball / mrod #%d : %g Hz is outside the permeability table (%g - %g Hz)\n", b + 1, f, e->tab[0], e->tab[3 * (e->nt - 1)]);
+				return 1;
+			}
 		}
 	}
 	// acceleration は密 LU の再利用が前提なので圧縮とは併用できない
@@ -1826,6 +1856,7 @@ void peec_free(peec_t *p)
 	free(p->diel);
 	free(p->dbody);
 	dsurf_free(p->dsf);
+	for (int b = 0; b < p->nmbody; b++) free(p->mbody[b].tab);
 	free(p->mbody);
 	msurf_free(p->msf);
 	free(p->res);
