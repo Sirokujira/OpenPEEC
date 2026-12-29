@@ -70,7 +70,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/polygon.c` | 多角形セル (quad/disk パネル) の幾何二重積分 (多角形閉形式) |
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ (圧縮時は P の要素評価のみ) |
 | `src/dsurf.c` | 曲面の誘電体 (`dball` / `drod`) の表面パネルと、束縛電荷を消去した電位係数 (準静的、立体角の閉形式) |
-| `src/msurf.c` | 線形の磁性体 (`mball` / `mrod`) が部分インダクタンスに足す ΔLp (準静的、表面の Galerkin 法のエネルギーの形 = 対称で半正定値、環状の芯の循環) |
+| `src/msurf.c` | 線形の磁性体 (`mball` / `mrod`) が部分インダクタンスに足す ΔLp (準静的、表面の Galerkin 法のエネルギーの形 = 対称で半正定値、環状の芯の循環) と、磁化が作る場 (平面波の起電力・近傍界・遠方界) |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) : 傾斜関数の結合 K / X、平面波の右辺・遠方界の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → `peec.cir`) |
 | `src/mtl.c` | 多導体の伝送線路 (`mtl`) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |

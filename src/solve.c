@@ -274,6 +274,13 @@ int solve(peec_t *p, FILE *fp_log)
 			(size_t)p->nfreq * p->nport * p->ncell * sizeof(d_complex_t));
 	}
 
+	// 磁性体の磁化の状態 (遠方界・近傍界)
+	const int nms = ((p->msf != NULL) && ((p->ffnth > 0) || (p->nnf > 0))) ? msurf_nstate(p) : 0;
+	if (nms > 0) {
+		p->msx = (d_complex_t *)malloc((size_t)p->nfreq * p->nport * nms * sizeof(d_complex_t));
+		if (p->pw) p->msxpw = (d_complex_t *)malloc((size_t)p->nfreq * nms * sizeof(d_complex_t));
+	}
+
 	// acceleration = 1 : 前処理 LU (行列と同サイズ) を別に持つ
 	accel_t ac;
 	memset(&ac, 0, sizeof(accel_t));
@@ -293,6 +300,7 @@ int solve(peec_t *p, FILE *fp_log)
 	    (p->zmat == NULL) || (p->smat == NULL) ||
 	    (sm == NULL) || (sinv == NULL) || (scol == NULL) || (spiv == NULL) ||
 	    (p->pw && (p->voc == NULL)) ||
+	    ((nms > 0) && ((p->msx == NULL) || (p->pw && (p->msxpw == NULL)))) ||
 	    ((p->nseg > 0) && (p->dist || (p->ffnth > 0) || (p->nnf > 0)) && ((p->segi == NULL) || (p->pw && (p->segipw == NULL)))) ||
 	    (p->accel && ((ac.alu == NULL) || (ac.apiv == NULL)))) {
 		printf("%s\n", "*** memory allocation error (matrix)");
@@ -419,6 +427,10 @@ int solve(peec_t *p, FILE *fp_log)
 					p->segi[DIDX(p, ifreq, j, m)] = b[p->offS + m];
 				}
 			}
+			if ((nms > 0) && msurf_state(p, &b[p->offS], NULL, 0, 0, &p->msx[(((size_t)ifreq * p->nport) + j) * nms])) {
+				printf("%s\n", "*** memory allocation error (mball / mrod)");
+				goto done;
+			}
 			// セル電荷 (cell_charges : 圧縮経路は未知数、密経路は q = C v)
 			if (p->cellq != NULL) {
 				if (cell_charges(p, qexp, 0, b, &p->cellq[QIDX(p, ifreq, j, 0)])) goto done;
@@ -451,6 +463,15 @@ int solve(peec_t *p, FILE *fp_log)
 			if (p->segipw != NULL) {
 				for (int m = 0; m < p->nseg; m++) {
 					p->segipw[(size_t)ifreq * p->nseg + m] = b[p->offS + m];
+				}
+			}
+			if (nms > 0) {
+				pw_wave_t w[PW_WMAX];
+				const double kw = 2 * PI * f / C0;
+				const int nw = pw_waves(p, kw, w);
+				if (msurf_state(p, &b[p->offS], w, nw, kw, &p->msxpw[(size_t)ifreq * nms])) {
+					printf("%s\n", "*** memory allocation error (mball / mrod)");
+					goto done;
 				}
 			}
 			// 誘起電荷 (近傍界の -grad phi 項に使う)

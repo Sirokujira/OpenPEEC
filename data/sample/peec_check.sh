@@ -6292,6 +6292,113 @@ for b in '' 'mrod = 0 -0.001 0 0 0.001 0 1 0 1 24 5 1e6'; do
 	mbz x
 	grep -c 'much longer' "$log" >> "$WORK/mb_thin.txt" || true
 done | awk '{x[NR] = $3} END {PI = 4 * atan2(1, 1); y = (x[2] - x[1]) / (2e3 * PI); e = 4e-7 * PI * 16 / 3 / 1e4; printf "%.4e %.5e %.5e\n", (y / e) - 1, y, e}' | mbchk "mrod thin disc" 1.5e-2 1 || status=1
+# (12) 平面波の中の球 (mball_field.peec) : 端子電圧の増分、近傍界 (外 3 点、中 1 点)、散乱・吸収断面積 = 磁気双極子
+mbf="$SRC/mball_field.peec"
+sed '/^mball/d' "$mbf" > "$MR"
+run mb.peec
+tr -d '\r' < "$WORK/pw.csv" | awk -F, 'NR == 2 {print "V0", $3, $4}' > "$WORK/mb_pw.txt"
+cp "$mbf" "$MR"
+run mb.peec
+{
+	tr -d '\r' < "$WORK/pw.csv" | awk -F, 'NR == 2 {print "V", $3, $4}'
+	grep 'sigma_ext =' "$log" | tr -d ',' | awk '{for (i = 1; i < NF; i++) {if ($i == "sigma_scat") s = $(i+2); if ($i == "sigma_ext") e = $(i+2)} print "S", s, e}'
+	tr -d '\r' < "$WORK/nearpw.csv" | awk -F, 'NR > 1 {$1 = "N"; print}'
+} >> "$WORK/mb_pw.txt"
+awk 'BEGIN {
+		PI = 4 * atan2(1, 1); c0 = 299792458; mu = 4e-7 * PI; w = 2e6 * PI; k = w / c0; eta = mu * c0; a = 0.01;
+		C[0] = 0.02; C[1] = -0.01; C[2] = 0.03; th = 50 * PI / 180; ph = 20 * PI / 180;
+		R[0] = sin(th) * cos(ph); R[1] = sin(th) * sin(ph); R[2] = cos(th); E[0] = -sin(ph); E[1] = cos(ph); E[2] = 0;
+		for (i = 0; i < 3; i++) {p = (i + 1) % 3; q = (i + 2) % 3; H[i] = -((R[p] * E[q]) - (R[q] * E[p])) / eta}
+		# α = 4π a^3 (μ - 1)/(μ + 2)、μ = 10 - 3j
+		v = 4 * PI * a * a * a; d = (12 * 12) + 9; ar = v * ((9 * 12) + 9) / d; ai = v * ((9 * 3) - (3 * 12)) / d;
+		f = k * ((R[0] * C[0]) + (R[1] * C[1]) + (R[2] * C[2]));
+		for (i = 0; i < 3; i++) {mr[i] = H[i] * ((ar * cos(f)) - (ai * sin(f))); mi[i] = H[i] * ((ar * sin(f)) + (ai * cos(f)))}
+	}
+	# 点 (X, Y, Z) の双極子のベクトルポテンシャル Ar + j Ai
+	function vecpot(X, Y, Z,   r3, i, p, q) {
+		D[0] = X - C[0]; D[1] = Y - C[1]; D[2] = Z - C[2]; rr = sqrt((D[0] * D[0]) + (D[1] * D[1]) + (D[2] * D[2])); r3 = rr * rr * rr; if (rr < a) r3 = a * a * a;
+		for (i = 0; i < 3; i++) {p = (i + 1) % 3; q = (i + 2) % 3; Ar[i] = 1e-7 * ((mr[p] * D[q]) - (mr[q] * D[p])) / r3; Ai[i] = 1e-7 * ((mi[p] * D[q]) - (mi[q] * D[p])) / r3}
+	}
+	$1 == "V0" {v0r = $2; v0i = $3}
+	$1 == "V" {
+		n = 24; b = 0.015; sr = 0; si = 0;
+		for (s = 0; s < n; s++) {
+			t0 = 2 * PI * 0.9998 * s / n; t1 = 2 * PI * 0.9998 * (s + 1) / n; dx = b * (cos(t1) - cos(t0)); dy = b * (sin(t1) - sin(t0));
+			for (g = -1; g <= 1; g++) {
+				u = 0.5 + (g * 0.3872983346207417); wt = g ? (5 / 18) : (8 / 18); vecpot(C[0] + (b * cos(t0)) + (u * dx), C[1] + (b * sin(t0)) + (u * dy), C[2] + 0.004);
+				sr += wt * ((Ar[0] * dx) + (Ar[1] * dy)); si += wt * ((Ai[0] * dx) + (Ai[1] * dy));
+			}
+		}
+		# Voc = -∮ E・dl = jω ∮ A・dl
+		er = -w * si; ei = w * sr; printf "%.4e Voc %.5e%+.5ej\n", sqrt((($2 - v0r - er) ^ 2) + (($3 - v0i - ei) ^ 2)) / sqrt((er * er) + (ei * ei)), $2 - v0r, $3 - v0i
+	}
+	$1 == "S" {
+		printf "%.4e scattering cross section %s\n", ($2 / (k * k * k * k * ((ar * ar) + (ai * ai)) / (6 * PI))) - 1, $2;
+		printf "%.4e absorption cross section %s\n", ($3 / (-k * ai)) - 1, $3
+	}
+	$1 == "N" {
+		vecpot($2 + 0, $3 + 0, $4 + 0); f = k * ((R[0] * $2) + (R[1] * $3) + (R[2] * $4)); cf = cos(f); sf = sin(f); de = 0; ne = 0; dh = 0; nh = 0;
+		sr = 0; si = 0; for (i = 0; i < 3; i++) {sr += mr[i] * D[i] / rr; si += mi[i] * D[i] / rr}
+		for (i = 0; i < 3; i++) {
+			xr = w * Ai[i]; xi = -w * Ar[i]; de += (($(5 + (2 * i)) - (E[i] * cf) - xr) ^ 2) + (($(6 + (2 * i)) - (E[i] * sf) - xi) ^ 2); ne += (xr * xr) + (xi * xi);
+			if (rr < a) {d = 153 / 3; xr = H[i] * ((12 * cf) - (3 * sf)) / d; xi = H[i] * ((12 * sf) + (3 * cf)) / d}
+			else {g = 4 * PI * rr * rr * rr; xr = (H[i] * cf) + (((3 * sr * D[i] / rr) - mr[i]) / g); xi = (H[i] * sf) + (((3 * si * D[i] / rr) - mi[i]) / g)}
+			dh += (($(11 + (2 * i)) - xr) ^ 2) + (($(12 + (2 * i)) - xi) ^ 2); nh += (xr * xr) + (xi * xi)
+		}
+		printf "%.4e E at r = %.2f a\n%.4e H at r = %.2f a\n", sqrt(de / ne), rr / a, sqrt(dh / nh), rr / a
+	}' "$WORK/mb_pw.txt" | mbchk "mball plane wave (dipole)" 3e-3 11 || status=1
+# (13) 送受の相反 (離散化した後でも成り立つ) : 球、ループの線を囲む環状の芯、両方、分散のある球 (材料 1 種類 / 2 種類)。
+#      1 MHz と、環状の芯の循環 (変位電流) の分も効く 3 GHz
+mbring=$(awk 'BEGIN {PI = 4 * atan2(1, 1); a = 2 * PI * 0.9998 * 10.5 / 24; for (s = -1; s <= 1; s += 2) printf " %.9g %.9g 0.034", 0.02 + (0.015 * cos(a)) - (s * 0.0012 * sin(a)), -0.01 + (0.015 * sin(a)) + (s * 0.0012 * cos(a))}')
+for b in '&' "mrod =$mbring 0.004 0.0025 2 16 2 200 0.1" "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1" 'mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18' "mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1"; do
+	sed "s/^mball.*/$b/; s/^frequency = .*/frequency = 1e6 3e9 1/; /^nearfield/d; s/^farfield = .*/farfield = 18 18/" "$mbf" > "$MR"
+	run mb.peec
+	{ tr -d '\r' < "$WORK/pw.csv" | awk -F, 'NR > 1 {print "V", $2, $3, $4}'; tr -d '\r' < "$WORK/far.csv" | awk -F, '($2 == 50) && ($3 == 20) {print "F", $1, $6, $7}'; } |
+		awk '$1 == "V" {k = $2 + 0; vr[k] = $3; vi[k] = $4}
+		$1 == "F" {k = $2 + 0; s = 1e-7 * 8 * atan2(1, 1) * k; er = $4 / s; ei = -$3 / s; printf "%.4e f=%g Voc=%.6e%+.6ej\n", sqrt(((vr[k] - er) ^ 2) + ((vi[k] - ei) ^ 2)) / sqrt((er * er) + (ei * ei)), k, vr[k], vi[k]}'
+done | mbchk "mrod reciprocity" 1e-7 10 || status=1
+# (14) 環状の芯を通る線 (1 A) : 芯の中の H = I/2πρ (μr によらない)、軸上の E の増分 = -jω (磁束の輪の A)
+#      A = μ0 (μr - 1) I/4π [asinh(ζ/ri) - asinh(ζ/ro)]、ζ = 芯の両端面からの距離
+for b in '' 'mrod = 0 0 -0.012  0 0 -0.002  0.02 0.01  2 24 2  30 0.2'; do
+	{
+		printf 'OpenPEEC 1 0\ntitle = toroid field\nnode = 1 0 0 -4\nnode = 2 1e-4 0 -4\nwire = 0 0 -4 0 0 -0.1 1e-4 5.8e7 8\nwire = 0 0 -0.1 0 0 0.1 1e-4 5.8e7 80\nwire = 0 0 0.1 0 0 4 1e-4 5.8e7 8\n'
+		printf 'wire = 0 0 4 4 0 4 1e-4 5.8e7 1\nwire = 4 0 4 4 0 -4 1e-4 5.8e7 1\nwire = 4 0 -4 1e-4 0 -4 1e-4 5.8e7 1\n%s\n' "$b"
+		printf 'nearfield = 0 0 0.0043 0 0 0.0043 0 0 0\nnearfield = 0.015 0.002 -0.006 0.015 0.002 -0.006 0 0 0\nport = 1 2 50\nfrequency = 1e6 1e6 0\nend\n'
+	} > "$MR"
+	run mb.peec
+	tr -d '\r' < "$WORK/near.csv" | sed 1d
+done | awk -F, 'function ash(x) {return log(x + sqrt((x * x) + 1))}
+	NR == 1 {er = $9; ei = $10}
+	NR == 3 {w = 8e6 * atan2(1, 1); z1 = 0.0063; z2 = 0.0163; g = 1e-7 * (ash(z2 / 0.01) - ash(z2 / 0.02) - ash(z1 / 0.01) + ash(z1 / 0.02)); xr = -w * 6 * g; xi = -w * 29 * g;
+		printf "%.4e E=%.5e%+.5ej\n", sqrt((($9 - er - xr) ^ 2) + (($10 - ei - xi) ^ 2)) / sqrt((xr * xr) + (xi * xi)), $9 - er, $10 - ei}
+	NR == 4 {r2 = (0.015 ^ 2) + (0.002 ^ 2); h = 1 / (8 * atan2(1, 1) * r2); printf "%.4e H=(%.5f %.5f)\n", sqrt((($11 + (0.002 * h)) ^ 2) + (($13 - (0.015 * h)) ^ 2) + ($12 ^ 2) + ($14 ^ 2)) / (h * sqrt(r2)), $11, $13}' |
+	mbchk "mrod toroid field" 3e-3 2 || status=1
+# (15) 場の出力を付けても回路の値は変わらない (解き方が変わる分の丸めだけ)。場の出力はスレッド数によらず、SPICE の出力にも磁性体の分が入る
+mbbad=''
+for b in '&' '&\nmrod = 0.06 0 0 0.07 0 0 0.004 0.0025 2 12 2 200 0.1' 'mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18'; do
+	for t in 1 4 0; do
+		sed "s/^mball.*/$b/" "$mbf" > "$MR"
+		if [ $t = 0 ]; then sed '/^nearfield/d; /^farfield/d; /^planewave/d' "$MR" > "$WORK/mb_a.peec"; cp "$WORK/mb_a.peec" "$MR"; fi
+		(cd "$WORK" && "$PEEC" -n $((t + (t == 0))) mb.peec > /dev/null)
+		tr -d '\r' < "$csv" | sed 1d > "$WORK/mb_z$t.csv"
+		if [ $t != 0 ]; then cat "$csv" "$WORK/near.csv" "$WORK/nearpw.csv" "$WORK/far.csv" "$WORK/farpw.csv" "$WORK/pw.csv" > "$WORK/mb_f$t.csv"; fi
+	done
+	cmp -s "$WORK/mb_f1.csv" "$WORK/mb_f4.csv" || mbbad="$mbbad threads"
+	paste -d, "$WORK/mb_z0.csv" "$WORK/mb_z1.csv" | awk -F, '{d = sqrt((($3 - $10) ^ 2) + (($4 - $11) ^ 2)) / sqrt(($3 ^ 2) + ($4 ^ 2)); if (!(d < 1e-8)) bad = 1} END {exit bad}' || mbbad="$mbbad zin"
+done
+for k in 0 1; do
+	sed "s/^mball.*/mball = 0.02 -0.01 0.03 0.01 3 10/; s/^title/spice = 1\ntitle/" "$mbf" > "$MR"
+	if [ $k = 0 ]; then sed '/^nearfield/d; /^farfield/d; /^planewave/d' "$MR" > "$WORK/mb_a.peec"; cp "$WORK/mb_a.peec" "$MR"; fi
+	run mb.peec
+	grep -v '^\*' "$WORK/peec.cir" | tr -d '\r' | tr '=' ' ' > "$WORK/mb_c$k.txt"
+done
+paste -d' ' "$WORK/mb_c0.txt" "$WORK/mb_c1.txt" | awk '{h = NF / 2; for (i = 1; i <= h; i++) if ($i != $(i+h)) {d = $i - $(i+h); if (d < 0) d = -d; s = ($i + 0 < 0) ? -$i : $i + 0; if (!(d <= 1e-8 * s)) bad = 1}} END {exit bad || (NR < 10)}' || mbbad="$mbbad spice"
+if [ -z "$mbbad" ]; then
+	printf "%-24s -> OK (same Zin and netlist with field output, -n 1 = -n 4)\n" "mball field noop"
+else
+	printf "%-24s -> NG (%s)\n" "mball field noop" "$mbbad" >&2
+	status=1
+fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"
@@ -6341,7 +6448,7 @@ mbg() {
 	(cd "$WORK" && "$PEEC" -n 1 mb.peec > mb.out 2>&1) && mbbad="$mbbad $n"
 	grep -q "\*\*\*.*\(mball\|mrod\).*$2" "$WORK/mb.out" || mbbad="$mbbad $n"
 }
-for o in 'retardation = 1' 'capacitance = 1\nbasis = 1' 'compression = 1' 'groundplane = -3' 'planewave = 0 0 1 1' 'farfield = 4 4' 'nearfield = 0 0 3 0 0 3 0 0 0' \
+for o in 'retardation = 1' 'capacitance = 1\nbasis = 1' 'compression = 1' 'groundplane = -3' \
          'capacitance = 1\ndball = 5 0 0 1 2 4' 'capacitance = 1\ndielectric = 5 0 0 1 0 0 0 1 0 1 4 1 1 1'; do mbg "s/^title/$o\ntitle/" requires; done
 mbg 's/^title/spice = 1\ntitle/; s/^mball = .*/& 0.1/' requires
 mbg 's/^title/spice = 1\ntitle/; s/^mball = .*/& 0 5 1e6/' 'no dispersion with spice'

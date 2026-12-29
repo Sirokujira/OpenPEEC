@@ -809,6 +809,11 @@ int mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 		}
 		free(v);
 	}
+	// 磁性体 : 平面波で磁化した分が枝に作る起電力
+	if ((p->msf != NULL) && msurf_rhs(p, f, w, nw, kw, &b[p->offS])) {
+		printf("%s\n", "*** memory allocation error (planewave + mball / mrod)");
+		return 1;
+	}
 	// basis = 1 : 電荷行 (傾斜関数の試験) の右辺 + <chi_n, E_inc>
 	basis_rhs_planewave(p, kw, w, nw, b);
 	return 0;
@@ -835,6 +840,20 @@ double pw_advance(const peec_t *p)
 			const double d = ((d1 > d2) ? d1 : d2) + dw;
 			if (first || (d > dmax)) dmax = d;
 			first = 0;
+		}
+		// 磁性体が先に磁化すれば、その界はすぐに (準静的) 導体へ届く
+		for (int o = 0; o < p->nmbody; o++) {
+			const dbody_t *b = &p->mbody[o];
+			double d1 = 0, d2 = 0, l = 0, c = 0;
+			for (int i = 0; i < 3; i++) {
+				const double t = (b->kind == DBODY_ROD) ? (b->c2[i] - b->c1[i]) : 0;
+				d1 += rh[i] * b->c1[i];
+				d2 += rh[i] * (b->c1[i] + t);
+				l += t * t;
+				c += rh[i] * t;
+			}
+			const double s = (l > 0) ? sqrt(fmax(0, 1 - (c * c / l))) : 1;
+			dmax = fmax(dmax, fmax(d1, d2) + (s * b->r));
 		}
 	}
 	return dmax / C0;

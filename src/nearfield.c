@@ -490,6 +490,11 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		fprintf(fp_log, "nearfield : H holds the conductor currents only (polarization currents of dball / drod are left out)\n");
 	}
 
+	// 磁性体の磁化の状態 (励振の重みで重ね合わせる)
+	const int nms = (p->msx != NULL) ? msurf_nstate(p) : 0;
+	d_complex_t *mbuf = (d_complex_t *)malloc((size_t)(nms + 1) * sizeof(d_complex_t));
+	if (mbuf == NULL) ret = 1;
+
 	const int np = (int)npt;
 	for (int ifreq = 0; (ret == 0) && (ifreq < p->nfreq); ifreq++) {
 		const double f = freq_at(p, ifreq);
@@ -498,6 +503,7 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		const d_complex_t *cur = exc_mix(p, &p->segi[DIDX(p, ifreq, 0, 0)], p->nseg, cbuf);
 		const d_complex_t *chg = hascharge
 			? exc_mix(p, &p->cellq[QIDX(p, ifreq, 0, 0)], p->ncell, qbuf) : NULL;
+		const d_complex_t *msx = (nms > 0) ? exc_mix(p, &p->msx[(size_t)ifreq * p->nport * nms], nms, mbuf) : NULL;
 		if ((xb != NULL) && dsurf_bound(p, f, chg, NULL, 0, 0, xb)) {
 			ret = 1;
 			break;
@@ -509,6 +515,7 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		for (i = 0; i < np; i++) {
 			nf_point(p, &qi, hascharge ? &qc : NULL, cur, chg, &pts[3 * i], f, kw,
 				&ev[3 * i], &hv[3 * i]);
+			if (msx != NULL) msurf_nf_add(p, msx, 2 * PI * f, &pts[3 * i], &ev[3 * i], &hv[3 * i]);
 			if (xb != NULL) nf_bound(p, &qc, &qp, pan, npan, xb, &pts[3 * i], &ev[3 * i]);
 		}
 		nf_write(fp, f, pts, ev, hv, np);
@@ -532,6 +539,7 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 				nf_point(p, &qi, (chgpw != NULL) ? &qc : NULL, curpw, chgpw, &pts[3 * i],
 					f, kw, &ev[3 * i], &hv[3 * i]);
 				if (xb != NULL) nf_bound(p, &qc, &qp, pan, npan, xb, &pts[3 * i], &ev[3 * i]);
+				if (msx != NULL) msurf_nf_add(p, &p->msxpw[(size_t)ifreq * nms], 2 * PI * f, &pts[3 * i], &ev[3 * i], &hv[3 * i]);
 				nf_incident(w, nw, kinc, &pts[3 * i], &ev[3 * i], &hv[3 * i]);
 			}
 			nf_write(fpw, f, pts, ev, hv, np);
@@ -542,9 +550,10 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		p->nnf, np, p->nfreq, dopw ? " (+ plane-wave total field)" : "");
 	fflush(fp_log);
 
-	if (ret) printf("%s\n", "*** memory allocation error (nearfield + dball / drod)");
+	if (ret) printf("%s\n", "*** memory allocation error (nearfield)");
 	nfq_free(&qp);
 	free(xb);
+	free(mbuf);
 	nfq_free(&qi);
 	nfq_free(&qc);
 	free(pts);
