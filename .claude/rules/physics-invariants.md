@@ -1047,6 +1047,13 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   場を出すときは μr が一定でも `p->msf` の経路 (磁荷が残る) を使い、`msurf_lp()` の終わりで 1 回だけ ΔLp を足す (SPICE 出力は solve() の前)。
   番人は `mball plane wave (dipole)` / `mrod reciprocity` / `mrod toroid field` / `mball field noop`。
 
+- **地板の鏡像は磁性体の外側の量だけに足す** : V・荷重 r・循環 c と、場 (近傍界・放射ベクトル)。S と N は物体の中の作用素なので鏡像を入れない
+  (`body_solve()` に渡す V も鏡像なし。`vg` に別に持って後で足す)。表面電流の鏡像は電流と同じ符号 (gp_sign) と gp_vec、磁荷の鏡像は
+  どれも**同じ符号** (重み |gp_sign|)。電荷 (符号 gp_sign) と逆なので流用しない。反射で頂点の巻き方が反転するので `panel_pot()` に渡す法線は
+  −M n (`image_panel()`)。平行な 2 面では gp_sign に求積の重みが入る。平面波の荷重は反射波も含む波の表で組むので、鏡像は足さない (二重になる)。
+  同じ符号の磁荷が向かい合うので、地板とのすき間には `gap_check()` の下限は要らない (すき間 0 まで連続なことを実測)。
+  番人は `mball ground (series)` / `mrod ground = mirror` / `mrod reciprocity`。
+
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
 `mrod N turns, 2 windings` / `mrod linked cores` / `mrod open wire` / `mball bar/plate/quad` / `mrod subdivided turn` /
