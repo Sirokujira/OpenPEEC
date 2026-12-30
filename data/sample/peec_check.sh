@@ -6347,17 +6347,18 @@ awk 'BEGIN {
 		}
 		printf "%.4e E at r = %.2f a\n%.4e H at r = %.2f a\n", sqrt(de / ne), rr / a, sqrt(dh / nh), rr / a
 	}' "$WORK/mb_pw.txt" | mbchk "mball plane wave (dipole)" 3e-3 11 || status=1
-# (13) 送受の相反 (離散化した後でも成り立つ) : 球、ループの線を囲む環状の芯、両方、分散のある球 (材料 1 種類 / 2 種類)、地板 1 枚・60 度のくさび。
+# (13) 送受の相反 (離散化した後でも成り立つ) : 球、ループの線を囲む環状の芯、両方、分散のある球 (材料 1 種類 / 2 種類)、地板 1 枚・60 度のくさび、球に接する誘電体の基板。
 #      1 MHz と、環状の芯の循環 (変位電流) の分も効く 3 GHz
 mbring=$(awk 'BEGIN {PI = 4 * atan2(1, 1); a = 2 * PI * 0.9998 * 10.5 / 24; for (s = -1; s <= 1; s += 2) printf " %.9g %.9g 0.034", 0.02 + (0.015 * cos(a)) - (s * 0.0012 * sin(a)), -0.01 + (0.015 * sin(a)) + (s * 0.0012 * cos(a))}')
 for b in '&' "mrod =$mbring 0.004 0.0025 2 16 2 200 0.1" "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1" 'mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18' "mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1" \
-         "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1\ngroundplane = 0.015" "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1\ngroundplane = 0.015\ngroundplane = normal 0.8660254037844386 0 -0.5 -0.04"; do
+         "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1\ngroundplane = 0.015" "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1\ngroundplane = 0.015\ngroundplane = normal 0.8660254037844386 0 -0.5 -0.04" \
+         "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1\ncapacitance = 1\ndielectric = -0.01 -0.04 0.015 0.06 0 0 0 0.06 0 0.005 4.4 3 3 1 0.02"; do
 	sed "s/^mball.*/$b/; s/^frequency = .*/frequency = 1e6 3e9 1/; /^nearfield/d; s/^farfield = .*/farfield = 18 18/" "$mbf" > "$MR"
 	run mb.peec
 	{ tr -d '\r' < "$WORK/pw.csv" | awk -F, 'NR > 1 {print "V", $2, $3, $4}'; tr -d '\r' < "$WORK/far.csv" | awk -F, '($2 == 50) && ($3 == 20) {print "F", $1, $6, $7}'; } |
 		awk '$1 == "V" {k = $2 + 0; vr[k] = $3; vi[k] = $4}
 		$1 == "F" {k = $2 + 0; s = 1e-7 * 8 * atan2(1, 1) * k; er = $4 / s; ei = -$3 / s; printf "%.4e f=%g Voc=%.6e%+.6ej\n", sqrt(((vr[k] - er) ^ 2) + ((vi[k] - ei) ^ 2)) / sqrt((er * er) + (ei * ei)), k, vr[k], vi[k]}'
-done | mbchk "mrod reciprocity" 1e-7 14 || status=1
+done | mbchk "mrod reciprocity" 1e-7 16 || status=1
 # (14) 環状の芯を通る線 (1 A) : 芯の中の H = I/2πρ (μr によらない)、軸上の E の増分 = -jω (磁束の輪の A)
 #      A = μ0 (μr - 1) I/4π [asinh(ζ/ri) - asinh(ζ/ro)]、ζ = 芯の両端面からの距離
 for b in '' 'mrod = 0 0 -0.012  0 0 -0.002  0.02 0.01  2 24 2  30 0.2'; do
@@ -6376,7 +6377,7 @@ done | awk -F, 'function ash(x) {return log(x + sqrt((x * x) + 1))}
 	mbchk "mrod toroid field" 3e-3 2 || status=1
 # (15) 場の出力を付けても回路の値は変わらない (解き方が変わる分の丸めだけ)。場の出力はスレッド数によらず、SPICE の出力にも磁性体の分が入る
 mbbad=''
-for b in '&' '&\nmrod = 0.06 0 0 0.07 0 0 0.004 0.0025 2 12 2 200 0.1' 'mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18' '&\ngroundplane = 0.015'; do
+for b in '&' '&\nmrod = 0.06 0 0 0.07 0 0 0.004 0.0025 2 12 2 200 0.1' 'mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18' '&\ngroundplane = 0.015' '&\ncapacitance = 1\ndball = 0.02 -0.01 0.03 0.01 2 12 0.05\ndielectric = -0.01 -0.04 0.015 0.06 0 0 0 0.06 0 0.005 4.4 2 2 1 0.02'; do
 	for t in 1 4 0; do
 		sed "s/^mball.*/$b/" "$mbf" > "$MR"
 		if [ $t = 0 ]; then sed '/^nearfield/d; /^farfield/d; /^planewave/d' "$MR" > "$WORK/mb_a.peec"; cp "$WORK/mb_a.peec" "$MR"; fi
@@ -6491,6 +6492,71 @@ done | awk '
 			printf "%.4e %s d=%.4e\n", (e > 0) ? sqrt(d / e) : 1, tag[i], sqrt(e)
 		}
 	}' | mbchk "mrod ground = mirror" 2e-4 10 || status=1
+# (18) 誘電率と透磁率の両方を持つ球 (mball_diel.peec) : 電気双極子 + 磁気双極子。ε = μ なら後方散乱は 0
+for c in '10 0.3 10 0.3' '10 0.3 4 0.1'; do
+	set -- $c
+	sed "s/^mball = .*/mball = 0.02 -0.01 0.03 0.01 5 $3 $4/; s/^dball = .*/dball = 0.02 -0.01 0.03 0.01 8 $1 $2/" "$SRC/mball_diel.peec" > "$MR"
+	run mb.peec
+	echo "P $c"
+	grep 'sigma_ext =' "$log" | tr -d ',' | awk '{for (i = 1; i < NF; i++) {if ($i == "sigma_scat") s = $(i+2); if ($i == "sigma_ext") e = $(i+2)} print "S", s, e}'
+	tr -d '\r' < "$WORK/farpw.csv" | awk -F, '($2 == 50) && ($3 == 20) {print "B", $6, $7} ($2 == 130) && ($3 == 200) {print "F", $6, $7}'
+	tr -d '\r' < "$WORK/nearpw.csv" | awk -F, 'NR == 2 {$1 = "N"; print}'
+done | awk '
+	BEGIN {
+		PI = 4 * atan2(1, 1); w = 2e6 * PI; k = w / 299792458; mu0 = 4e-7 * PI; eta = mu0 * 299792458; v = 4 * PI * 1e-6;
+		th = 50 * PI / 180; ph = 20 * PI / 180; R[0] = sin(th) * cos(ph); R[1] = sin(th) * sin(ph); R[2] = cos(th); E[0] = -sin(ph); E[1] = cos(ph); E[2] = 0;
+		for (i = 0; i < 3; i++) {p = (i + 1) % 3; q = (i + 2) % 3; H[i] = -((R[p] * E[q]) - (R[q] * E[p])) / eta}
+	}
+	# 4π a^3 (x - 1)/(x + 2)、x = e (1 - j t) -> CR + j CI
+	function clm(e, t,   a, b, c, d) {b = -e * t; a = e - 1; c = e + 2; d = (c * c) + (b * b); CR = v * ((a * c) + (b * b)) / d; CI = v * ((b * c) - (a * b)) / d}
+	$1 == "P" {clm($2, $3); er = CR; ei = CI; clm($4, $5); mr = CR; mi = CI; g = k * k / (4 * PI); fw = g * sqrt(((er + mr) ^ 2) + ((ei + mi) ^ 2)); bw = g * sqrt(((er - mr) ^ 2) + ((ei - mi) ^ 2))}
+	$1 == "S" {
+		printf "%.4e scattering cross section\n", ($2 / ((k ^ 4) * ((er ^ 2) + (ei ^ 2) + (mr ^ 2) + (mi ^ 2)) / (6 * PI))) - 1;
+		printf "%.4e extinction cross section\n", ($3 / (-k * (ei + mi))) - 1
+	}
+	$1 == "B" {printf "%.4e backward %.4e\n", (sqrt(($2 ^ 2) + ($3 ^ 2)) - bw) / fw, sqrt(($2 ^ 2) + ($3 ^ 2))}
+	$1 == "F" {printf "%.4e forward %.4e\n", (sqrt(($2 ^ 2) + ($3 ^ 2)) / fw) - 1, sqrt(($2 ^ 2) + ($3 ^ 2))}
+	$1 == "N" {
+		D[0] = $2 - 0.02; D[1] = $3 + 0.01; D[2] = $4 - 0.03; r = sqrt((D[0] ^ 2) + (D[1] ^ 2) + (D[2] ^ 2)); for (i = 0; i < 3; i++) D[i] /= r;
+		f = k * ((R[0] * 0.02) - (R[1] * 0.01) + (R[2] * 0.03)); c = cos(f); s = sin(f); f = k * ((R[0] * $2) + (R[1] * $3) + (R[2] * $4)); cf = cos(f); sf = sin(f);
+		qr = (er * c) - (ei * s); qi = (er * s) + (ei * c); nr = (mr * c) - (mi * s); ni = (mr * s) + (mi * c); g = 4 * PI * r * r * r; de = ne = dh = nh = 0;
+		ue = (E[0] * D[0]) + (E[1] * D[1]) + (E[2] * D[2]); uh = (H[0] * D[0]) + (H[1] * D[1]) + (H[2] * D[2]);
+		for (i = 0; i < 3; i++) {
+			p = (i + 1) % 3; q = (i + 2) % 3; x = ((3 * ue * D[i]) - E[i]) / g; y = w * mu0 * ((H[p] * D[q]) - (H[q] * D[p])) / (4 * PI * r * r); z = ((3 * uh * D[i]) - H[i]) / g;
+			de += (($(5 + (2 * i)) - (E[i] * cf) - (x * qr) - (y * ni)) ^ 2) + (($(6 + (2 * i)) - (E[i] * sf) - (x * qi) + (y * nr)) ^ 2); ne += (x * x) * ((qr * qr) + (qi * qi));
+			dh += (($(11 + (2 * i)) - (H[i] * cf) - (z * nr)) ^ 2) + (($(12 + (2 * i)) - (H[i] * sf) - (z * ni)) ^ 2); nh += (z * z) * ((nr * nr) + (ni * ni))
+		}
+		printf "%.4e near E\n%.4e near H\n", sqrt(de / ne), sqrt(dh / nh)
+	}' | mbchk "ball eps + mu (dipoles)" 5e-3 12 || status=1
+# (19) 環状の芯を通る誘電体の角棒 (εr = 1e6、分極電流だけが芯を貫く) + 導体の帰路 : ΔL = μ0 (μr - 1) h ln(ro/ri)/2π
+for b in '' 'mrod = 0 0 0.03 0 0 0.05 0.04 0.02 3 24 3 200'; do
+	{
+		printf 'OpenPEEC 1 0\ntitle = brick through a core\ncapacitance = 1\ndielectric = -0.005 -0.005 0 0.01 0 0 0 0.01 0 0.08 1e6 2 2 8\nnode = 1 1 0 0.0401\nnode = 2 1 0 0.0399\n'
+		printf 'wire = 0 0 0.08 0 0 0.6 1e-3 5.8e7 4\nwire = 0 0 0.6 1 0 0.6 1e-3 5.8e7 2\nwire = 1 0 0.6 1 0 0.0401 1e-3 5.8e7 2\nwire = 1 0 0.0399 1 0 -0.52 1e-3 5.8e7 2\nwire = 1 0 -0.52 0 0 -0.52 1e-3 5.8e7 2\nwire = 0 0 -0.52 0 0 0 1e-3 5.8e7 4\n%s\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n' "$b"
+	} > "$MR"
+	mbz x
+done | awk '{r[NR] = $2; x[NR] = $3} END {e = 4e-7 * 199 * 0.02 * log(2) / 2; y = (x[2] - x[1]) / (8e5 * atan2(1, 1)); printf "%.4e %.6e %.6e\n", (y / e) - 1, y, e}' | mbchk "mrod brick through core" 5e-3 1 || status=1
+# (20) ネットリスト : L・K は磁性体だけ、C は誘電体だけの回路と一致する
+mbbad=''
+for k in 0 1 2; do
+	b="mball = 0.02 -0.01 0.03 0.01 3 10\ndball = 0.02 -0.01 0.03 0.01 3 12"
+	if [ $k = 1 ]; then b="${b%%\\n*}"; fi
+	if [ $k = 2 ]; then b="${b##*\\n}"; fi
+	sed "s/^mball.*/$b/; s/^title/spice = 1\ncapacitance = 1\ntitle/; /^nearfield/d; /^farfield/d; /^planewave/d" "$mbf" > "$MR"
+	run mb.peec
+	tr -d '\r' < "$WORK/peec.cir" | grep '^[LK]' > "$WORK/mb_l$k.txt"
+	tr -d '\r' < "$WORK/peec.cir" | grep '^C' > "$WORK/mb_c$k.txt"
+	[ -s "$WORK/mb_l$k.txt" ] && [ -s "$WORK/mb_c$k.txt" ] || mbbad="$mbbad empty$k"
+done
+cmp -s "$WORK/mb_l0.txt" "$WORK/mb_l1.txt" || mbbad="$mbbad L"
+cmp -s "$WORK/mb_c0.txt" "$WORK/mb_c2.txt" || mbbad="$mbbad C"
+if cmp -s "$WORK/mb_l0.txt" "$WORK/mb_l2.txt" || cmp -s "$WORK/mb_c0.txt" "$WORK/mb_c1.txt"; then mbbad="$mbbad no-effect"; fi
+if [ -z "$mbbad" ]; then
+	printf "%-24s -> OK (L, K = magnetic only, C = dielectric only)\n" "mball + dball netlist"
+else
+	printf "%-24s -> NG (%s)\n" "mball + dball netlist" "$mbbad" >&2
+	status=1
+fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"
@@ -6540,8 +6606,7 @@ mbg() {
 	(cd "$WORK" && "$PEEC" -n 1 mb.peec > mb.out 2>&1) && mbbad="$mbbad $n"
 	grep -q "\*\*\*.*\(mball\|mrod\).*$2" "$WORK/mb.out" || mbbad="$mbbad $n"
 }
-for o in 'retardation = 1' 'capacitance = 1\nbasis = 1' 'compression = 1' \
-         'capacitance = 1\ndball = 5 0 0 1 2 4' 'capacitance = 1\ndielectric = 5 0 0 1 0 0 0 1 0 1 4 1 1 1'; do mbg "s/^title/$o\ntitle/" requires; done
+for o in 'retardation = 1' 'capacitance = 1\nbasis = 1' 'compression = 1'; do mbg "s/^title/$o\ntitle/" requires; done
 mbg 's/^title/spice = 1\ntitle/; s/^mball = .*/& 0.1/' requires
 mbg 's/^title/spice = 1\ntitle/; s/^mball = .*/& 0 5 1e6/' 'no dispersion with spice'
 mbg 's/^mball = .*/& 0 5/'
@@ -6566,6 +6631,8 @@ mbg 's/^mball = .*/&\nplate = 4 -2 -2 0 4 0 0 0 4 1e-3 5.8e7 1 1\nmrod = 3.5 0.5
 mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 2 12 2 10\nmrod = 0 0 -0.999 0 0 1 0.9 0 4 12 2 10/' '#1 : 2 axial divisions .* use 4 or more'
 mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 4 12 2 10\nmrod = 0 0 -0.999 0 0 1 0.9 0 3 12 2 10/' '#2 : 3 axial divisions .* use 4 or more'
 mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 4 12 2 10\nmrod = 0 0 -0.99995 0 0 1 0.9 0 4 12 2 10/' 'too narrow'
+# 誘電体ブリックと重なる (接するのはよい : (13) の相反)
+mbg 's/^title/capacitance = 1\ndielectric = 0.99 -0.5 -0.5 1 0 0 0 1 0 1 4 1 1 1\ntitle/' 'overlaps a dielectric brick'
 # 地板の裏へはみ出す (1 枚 / 平行な 2 枚目)
 mbg 's/^title/groundplane = -0.9\ntitle/' 'behind a ground plane'
 mbg 's/^title/groundplane = -3\ngroundplane = 0.9\ntitle/' 'behind a ground plane'

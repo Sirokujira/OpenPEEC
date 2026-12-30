@@ -1165,8 +1165,15 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 		printf("%s\n", "*** mball / mrod : a body inside another one is not supported");
 		goto done;
 	}
+	// 誘電体ブリックのセルは太いので、導体用の判定 (厚さの分だけ膨らませる) でなく元の形で見る。接するのはよい
+	const int ob = brick_overlap(p, p->mbody, nb);
+	if (ob >= 0) {
+		printf("*** mball / mrod #%d overlaps a dielectric brick\n", ob + 1);
+		goto done;
+	}
 	for (int j = 0; j < ns; j++) {
 		int nj = 0;
+		if (p->seg[j].diel) continue;
 		const int o = surf_touch(m, &p->seg[j], -1, &nj);
 		if (o >= 0) {
 			printf("*** mball / mrod #%d touches or contains a conductor (segment %d-%d)\n", o + 1, p->seg[j].n1, p->seg[j].n2);

@@ -588,6 +588,7 @@ void dsurf_free(struct dsurf_t *d);
 struct dsurf_t *surf_mesh(const peec_t *p, const dbody_t *body, int nb, const char *key);
 const seg_t *surf_panels(const struct dsurf_t *d, const int **first);
 int  surf_nested(const struct dsurf_t *d);
+int  brick_overlap(const peec_t *p, const dbody_t *body, int nb);
 int  surf_touch(const struct dsurf_t *d, const seg_t *s, int skip, int *near);
 double solid_angle(const seg_t *s, const double *r);
 double rod_frame(const dbody_t *b, double *t, double *u, double *w);
