@@ -331,6 +331,7 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 	int    nline = 0;
 	char   strline[MAXLINE], strkey[MAXLINE], strsave[MAXLINE];
 	char   *token[MAXTOKEN + 1];
+	int    inprism = 0;              // 1 = 最後の磁性体が mprism (mpath の行を受け取る)
 	char   eqstr[] = "=", nostr[] = "";
 	const char sep[] = " \t";
 	const char errfmt2[] = "*** invalid %s data\n";
@@ -1042,31 +1043,45 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			}
 			p->ndbody++;
 		}
-		else if (!strcmp(strkey, "mball") || !strcmp(strkey, "mrod")) {
+		else if (!strcmp(strkey, "mball") || !strcmp(strkey, "mrod") || !strcmp(strkey, "mprism")) {
 			// mball = cx cy cz 半径 分割  μr [tanδμ [μ_inf 分散]]   (分散の書式は dielectric と同じ。Debye と Lorentz だけ)
 			// mrod  = x1 y1 z1 x2 y2 z2 半径 内半径 分割(軸 周 端面)  μr [tanδμ [μ_inf 分散]]   (内半径 > 0 = 環状の芯)
-			const int ball = !strcmp(strkey, "mball");
+			// mprism = x0 y0 z0 ux uy uz vx vy vz 厚さ 辺長  μr [tanδμ [μ_inf 分散]]   (外形は続く mpath の行。u x v の向きへ押し出す)
+			const int ball = !strcmp(strkey, "mball"), prism = !strcmp(strkey, "mprism");
 			const int it = ball ? 7 : 13;          // μr の位置
 			APPEND(p->mbody, p->nmbody, cmb, dbody_t);
 			dbody_t *b = &p->mbody[p->nmbody];
 			memset(b, 0, sizeof(dbody_t));
 			if (ntoken <= it) err = 1;
 			else {
-				b->kind = ball ? DBODY_BALL : DBODY_ROD;
+				b->kind = ball ? DBODY_BALL : prism ? DBODY_PRISM : DBODY_ROD;
 				b->grade = !ball;
 				for (int k = 0; k < 3; k++) {
 					b->c1[k] = num(strkey, token[2 + k], &err);
-					if (!ball) b->c2[k] = num(strkey, token[5 + k], &err);
+					if (!ball && !prism) b->c2[k] = num(strkey, token[5 + k], &err);
 				}
-				b->r = num(strkey, token[ball ? 5 : 8], &err);
-				if (!ball) b->ri = num(strkey, token[9], &err);
-				for (int k = 0; k < (ball ? 1 : 3); k++) b->n[k] = count(strkey, token[(ball ? 6 : 10) + k], &err);
+				if (prism) {
+					double l[2], uv = 0;
+					for (int k = 0; k < 6; k++) b->ax[k / 3][k % 3] = num(strkey, token[5 + k], &err);
+					for (int m = 0; m < 2; m++) l[m] = sqrt((b->ax[m][0] * b->ax[m][0]) + (b->ax[m][1] * b->ax[m][1]) + (b->ax[m][2] * b->ax[m][2]));
+					for (int k = 0; k < 3; k++) uv += b->ax[0][k] * b->ax[1][k];
+					if (!(l[0] > 0) || !(l[1] > 0) || (fabs(uv) > 1e-9 * l[0] * l[1])) err = 1;
+					for (int k = 0; !err && (k < 6); k++) b->ax[k / 3][k % 3] /= l[k / 3];
+					for (int k = 0; k < 3; k++) b->ax[2][k] = (b->ax[0][(k + 1) % 3] * b->ax[1][(k + 2) % 3]) - (b->ax[0][(k + 2) % 3] * b->ax[1][(k + 1) % 3]);
+					b->thick = num(strkey, token[11], &err);
+					b->h = num(strkey, token[12], &err);
+					if ((b->thick <= 0) || (b->h <= 0)) err = 1;
+					b->r = b->n[0] = 1;        // 半径は prism_check() が外形から決める
+				}
+				else b->r = num(strkey, token[ball ? 5 : 8], &err);
+				if (!ball && !prism) b->ri = num(strkey, token[9], &err);
+				for (int k = 0; !prism && (k < (ball ? 1 : 3)); k++) b->n[k] = count(strkey, token[(ball ? 6 : 10) + k], &err);
 				const int tab = !strcmp(token[it], "table");
 				b->mat.epsr = tab ? 2 : num(strkey, token[it], &err);
 				b->mat.tand = (!tab && (ntoken > it + 1)) ? num(strkey, token[it + 1], &err) : 0;
 				if ((b->r <= 0) || (b->ri < 0) || (b->ri >= b->r) || (b->mat.epsr < 1) || (b->mat.epsr > 1e6) || (b->mat.tand < 0)) err = 1;
 				if ((b->n[0] < 1) || (b->n[0] > 1000)) err = 1;
-				if (!ball && ((b->n[1] < 6) || (b->n[1] > 1000) || (b->n[2] < 1) || (b->n[2] > 1000)
+				if (!ball && !prism && ((b->n[1] < 6) || (b->n[1] > 1000) || (b->n[2] < 1) || (b->n[2] > 1000)
 				 || ((b->c1[0] == b->c2[0]) && (b->c1[1] == b->c2[1]) && (b->c1[2] == b->c2[2])))) err = 1;
 				if (tab) {
 					// table ファイル [Hz|kHz|MHz|GHz] : 透磁率の表
@@ -1102,7 +1117,59 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 			// μr = 1 で損失も無ければ空気と同じ (物体を作らない)。χ が 1e-8 以下は丸めと区別できない (N/χ に V が埋もれる)
-			if ((b->mat.epsr - 1 > 1e-8) || (b->mat.tand > 1e-8)) p->nmbody++;
+			// mprism は外形の行を受け取るために残し、読み終えてから捨てる
+			if (prism || (b->mat.epsr - 1 > 1e-8) || (b->mat.tand > 1e-8)) p->nmbody++;
+			inprism = prism;
+		}
+		else if (!strcmp(strkey, "mpath")) {
+			// mpath = line u v [u v ...]  /  arc 中心u 中心v 半径 角1 角2 分割   (直前の mprism の外形に点を足す。終点と始点は自動で結ぶ)
+			const int line = (ntoken > 2) && !strcmp(token[2], "line"), arc = (ntoken > 2) && !strcmp(token[2], "arc");
+			if (!inprism) {
+				printf("%s\n", "*** mpath must follow an mprism line");
+				return 1;
+			}
+			dbody_t *b = &p->mbody[p->nmbody - 1];
+			int m = 0;
+			double a[5] = {0, 0, 0, 0, 0};
+			if (line && (ntoken >= 5) && (ntoken % 2 == 1)) m = (ntoken - 3) / 2;
+			else if (arc && (ntoken == 9)) {
+				for (int k = 0; k < 5; k++) a[k] = num(strkey, token[3 + k], &err);
+				m = count(strkey, token[8], &err);
+				if ((a[2] <= 0) || (a[3] == a[4]) || (fabs(a[4] - a[3]) > 360) || (fabs(a[4] - a[3]) >= 120.0 * m)) err = 1;
+				m++;
+			}
+			else err = 1;
+			if (!err && (b->npoly + m > 2000)) {
+				printf("%s\n", "*** mpath : more than 2000 points");
+				return 1;
+			}
+			double *q = err ? NULL : (double *)realloc(b->poly, (size_t)2 * (b->npoly + m) * sizeof(double));
+			if (!err && (q == NULL)) {
+				printf("%s\n", "*** memory allocation error (mpath)");
+				return 1;
+			}
+			if (!err) b->poly = q;
+			for (int k = 0; !err && (k < m); k++) {
+				q = &b->poly[2 * (b->npoly + k)];
+				if (line) {
+					q[0] = num(strkey, token[3 + (2 * k)], &err);
+					q[1] = num(strkey, token[4 + (2 * k)], &err);
+					continue;
+				}
+				// 両端は円弧の上 (空隙の幅やほかの辺とのつながりが変わらない)。途中の点を少し外に置いて、扇形の面積を円弧と同じにする
+				// (外の点の半径の比 x : (n - 2) x² + 2 x = n d/sin d、1 周なら全部の点で x² = d/sin d)
+				const int n = m - 1, full = (fabs(a[4] - a[3]) >= 360);
+				const double d = (a[4] - a[3]) / n * PI / 180, e = d / sin(d), t = (a[3] * PI / 180) + (d * k);
+				const double x = full ? sqrt(e) : (n == 2) ? e : ((sqrt(1 + ((n - 2) * (n * e))) - 1) / (n - 2));
+				const double r = a[2] * ((!full && ((k == 0) || (k == n))) ? 1 : x);
+				q[0] = a[0] + (r * cos(t));
+				q[1] = a[1] + (r * sin(t));
+			}
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+			b->npoly += m;
 		}
 		else if (!strcmp(strkey, "quad")) {
 			// quad = x1 y1 z1  x2 y2 z2  x3 y3 z3  x4 y4 z4  厚さ 導電率 分割a 分割b [分割t]
@@ -1741,6 +1808,26 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			return 1;
 		}
 	}
+	for (int b = 0; b < p->nmbody; b++) {
+		const char *why = (p->mbody[b].kind == DBODY_PRISM) ? prism_check(&p->mbody[b]) : NULL;
+		if (why == NULL) continue;
+		printf("*** mprism (body #%d) : %s\n", b + 1, why);
+		return 1;
+	}
+	for (int b = 0, n = p->nmbody; b < n; b++) {
+		dbody_t *e = &p->mbody[b];
+		if (b == 0) p->nmbody = 0;
+		// μr = 1 で損失も無ければ空気と同じ
+		if ((e->kind == DBODY_PRISM) && (e->mat.epsr - 1 <= 1e-8) && (e->mat.tand <= 1e-8)) {
+			free(e->tab);
+			free(e->poly);
+			e->tab = e->poly = NULL;
+			continue;
+		}
+		const dbody_t t = *e;
+		if (b != p->nmbody) e->tab = e->poly = NULL;
+		p->mbody[p->nmbody++] = t;
+	}
 	// 磁性体 (msurf.c) は準静的な密行列の Lp に足すだけなので、検証した組み合わせ以外は断る
 	if (p->nmbody > 0) {
 		const char *why = NULL;
@@ -1752,7 +1839,7 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			if ((p->mbody[b].mat.tand > 0) || (p->mbody[b].mat.npole > 0) || (p->mbody[b].nt > 0)) why = "tan(delta) = 0 and no dispersion with spice = 1";
 		}
 		if (why != NULL) {
-			printf("*** mball / mrod requires %s\n", why);
+			printf("*** mball / mrod / mprism requires %s\n", why);
 			return 1;
 		}
 		// 透磁率の表は外挿しない (端の丸めは許す)
@@ -1761,7 +1848,7 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			for (int k = 0; (e->nt > 0) && (k < p->nfreq); k++) {
 				const double f = freq_at(p, k);
 				if ((f >= e->tab[0] * (1 - 1e-9)) && (f <= e->tab[3 * (e->nt - 1)] * (1 + 1e-9))) continue;
-				printf("*** mball / mrod #%d : %g Hz is outside the permeability table (%g - %g Hz)\n", b + 1, f, e->tab[0], e->tab[3 * (e->nt - 1)]);
+				printf("*** mball / mrod / mprism #%d : %g Hz is outside the permeability table (%g - %g Hz)\n", b + 1, f, e->tab[0], e->tab[3 * (e->nt - 1)]);
 				return 1;
 			}
 		}
@@ -1851,7 +1938,10 @@ void peec_free(peec_t *p)
 	free(p->diel);
 	free(p->dbody);
 	dsurf_free(p->dsf);
-	for (int b = 0; b < p->nmbody; b++) free(p->mbody[b].tab);
+	for (int b = 0; b < p->nmbody; b++) {
+		free(p->mbody[b].tab);
+		free(p->mbody[b].poly);
+	}
 	free(p->mbody);
 	free(p->msx);
 	free(p->msxpw);

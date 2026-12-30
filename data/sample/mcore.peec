@@ -1,0 +1,20 @@
+OpenPEEC 1 0
+# E 形の芯 (10 x 16 mm、脚 3 / 4 / 3 mm、溝の深さ 7 mm、厚さ 3 mm、μr = 1000) の中央の脚を囲む 1 巻き
+# 芯は多角形の押し出し (mprism) で、外形を mpath の点で書く。環を切った空隙付きの芯も同じ書き方 (mpath = arc ...)
+# 磁性体による L の増分を、別に作った体積積分方程式の解 (tools/vie_core.py、立方体セルを 4 / 6 / 8 個/mm にして外挿) と比べる。
+#   E 形 μr = 10 : 7.216e-9 H、1000 : 2.726e-8 H、  空隙 2 mm の C 形 μr = 10 : 4.441e-9 H、1000 : 3.348e-8 H (peec_check.sh の "mprism C / E cores"、許容 1.5e-2)
+# ほかに、小さい立方体の分極率 (μr -> ∞ で、完全導体の立方体の電気的な分極率の文献値 3.6442 V と同じ) と、狭い空隙の環の磁気回路の式を確かめる
+title = E core with one turn on the centre leg
+node = 1 6e-3 8.005e-3 -2e-3
+node = 2 6e-3 7.995e-3 -2e-3
+wire = 6e-3 8.005e-3 -2e-3  6e-3 12e-3 -2e-3  1e-5 5.8e7 6
+wire = 6e-3 12e-3 -2e-3  6e-3 12e-3 5e-3  1e-5 5.8e7 6
+wire = 6e-3 12e-3 5e-3  6e-3 4e-3 5e-3  1e-5 5.8e7 6
+wire = 6e-3 4e-3 5e-3  6e-3 4e-3 -2e-3  1e-5 5.8e7 6
+wire = 6e-3 4e-3 -2e-3  6e-3 7.995e-3 -2e-3  1e-5 5.8e7 6
+mprism = 0 0 0  1 0 0  0 1 0  3e-3 1e-3  1000
+mpath = line 0 0  10e-3 0  10e-3 3e-3  3e-3 3e-3  3e-3 6e-3  10e-3 6e-3
+mpath = line 10e-3 10e-3  3e-3 10e-3  3e-3 13e-3  10e-3 13e-3  10e-3 16e-3  0 16e-3
+port = 1 2 50
+frequency = 1e6 1e6 0
+end

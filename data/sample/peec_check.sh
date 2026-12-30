@@ -5946,7 +5946,7 @@ else
 	status=1
 fi
 
-echo "--- linear magnetic bodies (mball / mrod)"
+echo "--- linear magnetic bodies (mball / mrod / mprism)"
 # 期待値はすべて閉形式か級数 (mball.peec の先頭コメント (1) - (11))
 cp "$SRC/mball.peec" "$WORK/"
 MR="$WORK/mb.peec"
@@ -6350,15 +6350,18 @@ awk 'BEGIN {
 # (13) 送受の相反 (離散化した後でも成り立つ) : 球、ループの線を囲む環状の芯、両方、分散のある球 (材料 1 種類 / 2 種類)、地板 1 枚・60 度のくさび、球に接する誘電体の基板。
 #      1 MHz と、環状の芯の循環 (変位電流) の分も効く 3 GHz
 mbring=$(awk 'BEGIN {PI = 4 * atan2(1, 1); a = 2 * PI * 0.9998 * 10.5 / 24; for (s = -1; s <= 1; s += 2) printf " %.9g %.9g 0.034", 0.02 + (0.015 * cos(a)) - (s * 0.0012 * sin(a)), -0.01 + (0.015 * sin(a)) + (s * 0.0012 * cos(a))}')
+# mbcore : ループの線の近くに置いた、分散のある U 形の芯 (mprism)
+mbcore='mprism = 0.02 -0.01 0.02 1 0 0 0 1 0 0.008 0.004 20 0 2 5e5 18\nmpath = line -0.01 -0.008 0.01 -0.008 0.01 0.008 0.004 0.008 0.004 -0.002 -0.004 -0.002 -0.004 0.008 -0.01 0.008'
 for b in '&' "mrod =$mbring 0.004 0.0025 2 16 2 200 0.1" "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1" 'mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18' "mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1" \
          "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1\ngroundplane = 0.015" "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1\ngroundplane = 0.015\ngroundplane = normal 0.8660254037844386 0 -0.5 -0.04" \
-         "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1\ncapacitance = 1\ndielectric = -0.01 -0.04 0.015 0.06 0 0 0 0.06 0 0.005 4.4 3 3 1 0.02"; do
+         "&\nmrod =$mbring 0.004 0.0025 2 16 2 200 0.1\ncapacitance = 1\ndielectric = -0.01 -0.04 0.015 0.06 0 0 0 0.06 0 0.005 4.4 3 3 1 0.02" \
+         "$mbcore" "$mbcore\ngroundplane = 0.015\ngroundplane = normal 0.8660254037844386 0 -0.5 -0.04"; do
 	sed "s/^mball.*/$b/; s/^frequency = .*/frequency = 1e6 3e9 1/; /^nearfield/d; s/^farfield = .*/farfield = 18 18/" "$mbf" > "$MR"
 	run mb.peec
 	{ tr -d '\r' < "$WORK/pw.csv" | awk -F, 'NR > 1 {print "V", $2, $3, $4}'; tr -d '\r' < "$WORK/far.csv" | awk -F, '($2 == 50) && ($3 == 20) {print "F", $1, $6, $7}'; } |
 		awk '$1 == "V" {k = $2 + 0; vr[k] = $3; vi[k] = $4}
 		$1 == "F" {k = $2 + 0; s = 1e-7 * 8 * atan2(1, 1) * k; er = $4 / s; ei = -$3 / s; printf "%.4e f=%g Voc=%.6e%+.6ej\n", sqrt(((vr[k] - er) ^ 2) + ((vi[k] - ei) ^ 2)) / sqrt((er * er) + (ei * ei)), k, vr[k], vi[k]}'
-done | mbchk "mrod reciprocity" 1e-7 16 || status=1
+done | mbchk "mrod reciprocity" 1e-7 20 || status=1
 # (14) 環状の芯を通る線 (1 A) : 芯の中の H = I/2πρ (μr によらない)、軸上の E の増分 = -jω (磁束の輪の A)
 #      A = μ0 (μr - 1) I/4π [asinh(ζ/ri) - asinh(ζ/ro)]、ζ = 芯の両端面からの距離
 for b in '' 'mrod = 0 0 -0.012  0 0 -0.002  0.02 0.01  2 24 2  30 0.2'; do
@@ -6377,7 +6380,7 @@ done | awk -F, 'function ash(x) {return log(x + sqrt((x * x) + 1))}
 	mbchk "mrod toroid field" 3e-3 2 || status=1
 # (15) 場の出力を付けても回路の値は変わらない (解き方が変わる分の丸めだけ)。場の出力はスレッド数によらず、SPICE の出力にも磁性体の分が入る
 mbbad=''
-for b in '&' '&\nmrod = 0.06 0 0 0.07 0 0 0.004 0.0025 2 12 2 200 0.1' 'mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18' '&\ngroundplane = 0.015' '&\ncapacitance = 1\ndball = 0.02 -0.01 0.03 0.01 2 12 0.05\ndielectric = -0.01 -0.04 0.015 0.06 0 0 0 0.06 0 0.005 4.4 2 2 1 0.02'; do
+for b in '&' '&\nmrod = 0.06 0 0 0.07 0 0 0.004 0.0025 2 12 2 200 0.1' 'mball = 0.02 -0.01 0.03 0.01 3 20 0 2 5e5 18' '&\ngroundplane = 0.015' '&\ncapacitance = 1\ndball = 0.02 -0.01 0.03 0.01 2 12 0.05\ndielectric = -0.01 -0.04 0.015 0.06 0 0 0 0.06 0 0.005 4.4 2 2 1 0.02' "$mbcore"; do
 	for t in 1 4 0; do
 		sed "s/^mball.*/$b/" "$mbf" > "$MR"
 		if [ $t = 0 ]; then sed '/^nearfield/d; /^farfield/d; /^planewave/d' "$MR" > "$WORK/mb_a.peec"; cp "$WORK/mb_a.peec" "$MR"; fi
@@ -6557,6 +6560,58 @@ else
 	printf "%-24s -> NG (%s)\n" "mball + dball netlist" "$mbbad" >&2
 	status=1
 fi
+# (21) 空隙付きの C 形と E 形の芯 (mcore.peec) : 独立な体積積分方程式 (tools/vie_core.py) の ΔL
+mcp='0 0 0.012 0 0.012 0.005 0.009 0.005 0.009 0.003 0.003 0.003 0.003 0.009 0.009 0.009 0.009 0.007 0.012 0.007 0.012 0.012 0 0.012'
+for c in E C; do
+	for m in 0 10 1000; do
+		if [ $c = E ]; then sed 's/^mprism = \(.*\) 1000$/mprism = \1 '"$m/" "$SRC/mcore.peec" > "$WORK/mb_a.peec"
+		else
+			sed "/^wire/d; /^mpath/d; /^node/d; s/^mprism = \(.*\) 1000\$/mprism = \1 $m\nmpath = line $mcp/" "$SRC/mcore.peec" | sed '/^end/d' > "$WORK/mb_a.peec"
+			awk 'BEGIN {n = split("6 6 1.505 6 6 8 -4 6 8 -4 6 -5 6 6 -5 6 6 1.495", x, " "); for (i = 1; i + 5 <= n; i += 3) printf "wire = %ge-3 %ge-3 %ge-3 %ge-3 %ge-3 %ge-3 1e-5 5.8e7 6\n", x[i], x[i+1], x[i+2], x[i+3], x[i+4], x[i+5];
+				print "node = 1 6e-3 6e-3 1.505e-3\nnode = 2 6e-3 6e-3 1.495e-3\nend"}' >> "$WORK/mb_a.peec"
+		fi
+		if [ $m = 0 ]; then sed '/^mprism/d; /^mpath/d' "$WORK/mb_a.peec" > "$MR"; else cp "$WORK/mb_a.peec" "$MR"; fi
+		mbz $c
+	done
+done | awk 'BEGIN {split("7.216e-9 2.726e-8 4.441e-9 3.348e-8", e, " ")} {k = (NR - 1) % 3; if (k == 0) a = $3; else {n++; y = ($3 - a) / (8e6 * atan2(1, 1)); printf "%.4e %s %.5e %.5e\n", (y / e[n]) - 1, $1, y, e[n]}}' |
+	mbchk "mprism C / E cores" 1.5e-2 4 || status=1
+# (22) 小さい立方体 (辺 10 mm、μr = 1e6) の分極率 α = m/(H V) : 完全導体の立方体の電気的な分極率 3.6442 (文献値)。面に垂直・対角の向き
+#      辺の数の少ない円柱 (半径 5 mm、12 角) は、同じ角柱になる mrod と比べる (円弧の面積の補正。1 周 / 半周 2 本)
+for c in '0 0 1 c' '55 30 2 c' '90 0 2 r' '90 0 2 1' '90 0 2 2'; do
+	set -- $c
+	mbh='mprism = 0 0 0 1 0 0 0 1 0 0.01 0.00125 1e6'
+	case $4 in
+	c) mbh='mprism = 0 0 0 1 0 0 0 1 0 0.01 0.00125 1e6\nmpath = line 0 0 0.01 0 0.01 0.01 0 0.01' ;;
+	r) mbh='mrod = 0 0 0 0 0 0.01 0.005 0 10 12 6 1e6' ;;
+	1) mbh="$mbh\nmpath = arc 0 0 0.005 0 360 12" ;;
+	2) mbh="$mbh\nmpath = arc 0 0 0.005 360 180 6\nmpath = arc 0 0 0.005 180 0 6" ;;
+	esac
+	{
+		printf 'OpenPEEC 1 0\ntitle = cube\nnode = 1 0.3 0 0\nnode = 2 0.3003 0 0\nwire = 0.3 0 0 0.3003 0 0 1e-5 5.8e7 1\nport = 1 2 50\n'
+		printf "$mbh\\n"
+		printf 'planewave = %s %s %s 1\nfarfield = 18 18\nfrequency = 1e6 1e6 0\nend\n' "$1" "$2" "$3"
+	} > "$MR"
+	run mb.peec
+	grep 'sigma_ext =' "$log" | tr -d ',' | awk '{for (i = 1; i < NF; i++) if ($i == "sigma_scat") s = $(i+2); p = 4 * atan2(1, 1); k = 2e6 * p / 299792458; print sqrt(6 * p * s) / (k * k * 1e-6)}'
+done | awk 'NR <= 2 {printf "%.4e cube alpha=%.5f\n", ($1 / 3.6442) - 1, $1} NR == 3 {r = $1} NR > 3 {printf "%.4e cylinder alpha=%.5f %.5f\n", ($1 / r) - 1, $1, r}' |
+	mbchk "mprism cube (literature)" 1e-2 4 || status=1
+# (23) 狭い空隙の環 (半径 12 〜 20 mm、厚さ 6 mm、空隙 3 μm、辺長 4 mm) : 1/ΔL = [2π/(μr h ln(ro/ri)) + Σg/A]/μ0。空隙 1 つ (1 個の C 形) と 2 つ (半環 2 個)
+mbarc() { awk -v g=3e-6 -v a="$1" -v b="$2" -v n="$3" 'function as(x) {return atan2(x, sqrt(1 - (x * x))) * 45 / atan2(1, 1)} BEGIN {o = as(g / 0.04); i = as(g / 0.024);
+	printf "mpath = arc 0 0 0.02 %.12g %.12g %d\nmpath = arc 0 0 0.012 %.12g %.12g %d\n", a + o, b - o, n, b - i, a + i, n}'; }
+for m in 0 1e3 1e6; do
+	for k in 1 2; do
+		{
+			printf 'OpenPEEC 1 0\ntitle = gapped ring\nnode = 1 0 0 0.0101\nnode = 2 0 0 0.0099\nwire = 0 0 0.0101 0 0 0.03 1e-4 5.8e7 3\nwire = 0 0 0.03 0.04 0 0.03 1e-4 5.8e7 4\nwire = 0.04 0 0.03 0.04 0 -0.03 1e-4 5.8e7 8\n'
+			printf 'wire = 0.04 0 -0.03 0 0 -0.03 1e-4 5.8e7 4\nwire = 0 0 -0.03 0 0 0.0099 1e-4 5.8e7 6\nport = 1 2 50\nfrequency = 1e6 1e6 0\n'
+			mbh="mprism = 0 0 -0.003 1 0 0 0 1 0 0.006 0.004 $m"
+			if [ $m != 0 ] && [ $k = 1 ]; then echo "$mbh"; mbarc 180 540 24; fi
+			if [ $m != 0 ] && [ $k = 2 ]; then echo "$mbh"; mbarc 0 180 12; echo "$mbh"; mbarc 180 360 12; fi
+			echo end
+		} > "$MR"
+		mbz "$m $k"
+	done
+done | awk '$1 == 0 {a = $4} $1 > 0 {y = ($4 - a) / (8e6 * atan2(1, 1)); e = 4e-7 * 4 * atan2(1, 1) / ((8 * atan2(1, 1) / ($1 * 0.006 * log(0.02 / 0.012))) + ($2 * 3e-6 / 4.8e-5)); printf "%.4e mur=%s gaps=%s %.5e %.5e\n", (y / e) - 1, $1, $2, y, e}' |
+	mbchk "mprism narrow gaps" 1e-2 4 || status=1
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"
@@ -6564,7 +6619,7 @@ mbbad=''
 # (4 番目と 5 番目は透磁率の分散 : 材料が 1 種類 = 三重対角、2 種類 = LU)
 for m in '' '1' '1000 0.3' '11 0 1 lorentz 1e4 6 3e3 1e3 4' '11 0 1 1e3'; do
 	for t in 1 4; do
-		b=''; if [ -n "$m" ]; then b="mball = 0 0 0 1 3 $m\nmrod = 5 0 0 6 0 0 1 0.5 2 12 2 $([ "$m" = "11 0 1 1e3" ] && echo 50 || echo "$m")"; fi
+		b=''; if [ -n "$m" ]; then b="mball = 0 0 0 1 3 $m\nmrod = 5 0 0 6 0 0 1 0.5 2 12 2 $([ "$m" = "11 0 1 1e3" ] && echo 50 || echo "$m")\nmprism = 5 5 0 1 0 0 0 1 0 1 0.7 $m\nmpath = line 0 0 1 0 0 1"; fi
 		sed "s/^mball = .*/$b/" "$SRC/mball.peec" > "$MR"
 		(cd "$WORK" && "$PEEC" -n $t mb.peec > /dev/null)
 		cat "$csv" "$WORK/peec.s2p" > "$WORK/mb_t$t.csv"
@@ -6604,7 +6659,7 @@ mbg() {
 	n=$((n + 1))
 	sed "$1" "$SRC/mball.peec" > "$MR"
 	(cd "$WORK" && "$PEEC" -n 1 mb.peec > mb.out 2>&1) && mbbad="$mbbad $n"
-	grep -q "\*\*\*.*\(mball\|mrod\).*$2" "$WORK/mb.out" || mbbad="$mbbad $n"
+	grep -q "\*\*\*.*\(mball\|mrod\|mprism\|mpath\).*$2" "$WORK/mb.out" || mbbad="$mbbad $n"
 }
 for o in 'retardation = 1' 'capacitance = 1\nbasis = 1' 'compression = 1'; do mbg "s/^title/$o\ntitle/" requires; done
 mbg 's/^title/spice = 1\ntitle/; s/^mball = .*/& 0.1/' requires
@@ -6633,6 +6688,22 @@ mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 4 12 2 10\nmrod = 0 0 -0.999 0 0 1
 mbg 's/^mball = .*/mrod = 0 0 -3 0 0 -1 0.9 0 4 12 2 10\nmrod = 0 0 -0.99995 0 0 1 0.9 0 4 12 2 10/' 'too narrow'
 # 誘電体ブリックと重なる (接するのはよい : (13) の相反)
 mbg 's/^title/capacitance = 1\ndielectric = 0.99 -0.5 -0.5 1 0 0 0 1 0 1 4 1 1 1\ntitle/' 'overlaps a dielectric brick'
+# 多角形の押し出し : mbp <mpath の点> <メッセージ> [mprism の行の u v の軸、厚さ、辺長]
+mbp() { mbg "s/^mball = .*/mprism = 5 0 0 ${3:-1 0 0 0 1 0 1 0.5} 10\nmpath = $1/" "$2"; }
+mbp 'line 0 0 1 0' 'at least 3 points'
+mbp 'line 0 0 1 0 1' 'data'
+mbp 'arc 0 0 1 0 360 3' 'data'
+mbp 'line 0 0 1 1 1 0 0 1' 'crosses itself'
+mbp 'line 0 0 2 0 1 0 1 1' 'turns back'
+mbp 'line 0 0 2 0 2 1 1 1 1 1e-5 0.9 1' 'touch or are closer'
+mbp 'line 0 0 1 0 0 1' 'data' '1 0 0 1 1 0 1 0.5'
+mbp 'line 0 0 1 0 0 1' 'too many panels' '1 0 0 0 1 0 1 0.01'
+mbp 'line -9 -9 9 -9 9 9 -9 9' 'contains a conductor' '1 0 0 0 1 0 1 9'
+mbp 'line 0 0 1 0 0 1\nmball = 5.3 0.3 0.5 0.05 1 10' '#2 and #1 touch, cross or contain'
+mbp 'line 0 0 1 0 0 1\nmprism = 5 0 1 1 0 0 0 1 0 1 0.5 10\nmpath = line 0 0 1 0 0 1' '#1 and #2 touch, cross or contain'
+mbp 'line 0 0 1 0 0 1\ncapacitance = 1\ndielectric = 5.2 0.2 0.9 9 0 0 0 9 0 1 4 1 1 1' 'overlaps a dielectric brick'
+mbp 'line 0 0 1 0 0 1\ngroundplane = -1' 'behind a ground plane' '0 1 0 1 0 0 1.5 0.5'
+mbg 's/^mball = .*/&\nmpath = line 0 0 1 0 0 1/' 'must follow'
 # 地板の裏へはみ出す (1 枚 / 平行な 2 枚目)
 mbg 's/^title/groundplane = -0.9\ntitle/' 'behind a ground plane'
 mbg 's/^title/groundplane = -3\ngroundplane = 0.9\ntitle/' 'behind a ground plane'

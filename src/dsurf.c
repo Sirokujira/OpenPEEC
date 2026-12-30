@@ -258,7 +258,7 @@ double rod_frame(const dbody_t *b, double *t, double *u, double *w)
 grade = 1 (磁性体) : 縁 (one なら終わりの側だけ、そうでなければ両側) から s の範囲で、間隔を縁からの距離の 1/3 乗で細かくする
 (直角の縁の面密度 r^-1/3 に合わせる)。s より内側は等間隔なので、長い棒の中央は粗くならない
 */
-static double rod_pos(int grade, int i, int n, double l, double s, int one)
+double rod_pos(int grade, int i, int n, double l, double s, int one)
 {
 	if (!grade || (i <= 0) || (i >= n)) return l * i / n;
 	const double h = one ? l : (0.5 * l), c = fmin(s, h);
@@ -307,6 +307,29 @@ static void mesh_rod(struct dsurf_t *d, int ib, const dbody_t *b)
 			rod_vert(b->c1, t, u, w, q, nv - 1, r1, a2, 0);
 			add_panel(d, ib, nv, q);
 		}
+	}
+}
+
+// 多角形の押し出し。端面の分割 (境界の点 nb 個、三角形 nt 個) は prism_mesh() のもの
+static int prism_nz(const dbody_t *b)
+{
+	return (int)fmax(2, ceil((b->thick / b->h) - 1e-9));
+}
+
+static void mesh_prism(struct dsurf_t *d, int ib, const dbody_t *b, int nb, int nt, const double *x, const int *v)
+{
+	const int nz = prism_nz(b);
+	double q[12];
+	for (int i = 0; i < (nb * nz) + (2 * nt); i++) {
+		const int side = (i < nb * nz), nv = side ? 4 : 3, f = side ? 0 : (i - (nb * nz));
+		for (int k = 0; k < nv; k++) {
+			const int e = (k == 1) || (k == 2), top = side ? ((k > 1) ? 1 : 0) : (f % 2);
+			// 側面 : 点 i, i + 1 の順で外向き。上の端面は同じ向き、下の端面は逆回り
+			const int m = side ? ((i % nb) + e) % nb : v[(3 * (f / 2)) + (top ? k : (2 - k))];
+			const double z = side ? rod_pos(1, (i / nb) + top, nz, b->thick, 3 * b->h, 0) : (top ? b->thick : 0);
+			for (int c = 0; c < 3; c++) q[(3 * k) + c] = b->c1[c] + (x[2 * m] * b->ax[0][c]) + (x[(2 * m) + 1] * b->ax[1][c]) + (z * b->ax[2][c]);
+		}
+		add_panel(d, ib, nv, q);
 	}
 }
 
@@ -705,6 +728,8 @@ static int far_apart(const shape_t *a, const shape_t *b, double tol)
 // 物体 a, b の関係。0 = 離れている (筒の穴の中も含む)、1 = a が b の中、2 = b が a の中、-1 = 触れるか交差する
 static int body_rel(const dbody_t *a, const dbody_t *b)
 {
+	// 多面体は分割した面がそのまま元の形なので、mesh_cross() だけで決まる
+	if ((a->kind == DBODY_PRISM) || (b->kind == DBODY_PRISM)) return 0;
 	if ((a->kind == DBODY_BALL) && (b->kind == DBODY_BALL)) {
 		double d[3];
 		for (int i = 0; i < 3; i++) d[i] = a->c1[i] - b->c1[i];
@@ -820,6 +845,10 @@ static int mesh_cross(const struct dsurf_t *d)
 					for (int k = 0; !bad && (k < s->npv); k++) bad = edge_hit(s, k, t, n, tol);
 				}
 			}
+			if (bad && ((d->body[a].kind == DBODY_PRISM) || (d->body[b].kind == DBODY_PRISM))) {
+				printf("*** %s #%d and #%d touch, cross or contain each other (keep them apart)\n", d->key, a + 1, b + 1);
+				return 1;
+			}
 			if (bad) {
 				printf("*** %s #%d and #%d : the meshed surfaces cross (refine or change the divisions%s)\n", d->key, a + 1, b + 1, d->nest ? "; nested bodies fit best with the same ones" : "");
 				return 1;
@@ -921,6 +950,10 @@ int surf_touch(const struct dsurf_t *d, const seg_t *s, int skip, int *near)
 		if (e->kind == DBODY_BALL) {
 			if (face_dist(&q, n, e->c1) <= (e->r + ht) * (1 + 1e-9)) return b;
 		}
+		else if (e->kind == DBODY_PRISM) {
+			// 面との接触は下で調べるので、全体が中にある場合だけ
+			if (mesh_has(d, b, q.pv)) return b;
+		}
 		else {
 			shape_t t;
 			rod_shape(e, &t);
@@ -958,6 +991,7 @@ int brick_overlap(const peec_t *p, const dbody_t *body, int nb)
 		box_shape(&p->diel[k], &s);
 		for (int b = 0; b < nb; b++) {
 			const dbody_t *e = &body[b];
+			if (e->kind == DBODY_PRISM) continue;        // brick_in_prism() が分割した面で調べる
 			if (e->kind == DBODY_BALL) {
 				double d2 = 0;
 				for (int i = 0; i < 3; i++) {
@@ -993,16 +1027,76 @@ int brick_overlap(const peec_t *p, const dbody_t *body, int nb)
 	return -1;
 }
 
+// 多角形の押し出しと重なる誘電体ブリックがあれば、その物体の番号 (-1 = 無し)。どちらも多面体なので、わずかに縮めたブリックとの交差で決める
+int brick_in_prism(const peec_t *p, const struct dsurf_t *d)
+{
+	for (int k = 0; k < p->ndiel; k++) {
+		shape_t s;
+		seg_t q[6];
+		double n[6][3], sc;
+		box_shape(&p->diel[k], &s);
+		sc = shape_scale(&s);
+		for (int f = 0; f < 6; f++) {
+			const int a = f / 2, a1 = (a + 1) % 3, a2 = (a + 2) % 3;
+			const double sg = (f % 2) ? 1 : -1;
+			memset(&q[f], 0, sizeof(seg_t));
+			q[f].npv = 4;
+			for (int i = 0; i < 3; i++) n[f][i] = sg * s.ax[a][i];
+			for (int m = 0; m < 4; m++) {
+				const double u = ((m == 1) || (m == 2)) ? 1 : -1, v = sg * ((m > 1) ? 1 : -1);
+				for (int i = 0; i < 3; i++) {
+					q[f].pv[(3 * m) + i] = s.c[i] + (sg * (s.h[a] - (1e-9 * sc)) * s.ax[a][i]) + (u * (s.h[a1] - (1e-9 * sc)) * s.ax[a1][i])
+					                     + (v * (s.h[a2] - (1e-9 * sc)) * s.ax[a2][i]);
+				}
+			}
+		}
+		for (int b = 0; b < d->nb; b++) {
+			if (d->body[b].kind != DBODY_PRISM) continue;
+			if (mesh_has(d, b, s.c)) return b;
+			for (int i = d->first[b]; i < d->first[b + 1]; i++) {
+				const seg_t *t = &d->pan[i];
+				for (int f = 0; f < 6; f++) {
+					for (int m = 0; m < 4; m++) {
+						if (edge_hit(&q[f], m, t, &d->pl[4 * i], 0)) return b;
+					}
+					for (int m = 0; m < t->npv; m++) {
+						if (edge_hit(t, m, &q[f], n[f], 0)) return b;
+					}
+				}
+				// ブリックが物体の全体を含む
+				double r[3], g = -1e300;
+				for (int c = 0; c < 3; c++) r[c] = t->pv[c] - s.c[c];
+				for (int c = 0; c < 3; c++) g = fmax(g, fabs(dot(r, s.ax[c])) - s.h[c] + (1e-9 * sc));
+				if (g < 0) return b;
+			}
+		}
+	}
+	return -1;
+}
+
 // 物体 nb 個の表面を分割する (dsurf.c と msurf.c で共通)。位置関係・多面体の交差も調べ、使えなければ理由を表示して NULL を返す
 struct dsurf_t *surf_mesh(const peec_t *p, const dbody_t *body, int nb, const char *key)
 {
 	struct dsurf_t *d = (struct dsurf_t *)calloc(1, sizeof(struct dsurf_t));
 	size_t mx = 0;
+	int *pn = (int *)calloc((size_t)2 * nb, sizeof(int)), **pv = (int **)calloc((size_t)nb, sizeof(int *));      // 押し出しの端面の分割
+	double **px = (double **)calloc((size_t)nb, sizeof(double *));
+	if ((pn == NULL) || (pv == NULL) || (px == NULL)) goto fail;
 	for (int b = 0; b < nb; b++) {
 		const int *n = body[b].n;
+		if (body[b].kind == DBODY_PRISM) {
+			static const char *const why[4] = {"", "malloc", "too many panels (use a longer edge length)", "the outline cannot be divided into triangles"};
+			const int er = (body[b].thick / body[b].h > DS_MAXPAN) ? 2 : prism_mesh(&body[b], &pn[2 * b], &pn[(2 * b) + 1], &px[b], &pv[b]);
+			if (er) {
+				printf("*** %s #%d : %s\n", key, b + 1, why[er]);
+				goto fail;
+			}
+			mx += ((size_t)pn[2 * b] * prism_nz(&body[b])) + ((size_t)2 * pn[(2 * b) + 1]);
+			continue;
+		}
 		mx += (body[b].kind == DBODY_BALL) ? ((size_t)20 * n[0] * n[0]) : ((size_t)2 * n[1] * (n[0] + n[2]));
 	}
-	if (d == NULL) return NULL;
+	if (d == NULL) goto fail;
 	d->body = body;
 	d->nb = nb;
 	d->key = key;
@@ -1028,6 +1122,7 @@ struct dsurf_t *surf_mesh(const peec_t *p, const dbody_t *body, int nb, const ch
 	for (int b = 0; b < nb; b++) {
 		d->first[b] = d->np;
 		if (body[b].kind == DBODY_BALL) mesh_ball(d, b, &body[b]);
+		else if (body[b].kind == DBODY_PRISM) mesh_prism(d, b, &body[b], pn[2 * b], pn[(2 * b) + 1], px[b], pv[b]);
 		else mesh_rod(d, b, &body[b]);
 		for (int k = d->first[b]; k < d->np; k++) d->out[k] = d->parent[b];
 	}
@@ -1043,10 +1138,19 @@ struct dsurf_t *surf_mesh(const peec_t *p, const dbody_t *body, int nb, const ch
 		for (int c = 0; c < 3; c++) d->pl[(4 * i) + c] = d->nv[(3 * i) + c] / a;
 		d->pl[(4 * i) + 3] = surf_tol(p, s->wid) + (4e-15 * sqrt(dot(s->papex, s->papex)));
 	}
-	if (!mesh_cross(d)) return d;
+	if (!mesh_cross(d)) goto done;
 fail:
 	dsurf_free(d);
-	return NULL;
+	d = NULL;
+done:
+	for (int b = 0; b < nb; b++) {
+		if (pv != NULL) free(pv[b]);
+		if (px != NULL) free(px[b]);
+	}
+	free(pn);
+	free(pv);
+	free(px);
+	return d;
 }
 
 // surf_mesh() の表面パネル (物体 b の分は first[b] .. first[b + 1] - 1)

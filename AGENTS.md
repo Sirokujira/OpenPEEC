@@ -11,7 +11,7 @@
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
-ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯、準静的)、誘電体ブリック (`dielectric`、
+ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形の芯、準静的)、誘電体ブリック (`dielectric`、
 Ruehli の過剰容量)、遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`)、近傍界後処理
 (`nearfield` → `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射
 (`planewave` → `pw.csv`、EMC イミュニティ)、過渡応答 (`transient` →
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、525 判定)
+# 検証 (解析解・文献値との比較、528 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 525 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 528 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -65,6 +65,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ |
 | `src/dsurf.c` | 曲面の誘電体 (`dball` / `drod`) の表面の束縛電荷を消去した電位係数 (準静的) |
 | `src/msurf.c` | 線形の磁性体 (`mball` / `mrod`) が部分インダクタンスに足す ΔLp (準静的、表面の Galerkin 法のエネルギーの形、環状の芯の循環) と、磁化が作る場 (平面波・近傍界・遠方界) |
+| `src/prism.c` | 多角形を押し出した磁性体 (`mprism` / `mpath`) の外形の検査と、端面の三角形分割 (耳切り + Delaunay) |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) の結合 K / X、平面波の右辺と遠方界の傾斜関数の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
 | `src/mtl.c` | 多導体の伝送線路 (mtl) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
@@ -85,6 +86,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換。有理モデルの時間応答 `vftran` → `vftran.csv`) |
 | `tools/peec2h5.py` | CSV → HDF5 変換 (本体の依存を増やさないための外付け) |
 | `tools/basis_study.py` | 電流基底の次数の検討 (純 Python の独立実装。basis = 1 の検証の参照値) |
+| `tools/vie_core.py` | C 形・E 形の芯の ΔL の独立実装 (体積積分方程式、numpy。`mprism` の検証の参照値) |
 
 状態はグローバル変数ではなく `peec_t` コンテキスト構造体 1 個を main で
 確保して関数に渡す。
@@ -484,7 +486,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     (`mball plane wave (dipole)` / `mrod reciprocity` / `mrod toroid field` / `mball field noop`)。
     地板の鏡像は磁性体の外側の量 (V・r・c と場) だけに足し、S と N には入れない。磁荷の鏡像はどれも同じ符号 (|gp_sign|)、表面電流は gp_sign と gp_vec
     (`mball ground (series)` / `mrod ground = mirror`)。誘電体とは準静的では独立 (ΔLp は Lp、束縛電荷は電位係数)
-    (`ball eps + mu (dipoles)` / `mrod brick through core` / `mball + dball netlist`)
+    (`ball eps + mu (dipoles)` / `mrod brick through core` / `mball + dball netlist`)。
+    多角形の押し出し (`mprism`) は穴の無い形だけなので循環 c は 0。分割した面が元の形そのものなので、接触・包含・重なりは分割した面で決める
+    (`mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps`)
 
 ## メモリ
 
@@ -617,7 +621,7 @@ Touchstone 2.0 の `peec.ts` も書き、全ポートの基準抵抗を `[Refere
   面の手前の半空間を φ の台形則 (面上は重み 1/2) で積分するので、φ 分割数は
   4 の倍数にして面上を格子点に載せる。
 - 曲面の誘電体 (`dball` / `drod`) は準静的で、遅延と併用できず、ブリックと重ねられない。近傍界の H は導体の電流の分だけ。
-- 磁性体 (`mball` / `mrod`) は線形・準静的。μr は一定か Debye / Lorentz 極 (drude / sigma は拒否) か表 (`table`、log f の線形補間、外挿は拒否)。導体・ほかの物体と接触できず、誘電体ブリックとは接するのはよいが重ねられない (dball / drod は重ねてよい)。遅延・圧縮・basis とは
+- 磁性体 (`mball` / `mrod` / `mprism`) は線形・準静的。μr は一定か Debye / Lorentz 極 (drude / sigma は拒否) か表 (`table`、log f の線形補間、外挿は拒否)。導体・ほかの物体と接触できず、誘電体ブリックとは接するのはよいが重ねられない (dball / drod は重ねてよい)。遅延・圧縮・basis とは
   併用できない。SPICE は tanδμ = 0 かつ分散なしだけ。芯の中を通る変位電流は入らない。
 - 分散のあるブリックの過剰容量は SPICE では R / L / C の枝で厳密に書く (`src/spice.c` の `sp_excess()`、`spice reimport (disp.)`)。
   分散の無い tanδ は因果的でないので拒否する。

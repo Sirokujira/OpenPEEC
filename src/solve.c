@@ -428,7 +428,7 @@ int solve(peec_t *p, FILE *fp_log)
 				}
 			}
 			if ((nms > 0) && msurf_state(p, &b[p->offS], NULL, 0, 0, &p->msx[(((size_t)ifreq * p->nport) + j) * nms])) {
-				printf("%s\n", "*** memory allocation error (mball / mrod)");
+				printf("%s\n", "*** memory allocation error (mball / mrod / mprism)");
 				goto done;
 			}
 			// セル電荷 (cell_charges : 圧縮経路は未知数、密経路は q = C v)
@@ -470,7 +470,7 @@ int solve(peec_t *p, FILE *fp_log)
 				const double kw = 2 * PI * f / C0;
 				const int nw = pw_waves(p, kw, w);
 				if (msurf_state(p, &b[p->offS], w, nw, kw, &p->msxpw[(size_t)ifreq * nms])) {
-					printf("%s\n", "*** memory allocation error (mball / mrod)");
+					printf("%s\n", "*** memory allocation error (mball / mrod / mprism)");
 					goto done;
 				}
 			}

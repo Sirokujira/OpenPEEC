@@ -679,7 +679,7 @@ static int gap_check(const peec_t *p, const seg_t *sp, const int *first)
 			const double rs = fmin(e->r, f->r);
 			if (gap >= MS_GAP * rs) continue;
 			if (gap < MS_GAP0 * rs) {
-				printf("*** mball / mrod #%d and #%d : the gap %.3g m is too narrow (< 1e-4 x radius); model them as one body\n", o + 1, q + 1, gap);
+				printf("*** mball / mrod / mprism #%d and #%d : the gap %.3g m is too narrow (< 1e-4 x radius); model them as one body\n", o + 1, q + 1, gap);
 				return 1;
 			}
 			// 相手も軸のそろった棒なら、相手の端面も同じ条件
@@ -687,7 +687,7 @@ static int gap_check(const peec_t *p, const seg_t *sp, const int *first)
 			for (int k = 0; (lf > 0) && (k < 3); k++) c += u[k] * (f->c2[k] - f->c1[k]) / lf;
 			const int bad = (e->n[0] < need) ? o : ((fabs(c) > 0.99) && (f->n[0] < nf)) ? q : -1;
 			if (bad >= 0) {
-				printf("*** mball / mrod #%d : %d axial divisions are too few for the narrow gap (%.3g m) at its end face; use %d or more\n",
+				printf("*** mball / mrod / mprism #%d : %d axial divisions are too few for the narrow gap (%.3g m) at its end face; use %d or more\n",
 					bad + 1, p->mbody[bad].n[0], gap, (bad == o) ? need : nf);
 				return 1;
 			}
@@ -1055,7 +1055,7 @@ int msurf_freq(peec_t *p, double f)
 			lu_solve(nu, m->lu, m->piv, x);
 		}
 	}
-	if (bad) printf("*** mball / mrod : the surface matrix is singular at %g Hz\n", f);
+	if (bad) printf("*** mball / mrod / mprism : the surface matrix is singular at %g Hz\n", f);
 	else lp_add(p, m->lp0, nu, nu, m->g, m->gam, m->c, m->qh, chi);
 	m->done = !msurf_disp(p);
 	return bad;
@@ -1156,19 +1156,19 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	mpan_t *pan = NULL;
 	d_complex_t *chi = NULL, *lu = NULL, *gam = NULL;
 	int *piv = NULL;
-	struct dsurf_t *m = surf_mesh(p, p->mbody, nb, "mball / mrod");
+	struct dsurf_t *m = surf_mesh(p, p->mbody, nb, "mball / mrod / mprism");
 	if (m == NULL) return 1;
 	const seg_t *sp = surf_panels(m, &first);
 	const int np = first[nb];
 
 	if (surf_nested(m)) {
-		printf("%s\n", "*** mball / mrod : a body inside another one is not supported");
+		printf("%s\n", "*** mball / mrod / mprism : a body inside another one is not supported");
 		goto done;
 	}
 	// 誘電体ブリックのセルは太いので、導体用の判定 (厚さの分だけ膨らませる) でなく元の形で見る。接するのはよい
-	const int ob = brick_overlap(p, p->mbody, nb);
+	const int ob = fmax(brick_overlap(p, p->mbody, nb), brick_in_prism(p, m));
 	if (ob >= 0) {
-		printf("*** mball / mrod #%d overlaps a dielectric brick\n", ob + 1);
+		printf("*** mball / mrod / mprism #%d overlaps a dielectric brick\n", ob + 1);
 		goto done;
 	}
 	for (int j = 0; j < ns; j++) {
@@ -1176,7 +1176,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 		if (p->seg[j].diel) continue;
 		const int o = surf_touch(m, &p->seg[j], -1, &nj);
 		if (o >= 0) {
-			printf("*** mball / mrod #%d touches or contains a conductor (segment %d-%d)\n", o + 1, p->seg[j].n1, p->seg[j].n2);
+			printf("*** mball / mrod / mprism #%d touches or contains a conductor (segment %d-%d)\n", o + 1, p->seg[j].n1, p->seg[j].n2);
 			goto done;
 		}
 		near += nj;
@@ -1185,7 +1185,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 		for (int k = first[o]; k < first[o + 1]; k++) {
 			for (int q = 0; q < sp[k].npv; q++) {
 				if (gp_inside(p, &sp[k].pv[3 * q])) continue;
-				printf("*** mball / mrod #%d reaches behind a ground plane\n", o + 1);
+				printf("*** mball / mrod / mprism #%d reaches behind a ground plane\n", o + 1);
 				goto done;
 			}
 		}
@@ -1208,17 +1208,21 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 			for (int k = 0; k < 3; k++) l += (e->c2[k] - e->c1[k]) * (e->c2[k] - e->c1[k]);
 			dm = fmin(sqrt(l), e->r - e->ri);
 		}
+		// 平均の幅 (細長い断面なら短い方の辺) = 2 x 面積 / 周長
+		if (e->kind == DBODY_PRISM) dm = fmin(e->thick, prism_width(e));
 		// 端面の間に 1 枚だけの棒は、薄い円板でなければ 1 〜 2 割小さく出る
 		const int one = (e->kind == DBODY_ROD) && (e->n[0] == 1) && (l > 0.0625 * e->r * e->r);
-		if ((el > 1.5 * e->r) || (el > MS_THIN * dm) || one) coarse++;
+		// 断面の幅より長いパネルでは、狭いすき間をはさむ g の段差が粗すぎる (幅 = 辺長の角棒で、すき間 1e-4 倍のとき 5 割大きい)
+		const int wide = (e->kind == DBODY_PRISM) && (e->h > prism_width(e) * (1 + 1e-9));
+		if ((el > 1.5 * e->r) || (el > MS_THIN * dm) || one || wide) coarse++;
 		chi[o] = d_complex(e->mat.epsr - 1, -e->mat.epsr * e->mat.tand);
 		if (disp || (e->mat.tand > 0)) lossy = 1;
 	}
 	for (int k = 0; k < 3; k++) {
 		static const char *const fmt[3] = {
-			"*** warning : mball / mrod : %d conductor cells are closer to a surface than the panels resolve (refine the divisions to about the distance)",
-			"*** warning : mball / mrod : %d bodies are closer to each other than the panels resolve (refine the divisions to about the gap)",
-			"*** warning : mball / mrod : %d bodies have panels much longer than the body is wide or thick, or one axial division only (refine the longest divisions)"};
+			"*** warning : mball / mrod / mprism : %d conductor cells are closer to a surface than the panels resolve (refine the divisions to about the distance)",
+			"*** warning : mball / mrod / mprism : %d bodies are closer to each other than the panels resolve (refine the divisions to about the gap)",
+			"*** warning : mball / mrod / mprism : %d bodies have panels much longer than the body is wide or thick, or one axial division only (refine the longest divisions)"};
 		const int cnt = (k == 0) ? near : (k == 1) ? nearb : coarse;
 		char str[BUFSIZ];
 		if (cnt == 0) continue;
@@ -1258,7 +1262,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	for (int o = 0; o < nb; o++) {
 		const int p0 = first[o], n = first[o + 1] - p0, nd = number_nodes(n, &pan[p0], p->mbody[o].ri > 0);
 		if (nd == 0) {
-			printf("%s\n", "*** mball / mrod : the surface mesh is not closed");
+			printf("%s\n", "*** mball / mrod / mprism : the surface mesh is not closed");
 			goto done;
 		}
 		b = (double *)calloc((size_t)n * nd, sizeof(double));
@@ -1486,10 +1490,10 @@ report:
 	ret = 0;
 	goto done;
 singular:
-	printf("%s\n", "*** mball / mrod : the surface matrix is not positive definite (the panels are too coarse for the shape; refine the divisions)");
+	printf("%s\n", "*** mball / mrod / mprism : the surface matrix is not positive definite (the panels are too coarse for the shape; refine the divisions)");
 	goto done;
 nomem:
-	printf("%s\n", "*** mball / mrod : malloc");
+	printf("%s\n", "*** mball / mrod / mprism : malloc");
 done:
 	free(rule);
 	free(v);
@@ -1556,7 +1560,7 @@ static d_complex_t phase1(double kw, const double *rh, const double *x, const do
 
 static void body_center(const dbody_t *b, double *xc)
 {
-	for (int i = 0; i < 3; i++) xc[i] = (b->kind == DBODY_ROD) ? (0.5 * (b->c1[i] + b->c2[i])) : b->c1[i];
+	for (int i = 0; i < 3; i++) xc[i] = (b->kind == DBODY_BALL) ? b->c1[i] : (0.5 * (b->c1[i] + b->c2[i]));
 }
 
 /*
