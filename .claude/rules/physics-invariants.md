@@ -943,7 +943,8 @@ S は変わらない。`passivity.csv` とログの判定だけが静かに狂�
 - **時間応答は閉形式 (`vftran`)** : 傾き m の折れ線の応答は m t² φ2(at)、
   φ2(z) = (e^z − 1 − z)/z² (|z| < 0.5 は級数。直接計算は桁落ちする)。共役対は c1 に
   2Re R、c2 に −2Im R。時間は ω0 t、s e の項は x'(t)/ω0 で測る。戻し忘れは e の無い S では
-  見えないので Z / Y の判定が要る。
+  見えないので Z / Y の判定が要る。折れ線の表と繰り返しは z ← e^{ah} z + h [x0 φ1(ah) + (x1 − x0) φ2(ah)] で進める。
+  時刻が区切りと重なるときの x' は右側の傾き (台形波の経路と同じ約束)。
 - **平面波の誘起電圧は波面の到達時刻を t = 0 にする (`vectfit = N V`)** : 位相は原点基準
   なので、原点より波源側の導体の応答は t < 0 に始まり、安定な極では表せない。当てはめの
   前に e^{−jωτ} (τ = `pw_advance()`、全部の波と区間の max r̂·r / c) を掛ける。
@@ -962,7 +963,7 @@ Re Y の独立な Cholesky 判定) / `vfpassive 4-port Zin` / `vfpassive default
 `vfpassive Z dipole` (e を留数と一緒に動かす) /
 `vfpassive Z 4-port` / `vfpassive Z RLC/guard` (s = 0 の極) /
 `vftran RLC Q=100 Y` / `vftran R-L-RC Z pulse` (実の極・d・e) / `vftran pi S` /
-`vftran PEEC dipole` (掃引値のフーリエ級数) / `vftran default/guard` / `vfit V loop (d/dt)` /
+`vftran table RLC` / `vftran clock` (d・e と繰り返し) / `vftran table sine` / `vftran PEEC dipole` (掃引値のフーリエ級数) / `vftran default/guard` / `vfit V loop (d/dt)` /
 `vfit V resonant loop` / `vfit V translation` (到達時刻の補正) / `vfit V PEEC dipole` /
 `vfit V guard`
 

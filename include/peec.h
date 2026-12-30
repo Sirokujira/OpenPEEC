@@ -456,6 +456,8 @@ typedef struct {
 	int    vftran;                // vftran = tstop samples tr [width [tf]] : 有理モデルの時間応答の区間数 (0 で無効)
 	double vftstop;               // 計算する時間の長さ [s]
 	double vftr, vftw, vftf;      // 台形波の立上り・平坦部・立下り [s] (vftw < 0 : ステップ)
+	int    vfnwav;                // vftran = tstop samples table ファイル [単位] [repeat 周期] : 折れ線の点の数 (0 = 台形波)
+	double *vfwav, vfrep;         // [2 vfnwav] 時刻 [s] と値、周期 [s] (0 = 繰り返さない)
 	int    vfiter;                // 極の同定の反復回数 (既定 10)
 	int    spsect;                // spice の 3 個目 : 損失のある線路の分割数 (0 = 損失のある線路は拒否)
 	double spkmin;                // spice の結合係数の打ち切り (|k| <= spkmin は省く、既定 0)
@@ -775,6 +777,7 @@ int  output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log
 
 // transient.c
 int  output_tran(const peec_t *p, const char *fn, FILE *fp_log);
+int  wave_table_read(peec_t *p, const char *fn, double unit, char *msg, size_t nmsg);
 int  output_vftran(const peec_t *p, const char *fn, int ncol, const d_complex_t *pole, const int *kind,
 	const double *x, int nl, double w0, FILE *fp_log);
 

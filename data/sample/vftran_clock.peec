@@ -1,0 +1,19 @@
+OpenPEEC 1 0
+# 有理モデルの時間応答 (vftran) に繰り返しの波形を入れる例 : 電源の簡単な模型 R1 + L1 + (R2 // C2) に、台形波のクロック電流
+#   周期 9 ns、立上り 1 ns、平坦部 2.5 ns、立下り 1.5 ns。Z = R1 + s L1 + R2/(1 + s tau)、tau = R2 C2 = 2 ns なので、応答は
+#     v(t) = R1 x + L1 x' + Σ_k Σ_b m_b G(t - kT - t_b)、  G(t) = R2 [t - tau (1 - e^{-t/tau})]   (m_b = 傾きの変化)
+#   と一致する (peec_check.sh の "vftran clock"、許容 1e-6)
+# 任意の波形は、時刻と値の 2 列のファイルで与える :
+#   vftran = 100e-9 2000 table wave.txt ns            (最後の点の後はその値を保つ)
+#   vftran = 100e-9 2000 table wave.txt ns repeat 9e-9
+#   判定 "vftran table RLC" (Q = 100 の直列 RLC に立上り 2 ns の表)、"vftran table sine" (1 - cos の表を繰り返した波形の厳密解) で確かめる
+title = clock current into R1 + L1 + (R2 // C2)
+resistor = 1 2 10
+inductor = L1 2 3 5e-9
+resistor = 3 0 100
+capacitor = 3 0 20e-12
+port = 1 0 50
+vectfit = 1 Z
+vftran = 107.9e-9 2003 1e-9 2.5e-9 1.5e-9 repeat 9e-9
+frequency = 1e7 2e9 100
+end

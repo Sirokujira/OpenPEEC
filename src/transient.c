@@ -38,6 +38,7 @@ y(t) = S x(t) が打ち切り誤差込みで厳密に成り立つ。
 */
 
 #include "peec.h"
+#include <ctype.h>
 
 // 掃引が f_k = k df (等間隔かつ DC の整数倍) になっているか
 static int tran_check(const peec_t *p, FILE *fp_log)
@@ -186,6 +187,10 @@ vectfit の H(s) = Σ r_n/(s − a_n) + d + s e に、区分線形の励振
   R(a, t) = ∫_0^t e^{a(t−τ)} τ dτ = t² φ2(a t)、  φ2(z) = (e^z − 1 − z) / z²
 共役対の寄与は 2 Re(r R(a, t))。極は規格化したまま (a/ω0) 使い、時間を ω0 t で測る。
 vectfit が不安定な極を折り返しているので e^{at} は発散しない。
+
+点の多い折れ線 (table) と繰り返し (repeat) は、区切りの数 x 標本の数にならないように、極ごとの状態 z = ∫_0^t e^{a(t-τ)} x(τ) dτ を
+区切りと標本の時刻ごとに厳密に進める (x は間で 1 次式) :
+  z(t + h) = e^{ah} z(t) + h [x(t) φ1(ah) + (x(t + h) − x(t)) φ2(ah)]、  φ1(z) = (e^z − 1) / z
 */
 
 // φ2(z) = (e^z − 1 − z) / z²
@@ -205,6 +210,116 @@ static d_complex_t phi2(d_complex_t z)
 	return d_div(u, d_mul(z, z));
 }
 
+// φ1(z) = (e^z − 1) / z
+static d_complex_t phi1(d_complex_t z)
+{
+	if (d_abs(z) < 0.5) return d_add(d_complex(1, 0), d_mul(z, phi2(z)));
+	const double m = exp(z.r);
+	return d_div(d_complex((m * cos(z.i)) - 1, m * sin(z.i)), z);
+}
+
+/*
+励振の波形 : 1 行に 時刻 値 (区切りは空白・タブ・コンマ・セミコロン)。注釈と見出しの扱いは透磁率の表 (mu_table_read) と同じ。
+時刻は 0 以上で増加、最初の値は 0 (その前は 0、最後の点の後はその値を保つ)。0 = 正常、1 = 誤り (msg に理由)
+*/
+int wave_table_read(peec_t *p, const char *fn, double unit, char *msg, size_t nmsg)
+{
+	char line[1024];
+	int cap = 0, no = 0, bad = 0;
+	FILE *fp = fopen(fn, "r");
+	if (fp == NULL) {
+		snprintf(msg, nmsg, "cannot open %s", fn);
+		return 1;
+	}
+	while (!bad && (fgets(line, sizeof(line), fp) != NULL)) {
+		char *tok[3];
+		double v[2];
+		const char *why = NULL;
+		no++;
+		if ((strchr(line, '\n') == NULL) && !feof(fp)) why = "the line is too long";
+		char *s = ((no == 1) && !strncmp(line, "\xEF\xBB\xBF", 3)) ? &line[3] : line;     // UTF-8 の BOM
+		s[strcspn(s, "#!%")] = '\0';
+		const int nt = tokenize(s, " \t,;\r\n", tok, 3);
+		if ((why == NULL) && (nt == 0)) continue;
+		if ((why == NULL) && (p->vfnwav == 0)) {
+			const unsigned char h = (unsigned char)((tok[0][0] == '"') ? tok[0][1] : tok[0][0]);
+			if (isalpha(h) || (h >= 0x80)) continue;
+		}
+		if ((why == NULL) && (nt != 2)) why = "two columns (time, value) are required";
+		for (int k = 0; (why == NULL) && (k < 2); k++) {
+			if (!str_real(tok[k], &v[k])) why = "not a finite number";
+		}
+		if (why == NULL) {
+			v[0] *= unit;
+			if ((v[0] < 0) || ((p->vfnwav > 0) && (v[0] <= p->vfwav[2 * (p->vfnwav - 1)]))) why = "times must not be negative and must increase";
+			else if ((p->vfnwav == 0) && (v[1] != 0)) why = "the first value must be 0 (a jump has no finite rise time)";
+		}
+		if ((why == NULL) && (p->vfnwav == cap)) {
+			cap = (cap > 0) ? (2 * cap) : 64;
+			double *q = (double *)realloc(p->vfwav, (size_t)2 * cap * sizeof(double));
+			if (q == NULL) why = "memory allocation error";
+			else p->vfwav = q;
+		}
+		if (why != NULL) {
+			snprintf(msg, nmsg, "%s, line %d : %s", fn, no, why);
+			bad = 1;
+			break;
+		}
+		memcpy(&p->vfwav[2 * p->vfnwav], v, sizeof(v));
+		p->vfnwav++;
+	}
+	fclose(fp);
+	if (!bad && (p->vfnwav < 2)) {
+		snprintf(msg, nmsg, "%s : at least 2 points are required", fn);
+		bad = 1;
+	}
+	return bad;
+}
+
+// 折れ線の励振の状態
+typedef struct {
+	double t, x, m;               // 時刻、値、傾き (右側)
+	int    i;                     // 次に通る点
+	double k;                     // 何周期目か
+	d_complex_t *z;               // [np] 極ごとの状態 (時間は ω0 t で測る)
+} wstate_t;
+
+static void wave_step(const peec_t *p, const d_complex_t *pole, const int *kind, double w0, double h, wstate_t *s)
+{
+	const double x1 = s->x + (s->m * h), w = w0 * h;
+	if (!(h > 0)) return;
+	for (int q = 0; q < p->vfnp; q++) {
+		if (kind[q] == 2) continue;
+		const d_complex_t a = d_rmul(w, pole[q]);
+		const double e = exp(a.r);
+		const d_complex_t r = d_add(d_rmul(s->x, phi1(a)), d_rmul(x1 - s->x, phi2(a)));
+		s->z[q] = d_add(d_mul(d_complex(e * cos(a.i), e * sin(a.i)), s->z[q]), d_rmul(w, r));
+	}
+	s->x = x1;
+}
+
+// 時刻 t まで進める。t と丸めの範囲で重なる点は通ったことにする (傾きは右側の値)
+static void wave_advance(const peec_t *p, const d_complex_t *pole, const int *kind, double w0, double t, wstate_t *s)
+{
+	const int n = p->vfnwav;
+	const double *w = p->vfwav;
+	while (s->i < n) {
+		const double tb = (s->k * p->vfrep) + w[2 * s->i];
+		if (tb > t + (1e-13 * p->vftstop)) break;
+		wave_step(p, pole, kind, w0, tb - s->t, s);
+		s->t = fmax(s->t, tb);
+		s->x = w[(2 * s->i) + 1];
+		s->m = (s->i + 1 < n) ? ((w[(2 * s->i) + 3] - w[(2 * s->i) + 1]) / (w[(2 * s->i) + 2] - w[2 * s->i])) : 0;
+		s->i++;
+		if ((s->i == n) && (p->vfrep > 0)) {
+			s->i = 0;
+			s->k++;
+		}
+	}
+	wave_step(p, pole, kind, w0, t - s->t, s);
+	s->t = fmax(s->t, t);
+}
+
 // x : [nport*ncol × nl] (ncol = nport、平面波の誘起電圧 V は 1) 要素ごとの係数 (極の係数、d、(Y / Z だけ) e)。vfit.c の配置
 int output_vftran(const peec_t *p, const char *fn, int ncol, const d_complex_t *pole, const int *kind,
 	const double *x, int nl, double w0, FILE *fp_log)
@@ -212,11 +327,14 @@ int output_vftran(const peec_t *p, const char *fn, int ncol, const d_complex_t *
 	const int np = p->vfnp, nt = p->vftran, nm = p->nport * ncol;
 	double tk[4], mk[4];
 	int nb = 0;
-	tk[nb] = 0;
-	mk[nb++] = 1 / p->vftr;
-	tk[nb] = p->vftr;
-	mk[nb++] = -1 / p->vftr;
-	if (p->vftw >= 0) {
+	if (p->vfnwav == 0) {
+		// 台形波の区切り
+		tk[nb] = 0;
+		mk[nb++] = 1 / p->vftr;
+		tk[nb] = p->vftr;
+		mk[nb++] = -1 / p->vftr;
+	}
+	if ((p->vfnwav == 0) && (p->vftw >= 0)) {
 		tk[nb] = p->vftr + p->vftw;
 		mk[nb++] = -1 / p->vftf;
 		tk[nb] = p->vftr + p->vftw + p->vftf;
@@ -225,8 +343,12 @@ int output_vftran(const peec_t *p, const char *fn, int ncol, const d_complex_t *
 
 	double *g = (double *)malloc((size_t)(np + 2) * sizeof(double));
 	double *y = (double *)malloc((size_t)(nt + 1) * (nm + 1) * sizeof(double));
+	wstate_t ws;
+	memset(&ws, 0, sizeof(ws));
+	ws.z = (d_complex_t *)calloc((size_t)np, sizeof(d_complex_t));
 	FILE *fp = fopen(fn, "w");
-	if ((g == NULL) || (y == NULL) || (fp == NULL)) {
+	if ((g == NULL) || (y == NULL) || (ws.z == NULL) || (fp == NULL)) {
+		free(ws.z);
 		printf("*** %s : memory allocation or file open error\n", fn);
 		free(g);
 		free(y);
@@ -238,6 +360,18 @@ int output_vftran(const peec_t *p, const char *fn, int ncol, const d_complex_t *
 		const double t = p->vftstop * k / nt;
 		// g : 基底ごとの応答 (vf_basis と同じ並び)、g[np] = x(t)、g[np + 1] = x'(t)/ω0
 		for (int q = 0; q < np + 2; q++) g[q] = 0;
+		if (p->vfnwav > 0) {
+			wave_advance(p, pole, kind, w0, t, &ws);
+			g[np] = ws.x;
+			g[np + 1] = ws.m / w0;
+			for (int q = 0; q < np; q++) {
+				if (kind[q] == 0) g[q] = ws.z[q].r;
+				else if (kind[q] == 1) {
+					g[q] = 2 * ws.z[q].r;
+					g[q + 1] = -2 * ws.z[q].i;
+				}
+			}
+		}
 		for (int b = 0; b < nb; b++) {
 			const double u = t - tk[b];
 			if (u < 0) continue;
@@ -274,11 +408,26 @@ int output_vftran(const peec_t *p, const char *fn, int ncol, const d_complex_t *
 	fclose(fp);
 	free(g);
 	free(y);
+	free(ws.z);
 
-	const double tmin = ((p->vftw >= 0) && (p->vftf < p->vftr)) ? p->vftf : p->vftr;
+	double tmin = ((p->vftw >= 0) && (p->vftf < p->vftr)) ? p->vftf : p->vftr;
+	if (p->vfnwav > 0) {
+		// 折れ線の立上り : 全振幅を最も急な傾きで割った時間
+		double lo = 0, hi = 0, sl = 0;
+		for (int k = 0; k < p->vfnwav; k++) {
+			const double *w = &p->vfwav[2 * k];
+			lo = fmin(lo, w[1]);
+			hi = fmax(hi, w[1]);
+			if (k > 0) sl = fmax(sl, fabs((w[1] - w[-1]) / (w[0] - w[-2])));
+		}
+		tmin = (sl > 0) ? ((hi - lo) / sl) : p->vftstop;
+		fprintf(fp_log, "vftran waveform : %d points, %.5e to %.5e s, range %.5e to %.5e", p->vfnwav, p->vfwav[0], p->vfwav[2 * (p->vfnwav - 1)], lo, hi);
+		if (p->vfrep > 0) fprintf(fp_log, ", repeated every %.5e s", p->vfrep);
+		fprintf(fp_log, "\n");
+	}
 	const double fk = 0.35 / tmin;        // 立上り時間に対応する帯域の目安
 	fprintf(fp_log, "vftran : %s, %d intervals, span = %.5e s, rise = %.5e s (bandwidth 0.35/tr = %.5e Hz, sweep up to %.5e Hz)\n",
-		fn, nt, p->vftstop, p->vftr, fk, freq_at(p, p->nfreq - 1));
+		fn, nt, p->vftstop, (p->vfnwav > 0) ? tmin : p->vftr, fk, freq_at(p, p->nfreq - 1));
 	if (fk > freq_at(p, p->nfreq - 1)) {
 		printf("*** warning : vftran : the edge (0.35/tr = %.3e Hz) exceeds the swept band, the rational model is extrapolated\n", fk);
 	}
