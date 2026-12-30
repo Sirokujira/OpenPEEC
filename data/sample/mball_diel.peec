@@ -1,0 +1,22 @@
+OpenPEEC 1 0
+# 誘電率と透磁率の両方を持つ小さい球 (半径 a = 10 mm。同じ位置に mball と dball) と平面波
+# 波長より十分小さい球は、電気双極子 p = ε0 αe E0 と磁気双極子 m = αm H0 の和になる (厳密)
+#   αe = 4π a^3 (ε - 1)/(ε + 2)、αm = 4π a^3 (μ - 1)/(μ + 2)
+#   散乱断面積 k^4 (|αe|^2 + |αm|^2)/6π、消光断面積 -k Im(αe + αm)、前方の振幅 k^2 (αe + αm)/4π、後方の振幅 k^2 (αe - αm)/4π
+#   ε = μ なら後方散乱は 0 (Kerker の条件) : 電気と磁気の相対的な符号・位相を間違えると前方と入れ替わる
+# 近くの E = 入射 + 電気双極子の静電界 - jω μ0 m x r^/4πr^2、H = 入射 + 磁気双極子の界
+# 導体はポートのための短い線だけ (離してあるので散乱に効かない)。peec_check.sh の "ball eps + mu (dipoles)"。許容 5e-3
+# ほかに、高誘電率の角棒を環状の芯に通した回路 ("mrod brick through core" : ΔL = μ0 (μr - 1) h ln(ro/ri)/2π)、
+# L は磁性体だけ・C は誘電体だけの回路と一致すること ("mball + dball netlist") を確かめる
+title = ball with permittivity and permeability
+capacitance = 1
+node = 1 0.08 0 0
+wire = 0.08 0 0 0.0803 0 0 1e-5 5.8e7 1
+mball = 0.02 -0.01 0.03 0.01 5 10 0.3
+dball = 0.02 -0.01 0.03 0.01 8 10 0.3
+port = 1 0 50
+frequency = 1e6 1e6 0
+planewave = 50 20 2 1
+nearfield = 0.033 -0.008 0.045  0.033 -0.008 0.045  0 0 0
+farfield = 36 36
+end

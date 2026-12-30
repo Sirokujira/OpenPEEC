@@ -1054,6 +1054,12 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   同じ符号の磁荷が向かい合うので、地板とのすき間には `gap_check()` の下限は要らない (すき間 0 まで連続なことを実測)。
   番人は `mball ground (series)` / `mrod ground = mirror` / `mrod reciprocity`。
 
+- **誘電体とは準静的では独立** : 磁化は Lp、束縛電荷 (`dball` / `drod`) は電位係数だけを変え、互いに相手の行列に入らない。同じ場所に重ねれば
+  ε と μ の両方を持つ材料になる。磁化の −jωA が `dball` を分極する分は、導体の電流の −jωA と同じく省く (波長比の高次)。ブリックの枝は分極電流を
+  運ぶので、導体の枝と同じに荷重・循環・ΔLp を受ける (芯を通る変位電流)。ブリックのセルは太く、`surf_touch()` (厚さの分だけ膨らませる) では
+  離れていても拒否されるので、重なりは `brick_overlap()` で元の形から決める。
+  番人は `ball eps + mu (dipoles)` / `mrod brick through core` / `mball + dball netlist` / `mrod reciprocity`。
+
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
 `mrod N turns, 2 windings` / `mrod linked cores` / `mrod open wire` / `mball bar/plate/quad` / `mrod subdivided turn` /

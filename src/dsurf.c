@@ -950,14 +950,14 @@ int surf_touch(const struct dsurf_t *d, const seg_t *s, int skip, int *near)
 	return -1;
 }
 
-// ブリックは物体の外に置く (外にあればブリックの電荷セルは空気中の電荷と同じに扱える)。接するのはよい
-static int brick_overlap(const peec_t *p)
+// ブリックは物体 (誘電体・磁性体) の外に置く (外にあればブリックのセルは空気中の電荷・電流と同じに扱える)。接するのはよい。重なる物体の番号 (-1 = 無し)
+int brick_overlap(const peec_t *p, const dbody_t *body, int nb)
 {
 	for (int k = 0; k < p->ndiel; k++) {
 		shape_t s, t;
 		box_shape(&p->diel[k], &s);
-		for (int b = 0; b < p->ndbody; b++) {
-			const dbody_t *e = &p->dbody[b];
+		for (int b = 0; b < nb; b++) {
+			const dbody_t *e = &body[b];
 			if (e->kind == DBODY_BALL) {
 				double d2 = 0;
 				for (int i = 0; i < 3; i++) {
@@ -966,7 +966,7 @@ static int brick_overlap(const peec_t *p)
 					const double g = fmax(0, fabs(dot(r, s.ax[i])) - s.h[i]);
 					d2 += g * g;
 				}
-				if (sqrt(d2) < e->r - (1e-9 * (e->r + shape_scale(&s)))) return 1;
+				if (sqrt(d2) < e->r - (1e-9 * (e->r + shape_scale(&s)))) return b;
 				continue;
 			}
 			rod_shape(e, &t);
@@ -981,16 +981,16 @@ static int brick_overlap(const peec_t *p)
 						x[i] = s.c[i % 3] + (((i < 3) ? -1 : 1) * s.h[a] * s.ax[a][i % 3])
 						     + (u * s.h[(a + 1) % 3] * s.ax[(a + 1) % 3][i % 3]) + (v * s.h[(a + 2) % 3] * s.ax[(a + 2) % 3][i % 3]);
 					}
-					if (seg_clear(&t, x, &x[3], 0) < -tol) return 1;
+					if (seg_clear(&t, x, &x[3], 0) < -tol) return b;
 				}
 			}
-			if (rod_clear(&t, &s, 0, -tol * 1.001) < -tol) return 1;
+			if (rod_clear(&t, &s, 0, -tol * 1.001) < -tol) return b;
 			double y[6];
 			for (int i = 0; i < 6; i++) y[i] = (i < 3) ? e->c1[i] : e->c2[i - 3];
-			if ((e->ri <= 0) && (seg_clear(&s, y, &y[3], 0) < -tol)) return 1;
+			if ((e->ri <= 0) && (seg_clear(&s, y, &y[3], 0) < -tol)) return b;
 		}
 	}
-	return 0;
+	return -1;
 }
 
 // 物体 nb 個の表面を分割する (dsurf.c と msurf.c で共通)。位置関係・多面体の交差も調べ、使えなければ理由を表示して NULL を返す
@@ -1071,7 +1071,7 @@ int dsurf_build(peec_t *p, FILE *fp_log)
 	p->dsf = d;
 	if (d == NULL) return 1;
 	const int np = d->np;
-	if (brick_overlap(p)) {
+	if (brick_overlap(p, p->dbody, p->ndbody) >= 0) {
 		printf("%s\n", "*** dball / drod overlaps a dielectric brick");
 		return 1;
 	}

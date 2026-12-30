@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、522 判定)
+# 検証 (解析解・文献値との比較、525 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 522 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 525 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -483,7 +483,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     磁荷は −t、表面電流 M×n は +ψ_a curlφ_a + χ c h×n (c は軸の向きの電流で正)。平面波の荷重と放射ベクトルは同じ求積・同じ位相で組む (相反)
     (`mball plane wave (dipole)` / `mrod reciprocity` / `mrod toroid field` / `mball field noop`)。
     地板の鏡像は磁性体の外側の量 (V・r・c と場) だけに足し、S と N には入れない。磁荷の鏡像はどれも同じ符号 (|gp_sign|)、表面電流は gp_sign と gp_vec
-    (`mball ground (series)` / `mrod ground = mirror`)
+    (`mball ground (series)` / `mrod ground = mirror`)。誘電体とは準静的では独立 (ΔLp は Lp、束縛電荷は電位係数)
+    (`ball eps + mu (dipoles)` / `mrod brick through core` / `mball + dball netlist`)
 
 ## メモリ
 
@@ -616,7 +617,7 @@ Touchstone 2.0 の `peec.ts` も書き、全ポートの基準抵抗を `[Refere
   面の手前の半空間を φ の台形則 (面上は重み 1/2) で積分するので、φ 分割数は
   4 の倍数にして面上を格子点に載せる。
 - 曲面の誘電体 (`dball` / `drod`) は準静的で、遅延と併用できず、ブリックと重ねられない。近傍界の H は導体の電流の分だけ。
-- 磁性体 (`mball` / `mrod`) は線形・準静的。μr は一定か Debye / Lorentz 極 (drude / sigma は拒否) か表 (`table`、log f の線形補間、外挿は拒否)。導体・ほかの物体と接触できず、遅延・圧縮・basis・誘電体とは
+- 磁性体 (`mball` / `mrod`) は線形・準静的。μr は一定か Debye / Lorentz 極 (drude / sigma は拒否) か表 (`table`、log f の線形補間、外挿は拒否)。導体・ほかの物体と接触できず、誘電体ブリックとは接するのはよいが重ねられない (dball / drod は重ねてよい)。遅延・圧縮・basis とは
   併用できない。SPICE は tanδμ = 0 かつ分散なしだけ。芯の中を通る変位電流は入らない。
 - 分散のあるブリックの過剰容量は SPICE では R / L / C の枝で厳密に書く (`src/spice.c` の `sp_excess()`、`spice reimport (disp.)`)。
   分散の無い tanδ は因果的でないので拒否する。
