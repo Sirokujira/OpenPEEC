@@ -11,7 +11,7 @@
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
-ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形の芯、準静的)、誘電体ブリック (`dielectric`、
+ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形の芯、準静的。芯の中の B と損失は `corefield` → `core.csv`)、誘電体ブリック (`dielectric`、
 Ruehli の過剰容量)、遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`)、近傍界後処理
 (`nearfield` → `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射
 (`planewave` → `pw.csv`、EMC イミュニティ)、過渡応答 (`transient` →
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、532 判定)
+# 検証 (解析解・文献値との比較、535 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 532 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 535 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -82,7 +82,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/solve.c` | 周波数掃引、Z → S 変換 |
 | `src/output.c` | `peec.log` の表、`zin.csv`、Touchstone `peec.sNp` / 2.0 `peec.ts`、受動性 `passivity.csv`、混合モード `mixed.csv`、`dist.csv` |
 | `src/farfield.c` | 遠方界後処理 (`farfield` → `far.csv`、D / G / 放射効率。平面波の散乱界・RCS・光学定理 → `farpw.csv`) |
-| `src/nearfield.c` | 近傍界後処理 (`nearfield` → `near.csv` / 平面波の全界 `nearpw.csv`、E / H の遅延ポテンシャル) |
+| `src/nearfield.c` | 近傍界後処理 (`nearfield` → `near.csv` / 平面波の全界 `nearpw.csv`、E / H の遅延ポテンシャル)。芯の中の B と磁気損失 `corefield` → `core.csv` |
 | `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換。有理モデルの時間応答 `vftran` → `vftran.csv`) |
 | `tools/peec2h5.py` | CSV → HDF5 変換 (本体の依存を増やさないための外付け) |
 | `tools/basis_study.py` | 電流基底の次数の検討 (純 Python の独立実装。basis = 1 の検証の参照値) |
@@ -490,6 +490,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     (`ball eps + mu (dipoles)` / `mrod brick through core` / `mball + dball netlist`)。
     多角形の押し出し (`mprism`) は窓ごとに循環 c_k を持ち、ΔLp に χ Σ Q_kl c_k c_l が入る (`prism_harm()`。c は磁束関数の等高線、場の面電流は磁位 θ から)。分割した面が元の形そのものなので、接触・包含・重なりは分割した面で決める
     (`mprism closed cores` / `mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps`)
+    芯の中の B (`corefield`、`msurf_b()`) は等価な表面電流の界で求める。B = μ0 μr H は開いた芯の H の誤差を μr 倍にする
+    (E 形の芯で損失が 50 倍)。(`corefield loss vs port R` / `corefield closed form` / `corefield default/guard`)
 
 ## メモリ
 
@@ -502,7 +504,7 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
 OpenMP で並列化しているのは `lp_fill` (partial.c)、`pot_fill` (potential.c)、
 `lu_decomp` の残余行列更新 (lu.c)、GMRES の行列ベクトル積 (iterative.c)、
 H 行列のブロック充填と matvec (hmatrix.c)、前処理の葉 LU (precond.c)、
-近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c)、誘電体の表面パネル (dsurf.c)、磁性体の表面 (msurf.c) の 10 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
+近傍界と芯の中の B の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c)、誘電体の表面パネル (dsurf.c)、磁性体の表面 (msurf.c) の 10 箇所。**いずれも要素・行・ブロックごとに独立で、順序依存の加算
 (リダクション) を持たない** (GMRES の内積・Gram-Schmidt は直列。H 行列の
 matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化する。ブロックの
 行区間は木の階層をまたいで重なるので、行クラスタ単位の並列化は競合する —

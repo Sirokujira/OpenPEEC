@@ -6690,6 +6690,71 @@ for c in O EI; do
 done | awk 'BEGIN {PI = 4 * atan2(1, 1); g = 4e-7 * PI * 999999 * 3e-3; e[1] = 4.6858e-9; e[2] = g / 10.2340925; e[3] = 8.7446e-9; e[4] = g * 0.18930}
 	{k = (NR - 1) % 3; if (k == 0) a = $4; else {n++; y = ($4 - a) / (2e6 * PI); printf "%.4e %s %s %.5e %.5e\n", (y / e[n]) - 1, $1, $2, y, e[n]}}' |
 	mbchk "mprism closed cores" 6e-3 4 || status=1
+# (25) 芯の中の B と損失 (corefield.peec の先頭コメント)
+# cfp : core.csv の Σ loss dV を、磁性体を外したときの端子抵抗との差と比べる (物体は $1 個)
+cfp() {
+	run mb.peec
+	cp "$csv" "$WORK/cf_1.csv"; cp "$WORK/core.csv" "$WORK/cf_core.csv"
+	grep -Ev '^(mball|mrod|mprism|mpath|corefield)' "$MR" > "$WORK/cf_0.peec"
+	run cf_0.peec
+	awk -F, -v nb="$1" 'FNR == 1 {k++; next} k == 1 {r0 = $3} k == 2 {r1 = $3} k == 3 {p += $6 * $14; b[$2] = 1}
+		END {n = 0; for (q in b) n++; printf "%.4e P=%.6e bodies=%d\n", (n == nb) ? ((p / ((r1 - r0) / 2)) - 1) : 1, p, n}' "$csv" "$WORK/cf_1.csv" "$WORK/cf_core.csv"
+}
+{
+	cp "$SRC/corefield.peec" "$MR"
+	cfp 1
+	sed 's/^mprism = .*/& 0.1/; s/^end$/corefield = 2\nend/' "$SRC/mwindow.peec" > "$MR"
+	cfp 1
+	sed -e '/^planewave/d; /^nearfield/d; /^farfield/d' -e 's/^mball = .*/mball = 0.02 -0.01 0.03 0.01 5 10 0.3\nmrod = 0.02 -0.01 0.046 0.02 -0.01 0.052 0.012 0.006 2 16 2 200 0.1\ngroundplane = 0.015\ncorefield = 6/' "$SRC/mball_field.peec" > "$MR"
+	cfp 2
+	# 面導体 (リボン)・四辺形 (多角形)・層分割した面導体と、断面分割した角線 (体積セル) のそばの、μr = 3 の球 (導体の損失の変化が混ざらないように導電率は 1e12)
+	for c in 'plate = 0 0 0  0.04 0 0  0 0.01 0  1e-4 1e12 8 2' 'quad = 0 0 0  0.04 0 0  0.04 0.01 0  0 0.01 0  1e-4 1e12 8 2' 'plate = 0 0 0  0.04 0 0  0 0.01 0  1e-3 1e12 8 2 2' 'bar = 0 0.005 0 0.04 0.005 0 0.01 1e-3 1e12 8 2 2'; do
+		printf 'OpenPEEC 1 0\ntitle = ball near a strip\nnode = 1 0 0.005 0\nnode = 2 0.04 0.005 0\n%s\nmball = 0.021 0.006 0.007 0.005 5 3 0.5\ncorefield = 6\nport = 1 2 50\nfrequency = 1e6 1e6 0\nend\n' "$c" > "$MR"
+		cfp 1
+	done
+} | mbchk "corefield loss vs port R" 1e-2 7 || status=1
+{
+	# 環状の芯 (帰路は 20 m 先) : 点ごとの B_φ (実部と虚部、符号も) と、1.5 倍・逆相の励振での損失 (2.25 倍)。μr = 3 は線の界の分が 1/3 を占める
+	for m in '3 0.5' '1000 0.2'; do
+		{ printf 'OpenPEEC 1 0\ntitle = toroid\n'; mbrect 0 20 20 1; printf "mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 3 36 3 $m\ncorefield = 5\nexcitation = 1 1.5 180\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n"; } > "$MR"
+		run mb.peec
+		awk -F, -v m="$m" 'BEGIN {split(m, u, " ")}
+		NR > 1 {r = sqrt(($3 ^ 2) + ($4 ^ 2)); g = 2e-7 * u[1] * 1.5 / r; x = -$4 / r; y = $3 / r;
+			d = sqrt((($7 + (g * x)) ^ 2) + (($9 + (g * y)) ^ 2) + ($11 ^ 2) + (($8 - (g * u[2] * x)) ^ 2) + (($10 - (g * u[2] * y)) ^ 2) + ($12 ^ 2)) / (g * sqrt(1 + (u[2] ^ 2)));
+			if (!(d <= mx)) mx = d; p += $6 * $14; v += $6; n++}
+		END {printf "%.4e toroid B (mur = %s, %d points)\n", (n == 500) ? mx : 1, m, n; pi = 4 * atan2(1, 1);
+			printf "%.4e toroid P=%.5e\n", (p / (2 * pi * 1e5 * 4e-7 * pi * u[1] * u[2] * 2.25 * 0.01 * log(2) / (4 * pi))) - 1, p;
+			printf "%.4e toroid volume\n", (v / (pi * 3e-4 * 0.01)) - 1}' "$WORK/core.csv"
+	done
+	# 半径 1 m のループの中心の球 (一様な界)
+	printf 'OpenPEEC 1 0\ntitle = ball\nhelix = 0 0 0  0 0 1  1 0 0  0 0.9998  1e-4 5.8e7 60  1 2\nmball = 0 0 0 0.01 8 50\ncorefield = 5\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n' > "$MR"
+	run mb.peec
+	awk -F, 'NR > 1 {m = 2e-7 * 4 * atan2(1, 1) * 150 / 52; d = sqrt(($7 ^ 2) + ($9 ^ 2) + (((($11 < 0) ? -$11 : $11) - m) ^ 2)) / m; if (!(d <= mx)) mx = d; n++}
+		END {printf "%.4e ball (%d points)\n", (n == 250) ? mx : 1, n}' "$WORK/core.csv"
+} | mbchk "corefield closed form" 5e-3 7 || status=1
+# 既定では作らない、スレッド数によらない、不正な入力は拒否
+cfbad=0
+rm -f "$WORK/core.csv"
+sed '/^corefield/d' "$SRC/corefield.peec" > "$MR"
+run mb.peec
+[ -e "$WORK/core.csv" ] && cfbad=1
+sed 's/^corefield = .*/corefield = 1/' "$SRC/corefield.peec" > "$MR"
+for n in 1 4; do
+	(cd "$WORK" && "$PEEC" -n $n mb.peec > cf.out) || cfbad=1
+	cp "$WORK/core.csv" "$WORK/cf_n$n.csv"
+done
+cmp -s "$WORK/cf_n1.csv" "$WORK/cf_n4.csv" || cfbad=1
+for v in 's/^corefield = .*/corefield = 0/' 's/^corefield = .*/corefield = 65/' 's/^corefield = .*/corefield = x/' 's/^corefield = .*/corefield = 30/' '/^mp/d'; do
+	sed "$v" "$SRC/corefield.peec" > "$MR"
+	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && cfbad=1
+	grep -q 'corefield' "$WORK/cf.out" || cfbad=1
+done
+if [ "$cfbad" = 0 ]; then
+	printf "%-24s -> OK (no file by default, -n 1 = -n 4, 5 invalid inputs rejected)\n" "corefield default/guard"
+else
+	printf "%-24s -> NG\n" "corefield default/guard" >&2
+	status=1
+fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"

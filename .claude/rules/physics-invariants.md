@@ -1069,6 +1069,11 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   端面の対角線は、4 点が同じ円の上に並ぶときは入れ替えない (丸めで分割が OS ごとに変わらないように)。
   分割した面が元の形そのものなので、接触・包含は `mesh_cross()` / `surf_touch()`、ブリックとの重なりは `brick_in_prism()` が分割した面で決める。
   番人は `mprism closed cores` / `mrod toroid field` / `mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps` / `mrod reciprocity` / `mball guard`。
+- **芯の中の B は表面電流から (`msurf_b()`)** : B = μ0 (線の H + (1/4π) ∫ K × (x − x')/R³ dS)、K = M × n。H (線の界 + 磁荷の界) は
+  開いた芯では 1/μr 程度の小さい差なので、μ0 μr H とすると離散化の誤差が μr 倍になる (E 形の芯の損失が 50 倍)。損失は (ω μ'' / (2 μ0 |μr|²)) |B|²。
+  線の界は `branch_field()` の閉形式。近傍界の固定の求積点 (`nf_point()`) では、長い枝のそばで線の H がほとんど消える (4 m の枝から 1.5 cm で真値の 1 %)。
+  μr が大きいと見えないので、μr = 3 の環状の芯で確かめる。
+  番人は `corefield loss vs port R` (端子抵抗の増分 = エネルギーの保存、地板の鏡像) / `corefield closed form` / `corefield default/guard`。
 
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /

@@ -566,3 +566,184 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 
 	return ret;
 }
+
+/*
+磁性体の中の磁束密度と磁気損失 (corefield = n → core.csv)
+
+物体を体積要素に分け、要素の代表点で B を求める (線の界 + 磁化の等価な表面電流の界。
+B = μ0 μr H としないのは、開いた芯の H が 1/μr 程度の小さい差で、誤差が μr 倍になるため : msurf_b)。
+  球 : 半径 n × θ n × φ 2n、 円柱・環 : 半径 n × 軸 n × 周 4n、 多角形の押し出し : 端面の三角形を n² 個ずつ × 厚さ n
+要素の体積は厳密 (球と円柱は平面のパネルではなく元の曲面のもの)。磁気損失は P = (ω μ0 μ'' / 2) Σ |B / (μ0 μr)|² dV で、
+励振は波高値 1 A なので、端子抵抗の磁性体による増分 ΔR = 2P と独立に一致する
+*/
+#define CF_MAXPT 200000               // 点の総数の上限
+
+static void cf_add(double *q, size_t *n, const double *x, double dv)
+{
+	if (q != NULL) {
+		for (int c = 0; c < 3; c++) q[(4 * *n) + c] = x[c];
+		q[(4 * *n) + 3] = dv;
+	}
+	(*n)++;
+}
+
+// 物体 b の要素の中心と体積を q [4 x 点数] に入れる (q = NULL なら数えるだけ)。0 = 正常
+static int cf_points(const dbody_t *b, int m, double *q, size_t *n)
+{
+	double x[3];
+	if (b->kind == DBODY_BALL) {
+		const double dr = b->r / m, dt = PI / m, dp = PI / m;
+		for (int i = 0; i < m; i++) {
+			const double r0 = i * dr, r1 = (i + 1) * dr, r = 0.5 * (r0 + r1), vr = ((r1 * r1 * r1) - (r0 * r0 * r0)) / 3;
+			for (int j = 0; j < m; j++) {
+				const double th = (j + 0.5) * dt, vt = cos(j * dt) - cos((j + 1) * dt);
+				for (int k = 0; k < 2 * m; k++) {
+					const double ph = (k + 0.5) * dp;
+					x[0] = b->c1[0] + (r * sin(th) * cos(ph));
+					x[1] = b->c1[1] + (r * sin(th) * sin(ph));
+					x[2] = b->c1[2] + (r * cos(th));
+					cf_add(q, n, x, vr * vt * dp);
+				}
+			}
+		}
+	}
+	else if (b->kind == DBODY_ROD) {
+		double a[3], u[3], v[3], len = 0;
+		for (int c = 0; c < 3; c++) {
+			a[c] = b->c2[c] - b->c1[c];
+			len += a[c] * a[c];
+		}
+		len = sqrt(len);
+		for (int c = 0; c < 3; c++) a[c] /= len;
+		const int k0 = (fabs(a[0]) <= fabs(a[1])) ? ((fabs(a[0]) <= fabs(a[2])) ? 0 : 2) : ((fabs(a[1]) <= fabs(a[2])) ? 1 : 2);
+		const double s = sqrt(1 - (a[k0] * a[k0]));
+		for (int c = 0; c < 3; c++) u[c] = (((c == k0) ? 1 : 0) - (a[k0] * a[c])) / s;
+		for (int c = 0; c < 3; c++) v[c] = (a[(c + 1) % 3] * u[(c + 2) % 3]) - (a[(c + 2) % 3] * u[(c + 1) % 3]);
+		const double dr = (b->r - b->ri) / m, dz = len / m, dp = PI / (2 * m);
+		for (int i = 0; i < m; i++) {
+			const double r = b->ri + ((i + 0.5) * dr);
+			for (int j = 0; j < m; j++) {
+				for (int k = 0; k < 4 * m; k++) {
+					const double ph = (k + 0.5) * dp;
+					for (int c = 0; c < 3; c++) x[c] = b->c1[c] + ((j + 0.5) * dz * a[c]) + (r * ((cos(ph) * u[c]) + (sin(ph) * v[c])));
+					cf_add(q, n, x, r * dr * dp * dz);
+				}
+			}
+		}
+	}
+	else {
+		pmesh_t g;
+		if (prism_mesh(b, &g)) return 1;
+		for (int t = 0; t < g.nt; t++) {
+			const double *p0 = &g.x[2 * g.v[3 * t]], *p1 = &g.x[2 * g.v[(3 * t) + 1]], *p2 = &g.x[2 * g.v[(3 * t) + 2]];
+			const double e1[2] = {(p1[0] - p0[0]) / m, (p1[1] - p0[1]) / m}, e2[2] = {(p2[0] - p0[0]) / m, (p2[1] - p0[1]) / m};
+			const double dv = 0.5 * fabs((e1[0] * e2[1]) - (e1[1] * e2[0])) * b->thick / m;
+			for (int i = 0; i < m; i++) {
+				for (int j = 0; j < m - i; j++) {
+					for (int s = 0; s < ((i + j < m - 1) ? 2 : 1); s++) {
+						const double fa = i + ((s + 1) / 3.0), fb = j + ((s + 1) / 3.0);
+						const double pu = p0[0] + (fa * e1[0]) + (fb * e2[0]), pv = p0[1] + (fa * e1[1]) + (fb * e2[1]);
+						for (int k = 0; k < m; k++) {
+							for (int c = 0; c < 3; c++) x[c] = b->c1[c] + (pu * b->ax[0][c]) + (pv * b->ax[1][c]) + ((k + 0.5) * b->thick / m * b->ax[2][c]);
+							cf_add(q, n, x, dv);
+						}
+					}
+				}
+			}
+		}
+		prism_mesh_free(&g);
+	}
+	return 0;
+}
+
+int output_core(const peec_t *p, const char *fn, FILE *fp_log)
+{
+	if ((p->ncf <= 0) || (p->segi == NULL) || (p->msx == NULL)) return 0;
+
+	size_t npt = 0;
+	int ret = 0;
+	int *first = (int *)malloc((size_t)(p->nmbody + 1) * sizeof(int));
+	if (first == NULL) {
+		printf("%s\n", "*** memory allocation error (corefield)");
+		return 1;
+	}
+	for (int b = 0; (ret == 0) && (b < p->nmbody); b++) {
+		first[b] = (int)npt;
+		ret = cf_points(&p->mbody[b], p->ncf, NULL, &npt);
+		if (npt > CF_MAXPT) {
+			printf("*** corefield : too many points (more than %d); use a smaller number of divisions\n", CF_MAXPT);
+			free(first);
+			return 1;
+		}
+	}
+	first[p->nmbody] = (int)npt;
+
+	const int nms = msurf_nstate(p), np = (int)npt;
+	double *q = (double *)malloc((4 * npt + 1) * sizeof(double));
+	d_complex_t *hv = (d_complex_t *)malloc((3 * npt + 1) * sizeof(d_complex_t));
+	d_complex_t *cbuf = (d_complex_t *)malloc((size_t)p->nseg * sizeof(d_complex_t));
+	d_complex_t *mbuf = (d_complex_t *)malloc((size_t)(nms + 1) * sizeof(d_complex_t));
+	FILE *fp = NULL;
+	if (ret || (q == NULL) || (hv == NULL) || (cbuf == NULL) || (mbuf == NULL)) {
+		printf("%s\n", "*** memory allocation error (corefield)");
+		ret = 1;
+		goto done;
+	}
+	npt = 0;
+	for (int b = 0; (ret == 0) && (b < p->nmbody); b++) ret = cf_points(&p->mbody[b], p->ncf, q, &npt);
+	if (ret) {
+		printf("%s\n", "*** memory allocation error (corefield)");
+		goto done;
+	}
+	fp = fopen(fn, "w");
+	if (fp == NULL) {
+		printf("*** file %s open error.\n", fn);
+		ret = 1;
+		goto done;
+	}
+	fprintf(fp, "frequency[Hz],body,x[m],y[m],z[m],dV[m^3],Bx_real[T],Bx_imag[T],By_real[T],By_imag[T],Bz_real[T],Bz_imag[T],absB[T],loss[W/m^3]\n");
+	fprintf(fp_log, "=== flux density and loss in the magnetic bodies (%s) ===\n", (p->nexc > 0) ? "excitation" : "1 A into port #1");
+	fprintf(fp_log, "%14s %5s %8s %13s %13s %13s %13s\n", "frequency[Hz]", "body", "points", "volume[m^3]", "max|B|[T]", "rms|B|[T]", "loss[W]");
+
+	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
+		const double f = freq_at(p, ifreq), omega = 2 * PI * f;
+		const d_complex_t *cur = exc_mix(p, &p->segi[DIDX(p, ifreq, 0, 0)], p->nseg, cbuf);
+		const d_complex_t *msx = exc_mix(p, &p->msx[(size_t)ifreq * p->nport * nms], nms, mbuf);
+		int i;
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+		for (i = 0; i < np; i++) msurf_b(p, cur, msx, &q[4 * i], &hv[3 * i]);
+		for (int b = 0; b < p->nmbody; b++) {
+			const d_complex_t mu = msurf_mu(&p->mbody[b], f);
+			const double wl = -0.5 * omega * mu.i / (d_norm(mu) * MU0);     // 損失の密度 = wl |B|²
+			double vol = 0, bmax = 0, b2 = 0, loss = 0;
+			for (int k = first[b]; k < first[b + 1]; k++) {
+				const double *x = &q[4 * k];
+				double s = 0;
+				fprintf(fp, "%.9e,%d,%.9e,%.9e,%.9e,%.9e", f, b + 1, x[0], x[1], x[2], x[3]);
+				for (int c = 0; c < 3; c++) {
+					const d_complex_t v = d_rmul(MU0, hv[(3 * k) + c]);
+					s += d_norm(v);
+					fprintf(fp, ",%.9e,%.9e", v.r, v.i);
+				}
+				const double pd = wl * s;
+				fprintf(fp, ",%.9e,%.9e\n", sqrt(s), pd);
+				vol += x[3];
+				b2 += s * x[3];
+				loss += pd * x[3];
+				bmax = fmax(bmax, sqrt(s));
+			}
+			fprintf(fp_log, "%14.5e %5d %8d %13.5e %13.5e %13.5e %13.5e\n", f, b + 1, first[b + 1] - first[b], vol, bmax, sqrt(b2 / vol), loss);
+		}
+	}
+	fflush(fp_log);
+done:
+	if (fp != NULL) fclose(fp);
+	free(first);
+	free(q);
+	free(hv);
+	free(cbuf);
+	free(mbuf);
+	return ret;
+}

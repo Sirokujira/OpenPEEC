@@ -1485,6 +1485,14 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		else if (!strcmp(strkey, "grading")) {
 			p->grading = inum(strkey, token[2], 0, 1, &err);
 		}
+		else if (!strcmp(strkey, "corefield")) {
+			// corefield = n : 磁性体の中を n 分割の体積要素で走査し、磁束密度と磁気損失を出す
+			p->ncf = count(strkey, token[2], &err);
+			if ((p->ncf < 1) || (p->ncf > 64)) {
+				printf(errfmt2, "corefield");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "passivity")) {
 			// passivity = 1 : S の最大特異値 (受動性) と max|S - S^T| (相反性) を出す
 			p->passchk = inum(strkey, token[2], 0, 1, &err);
@@ -1835,6 +1843,10 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 		}
+	}
+	if (p->ncf && ((p->nmbody <= 0) || (p->nport <= 0))) {
+		printf("%s\n", "*** corefield requires mball / mrod / mprism and a port");
+		return 1;
 	}
 	if (p->vftran && (p->vfnp <= 0)) {
 		printf("%s\n", "*** vftran requires vectfit");
