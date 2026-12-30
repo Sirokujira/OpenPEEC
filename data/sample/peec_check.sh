@@ -5702,6 +5702,38 @@ awk 'function sinc(z) { return (z == 0) ? 1 : (sin(z) / z) }
 		for (k = 1; k <= n; k++) { p = 2 * pi * f[k] * t; s += 2 * ((((re[k] * xr[k]) - (im[k] * xi[k])) * cos(p)) - (((re[k] * xi[k]) + (im[k] * xr[k])) * sin(p))) }
 		d = (df * s) - q[5]; if (d < 0) d = -d; if (!(d <= mx)) { mx = d; at = t } m++; v = (q[5] < 0) ? -q[5] : q[5]; if (v > pk) pk = v }
 	END { ok = (m == 401) && (n == 150) && (mx <= 0.016 * pk); printf "%-24s n=%d rows=%d max|dy|/peak=%.4f (t = %.3e) -> %s (<= 0.016)\n", "vftran PEEC dipole", n, m, mx / pk, at, ok ? "OK" : "NG"; exit ok ? 0 : 1 }' "$WORK/peec.s1p" "$WORK/vftran.csv" || status=1
+# (21b) 折れ線の表と繰り返し。R // C (100 ohm、20 pF、tau = 2 ns) の Z と (17) (18) の回路
+#   (17) (18) と同じ波形を表で与える (共役対の極、d と e)
+printf 'time[ns] value\n0 0\n2;1 # ramp, then hold\n' > "$WORK/vt_ramp.txt"
+sed 's/^vftran = .*/vftran = 500e-9 5000 table vt_ramp.txt ns/' "$WORK/vt_rlc.peec" > "$WORK/vt_t1.peec"
+run vt_t1.peec
+vtchk "vftran table RLC" 10002 1e-6 '
+	function g(t,  al, w) { if (t <= 0) return 0; al = 5e6; w = sqrt(1e18 - (al * al)); return (10e-12 / 2e-9) * (1 - (exp(-al * t) * (cos(w * t) + ((al / w) * sin(w * t))))) }
+	function want(y, i, j, t) { return (y == "X") ? ((t < 2e-9) ? (t / 2e-9) : 1) : (g(t) - g(t - 2e-9)) }'
+#   台形波のクロック (vftran_clock.peec、12 周期) を R1 + L1 + (R2 // C2) に : 閉形式の重ね合わせ
+cp "$SRC/vftran_clock.peec" "$WORK/vt_t2.peec"
+run vt_t2.peec
+vtchk "vftran clock" 4008 1e-6 '
+	function r(t,  tau) { if (t <= 0) return 0; tau = 2e-9; return 100 * (t - (tau * (1 - exp(-t / tau)))) }
+	function u(t) { return (t > 0) ? t : 0 }
+	function h(t) { return (t >= 0) ? 1 : 0 }
+	function want(y, i, j, t,  x, s, z, k, q) {
+		x = 0; s = 0; z = 0;
+		for (k = 0; k < 12; k++) {
+			q = t - (k * 9e-9);
+			x += ((u(q) - u(q - 1e-9)) / 1e-9) - ((u(q - 3.5e-9) - u(q - 5e-9)) / 1.5e-9);
+			s += ((h(q) - h(q - 1e-9)) / 1e-9) - ((h(q - 3.5e-9) - h(q - 5e-9)) / 1.5e-9);
+			z += ((r(q) - r(q - 1e-9)) / 1e-9) - ((r(q - 3.5e-9) - r(q - 5e-9)) / 1.5e-9)
+		}
+		return (y == "X") ? x : ((10 * x) + (5e-9 * s) + z)
+	}'
+#   x = 1 - cos(2 pi 50 MHz t) を 1 周期 2000 点の表で、1 周期ごとに繰り返す : 滑らかな波形の厳密解 (折れ線の誤差は (w dt)^2/8 = 1.2e-6)
+awk 'BEGIN { p = 8 * atan2(1, 1); for (k = 0; k <= 2000; k++) printf "%.12e %.15e\n", k * 0.01, (k == 2000) ? 0 : (1 - cos(p * k / 2000)) }' > "$WORK/vt_sin.txt"
+printf 'OpenPEEC 1 0\ntitle = R // C\nresistor = 1 0 100\ncapacitor = 1 0 20e-12\nport = 1 0 50\nvectfit = 1 Z\nvftran = 200e-9 1999 table vt_sin.txt ns repeat 20e-9\nfrequency = 1e7 2e9 100\nend\n' > "$WORK/vt_t3.peec"
+run vt_t3.peec
+vtchk "vftran table sine" 4000 3e-6 '
+	function want(y, i, j, t,  w, k, e) { w = 1e8 * 4 * atan2(1, 1); if (y == "X") return 1 - cos(w * t); k = w * 2e-9; e = exp(-t / 2e-9);
+		return 100 * (1 - e - ((cos(w * t) + (k * sin(w * t)) - e) / (1 + (k * k)))) }'
 # (21) 既定では作らない、帯域を超える立上りの警告、不正な入力は拒否
 rm -f "$WORK/vftran.csv"
 vtbad=0
@@ -5716,8 +5748,31 @@ for v in 's/^vectfit = .*//' 's/^vftran = .*/vftran = 1e-8 10/' 's/^vftran = .*/
 	(cd "$WORK" && "$PEEC" -n 1 vt_bad.peec > vt_bad.out 2>&1) && vtbad=1
 	grep -q 'vftran' "$WORK/vt_bad.out" || vtbad=1
 done
+# 折れ線の表 : vtt <表の内容> <vftran の 5 語目から後の追加> <メッセージ>
+vtt() {
+	printf "$1" > "$WORK/vt_tab.txt"
+	sed "s/^vftran = .*/vftran = 1e-8 10 table vt_tab.txt $2/" "$WORK/vt_rlc.peec" > "$WORK/vt_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 vt_bad.peec > vt_bad.out 2>&1) && vtbad=1
+	grep -q "vftran.*$3" "$WORK/vt_bad.out" || vtbad=1
+}
+vtt '0 0\n1 1\n' 'min' ''
+vtt '0 0\n1 1\n' 'ns repeat 0' ''
+vtt '0 0\n1 1\n' 'ns repeat 5e-9' 'must end at 0'
+vtt '0 0\n1 1\n6 0\n' 'ns repeat 5e-9' 'longer'
+vtt '0 0\n1e-9 1\n2e-9 0\n' 'ns repeat 1e-16' 'too many'
+vtt '0 0.5\n1 1\n' 'ns' 'line 1 : the first value must be 0'
+vtt '0 0\n1 1\n1 0\n' 'ns' 'line 3 : times'
+vtt '%% x\n-1 0\n1 1\n' 'ns' 'line 2 : times'
+vtt '0 0 0\n1 1\n' 'ns' 'line 1 : two columns'
+vtt '0 0\n1O 1\n' 'ns' 'line 2 : not a finite'
+vtt '0 0\n' 'ns' 'at least 2 points'
+for v in '1e-9 1e-9 repeat 1e-8' '1e-9 1e-9 1e-9 repeat 2e-9' 'table no_such.txt'; do
+	sed "s/^vftran = .*/vftran = 1e-8 10 $v/" "$WORK/vt_rlc.peec" > "$WORK/vt_bad.peec"
+	(cd "$WORK" && "$PEEC" -n 1 vt_bad.peec > vt_bad.out 2>&1) && vtbad=1
+	grep -q 'vftran' "$WORK/vt_bad.out" || vtbad=1
+done
 if [ "$vtbad" = 0 ]; then
-	printf "%-24s -> OK (no file by default, fast-edge warning, 7 invalid inputs rejected)\n" "vftran default/guard"
+	printf "%-24s -> OK (no file by default, fast-edge warning, 21 invalid inputs rejected)\n" "vftran default/guard"
 else
 	printf "%-24s -> NG\n" "vftran default/guard" >&2
 	status=1

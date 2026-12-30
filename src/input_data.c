@@ -1495,8 +1495,38 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		}
 		else if (!strcmp(strkey, "vftran")) {
 			// vftran = tstop samples tr [width [tf]] : 有理モデルの時間応答 (width 省略でステップ)
+			// vftran = tstop samples tr width tf repeat 周期 : 台形波の繰り返し
+			// vftran = tstop samples table ファイル [s|ms|us|ns|ps] [repeat 周期] : 折れ線の波形
+			const int tab = (ntoken > 4) && !strcmp(token[4], "table"), rep = (ntoken > 6) && !strcmp(token[ntoken - 2], "repeat");
 			int bad = (ntoken < 5);
-			if (!bad) {
+			free(p->vfwav);
+			p->vfwav = NULL;
+			p->vfnwav = 0;
+			p->vfrep = 0;
+			if (rep) {
+				p->vfrep = num(strkey, token[ntoken - 1], &err);
+				ntoken -= 2;
+				bad = !(p->vfrep > 0) || (!tab && (ntoken != 7));
+			}
+			if (!bad && tab) {
+				static const char *const uname[5] = {"s", "ms", "us", "ns", "ps"};
+				static const double uval[5] = {1, 1e-3, 1e-6, 1e-9, 1e-12};
+				double unit = (ntoken == 6) ? 1 : 0;
+				p->vftstop = num(strkey, token[2], &err);
+				p->vftran = count(strkey, token[3], &err);
+				for (int k = 0; (ntoken == 7) && (k < 5); k++) {
+					if (!strcmp(token[6], uname[k])) unit = uval[k];
+				}
+				bad = !(p->vftstop > 0) || (p->vftran < 1) || (p->vftran > 1000000) || (unit == 0);
+				if (!bad) {
+					char msg[BUFSIZ];
+					if (wave_table_read(p, token[5], unit, msg, sizeof(msg))) {
+						printf("*** vftran : %s\n", msg);
+						return 1;
+					}
+				}
+			}
+			else if (!bad) {
 				p->vftstop = num(strkey, token[2], &err);
 				p->vftran = count(strkey, token[3], &err);
 				p->vftr = num(strkey, token[4], &err);
@@ -1504,6 +1534,37 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				p->vftf = (ntoken > 6) ? num(strkey, token[6], &err) : p->vftr;
 				bad = !(p->vftstop > 0) || (p->vftran < 1) || (p->vftran > 1000000) || !(p->vftr > 0) ||
 					((ntoken > 5) && !(p->vftw >= 0)) || !(p->vftf > 0);
+			}
+			if (!bad && rep && !tab) {
+				// 繰り返す台形波は折れ線として扱う
+				const double t[4] = {0, p->vftr, p->vftr + p->vftw, p->vftr + p->vftw + p->vftf};
+				p->vfwav = (double *)malloc(8 * sizeof(double));
+				if (p->vfwav == NULL) {
+					printf("%s\n", "*** memory allocation error (vftran)");
+					return 1;
+				}
+				for (int k = 0; k < 4; k++) {
+					if ((k == 2) && !(t[2] > t[1])) continue;
+					p->vfwav[2 * p->vfnwav] = t[k];
+					p->vfwav[(2 * p->vfnwav) + 1] = ((k == 1) || (k == 2)) ? 1 : 0;
+					p->vfnwav++;
+				}
+			}
+			if (!bad && rep) {
+				// 1 周期の終わりは始め (0) に戻る。区切りの数 (計算量) にも上限を置く
+				const double *w = p->vfwav, *e = &w[2 * (p->vfnwav - 1)];
+				if (e[1] != 0) {
+					printf("%s\n", "*** vftran : a repeated waveform must end at 0");
+					return 1;
+				}
+				if (e[0] - w[0] > p->vfrep * (1 + 1e-12)) {
+					printf("*** vftran : the waveform is longer (%g s) than the repeat period\n", e[0] - w[0]);
+					return 1;
+				}
+				if (p->vftstop / p->vfrep * p->vfnwav > 1e7) {
+					printf("%s\n", "*** vftran : too many repeated edges (> 1e7) up to tstop");
+					return 1;
+				}
 			}
 			if (bad) {
 				printf(errfmt2, "vftran");
@@ -1951,6 +2012,7 @@ void peec_free(peec_t *p)
 		free(p->mbody[b].tab);
 		free(p->mbody[b].poly);
 	}
+	free(p->vfwav);
 	free(p->mbody);
 	free(p->msx);
 	free(p->msxpw);
