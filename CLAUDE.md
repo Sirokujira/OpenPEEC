@@ -9,7 +9,7 @@ OpenFDTD の姉妹プロジェクトで、ビルド規約・移植性規則を�
 導体は丸線 (`wire`) / 角線 (`bar`) (どちらも断面分割で表皮・近接効果) / 面導体 (`plate` = 矩形、
 `quad` = 凸四辺形、`disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開。いずれも厚み方向の層分割可)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。ほかに無限 PEC 地板 (`groundplane`、
 鏡像法)、誘電体ブリック (`dielectric`、Ruehli の過剰容量)、曲面の誘電体 (`dball` / `drod`、表面の束縛電荷、準静的)、
-線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形・窓の閉じた芯、一定の複素透磁率か Debye / Lorentz 分散か表、準静的)、
+線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形・窓の閉じた芯、一定の複素透磁率か Debye / Lorentz 分散か表、準静的。芯の中の B と損失は `corefield` → `core.csv`)、
 遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`、`excitation` で多ポートの重み付き励振)、近傍界後処理 (`nearfield` →
 `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射 (`planewave` → `pw.csv`、
 EMC イミュニティ)、過渡応答 (`transient` → `tran.csv`、掃引の逆 FFT)、
@@ -26,7 +26,7 @@ S / Y / Z の有理モデルの受動性を全周波数で検査し、受動化�
 平面波の誘起端子電圧も当てはめられる (`vectfit = N V`)。
 逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z / H / G パラメータ (混合モードも可) を N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
-`nearfield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` / `vftran` は既定で無効 (キー省略時は従来動作と
+`nearfield` / `corefield` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` / `vftran` は既定で無効 (キー省略時は従来動作と
 完全一致)。
 
 CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本体は
@@ -88,7 +88,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/solve.c` | 周波数掃引 |
 | `src/output.c` | `peec.log` の表、`zin.csv`、Touchstone `peec.sNp` / 2.0 `peec.ts`、受動性 `passivity.csv`、混合モード `mixed.csv`、`dist.csv` |
 | `src/farfield.c` | 遠方界後処理 (`farfield` → `far.csv`、D / G / 放射効率。平面波の散乱界・RCS・光学定理 → `farpw.csv`) |
-| `src/nearfield.c` | 近傍界後処理 (`nearfield` → `near.csv` / 平面波の全界 `nearpw.csv`、E / H の遅延ポテンシャル) |
+| `src/nearfield.c` | 近傍界後処理 (`nearfield` → `near.csv` / 平面波の全界 `nearpw.csv`、E / H の遅延ポテンシャル)。芯の中の B と磁気損失 `corefield` → `core.csv` |
 | `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換。有理モデルの時間応答 `vftran` → `vftran.csv`) |
 | `tools/peec2h5.py` | CSV → HDF5 変換 (本体の依存を増やさないための外付け) |
 | `tools/basis_study.py` | 電流基底の次数の検討 (純 Python の独立実装。basis = 1 の検証の参照値) |
@@ -153,7 +153,7 @@ Touchstone 1.1 は 1 個しか記録できないので port#1 の値を書いて
 OpenMP で並列化しているのは `lp_fill` (partial.c)、`pot_fill` (potential.c)、
 `lu_decomp` の残余行列更新 (lu.c)、GMRES の行列ベクトル積 (iterative.c)、
 H 行列のブロック充填と matvec (hmatrix.c)、前処理の葉 LU (precond.c)、
-近傍界の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c)、誘電体の表面パネル (dsurf.c)、磁性体の表面 (msurf.c) の 10 箇所。**いずれも要素・行・ブロック・
+近傍界と芯の中の B の観測点ループ (nearfield.c)、角線の断面 (`mtl_bar` + `mtl_skin`、xsect.c)、誘電体の表面パネル (dsurf.c)、磁性体の表面 (msurf.c) の 10 箇所。**いずれも要素・行・ブロック・
 観測点ごとに独立で、順序依存の加算 (リダクション) を持たない**
 (GMRES の内積・Gram-Schmidt は直列。H 行列の
 matvec は葉行クラスタ = 出力の互いに素な区間ごとに並列化し、区間内の

@@ -887,7 +887,7 @@ int mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nms
 }
 
 // 周波数 f の複素比透磁率。表は log f についての線形補間 (範囲の外は入力検査で拒否。丸めの分だけ端の値にする)
-static d_complex_t body_mu(const dbody_t *b, double f)
+d_complex_t msurf_mu(const dbody_t *b, double f)
 {
 	if (b->nt <= 0) return diel_eps(&b->mat, f);
 	int lo = 0, hi = b->nt - 1;
@@ -916,7 +916,7 @@ int msurf_disp(const peec_t *p)
 // 磁性体のまわりの場 (平面波・遠方界・近傍界) を求めるか
 int msurf_field(const peec_t *p)
 {
-	return (p->nmbody > 0) && ((p->npw > 0) || (p->ffnth > 0) || (p->nnf > 0));
+	return (p->nmbody > 0) && ((p->npw > 0) || (p->ffnth > 0) || (p->nnf > 0) || (p->ncf > 0));
 }
 
 static int same_mat(const dbody_t *ba, const dbody_t *bb)
@@ -1103,7 +1103,7 @@ int msurf_freq(peec_t *p, double f)
 	d_complex_t *chi = m->chi;
 	if (m->done) return 0;
 	for (int o = 0; o < m->nb; o++) {
-		chi[o] = body_mu(&p->mbody[o], f);
+		chi[o] = msurf_mu(&p->mbody[o], f);
 		chi[o].r -= 1;
 		// 高い周波数で μr -> 1 : 1/χ があふれないように (この χ の ΔLp は丸めより小さい)
 		if (d_abs(chi[o]) < 1e-12) chi[o] = d_complex(1e-12, 0);
@@ -1970,4 +1970,151 @@ void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const dou
 		}
 	}
 	for (int c = 0; c < 3; c++) ev[c] = d_add(ev[c], d_mul(d_complex(0, -omega * MU0 / (4 * PI)), a[c]));
+}
+
+// 一様な面密度 1 の三角形の界 ∫(x - y)/R³ dS (閉形式) を h に w 倍で足す
+static void tri_field(const double *y0, const double *y1, const double *y2, const double *x, double w, double *h)
+{
+	mpan_t s;
+	double e1[3], e2[3], v[4], u[3] = {0, 0, 0};
+	memset(&s, 0, sizeof(s));
+	s.nv = 3;
+	s.nt = 1;
+	for (int c = 0; c < 3; c++) {
+		s.x[0][c] = y0[c];
+		s.x[1][c] = y1[c];
+		s.x[2][c] = y2[c];
+		s.x[3][c] = y0[c];
+		e1[c] = y1[c] - y0[c];
+		e2[c] = y2[c] - y0[c];
+	}
+	cross(e1, e2, s.n);
+	const double a = sqrt(dot(s.n, s.n));
+	if (!(a > 0)) return;
+	for (int c = 0; c < 3; c++) s.n[c] /= a;
+	panel_pot(&s, x, 0, v, NULL, u);
+	for (int c = 0; c < 3; c++) h[c] += w * u[c];
+}
+
+/*
+枝 s (1 A) の点 x での 4π H = t × ∫(x - y)/R³ (鏡像 im は幾何だけ。電流の符号は呼び出し側)。panel_vecpot() と同じく、
+線分・リボン・多角形とも閉形式 (体積セルは厚み方向の Gauss の 2 点)。近傍界 (nearfield.c) の固定の求積点では、長い枝のそばの点が狂う
+*/
+static void branch_field(const seg_t *s, const peec_t *p, int im, const double *x, double *o)
+{
+	double x1[3], x2[3], t[3], h[3] = {0, 0, 0};
+	for (int c = 0; c < 3; c++) {
+		x1[c] = s->x1[c];
+		x2[c] = s->x2[c];
+	}
+	const int line = (s->npv <= 0) && (s->wid <= 0), nl = (s->vol && !line) ? 2 : 1;
+	if (im > 0) {
+		gp_pt(p, im, x1);
+		gp_pt(p, im, x2);
+	}
+	for (int c = 0; c < 3; c++) t[c] = (x2[c] - x1[c]) / s->len;
+	if (line) {
+		double a[3], b[3], d[3];
+		for (int c = 0; c < 3; c++) {
+			a[c] = x[c] - x1[c];
+			b[c] = x[c] - x2[c];
+		}
+		const double u1 = dot(a, t), u2 = dot(b, t);
+		for (int c = 0; c < 3; c++) d[c] = a[c] - (u1 * t[c]);
+		const double r2 = dot(d, d);
+		if (r2 > 0) {
+			for (int c = 0; c < 3; c++) h[c] = d[c] * ((u1 / sqrt(dot(a, a))) - (u2 / sqrt(dot(b, b)))) / r2;
+		}
+	}
+	else {
+		double w[3] = {0, 0, 0}, v[POLY_MAX + 1][3];
+		const int nv = (s->npv > 0) ? s->npv : 4;
+		if (nl == 2) {
+			const double d[3] = {s->x2[0] - s->x1[0], s->x2[1] - s->x1[1], s->x2[2] - s->x1[2]};
+			cross(d, s->wv, w);
+			const double l = s->thick / (2 * sqrt(3) * sqrt(dot(w, w)));
+			for (int c = 0; c < 3; c++) w[c] *= l;
+		}
+		for (int k = 0; k < nl; k++) {
+			for (int i = 0; i < nv; i++) {
+				for (int c = 0; c < 3; c++) {
+					v[i][c] = (s->npv > 0) ? s->pv[(3 * i) + c]
+						: ((((i == 0) || (i == 3)) ? s->x1[c] : s->x2[c]) + (((i < 2) ? -0.5 : 0.5) * s->wid * s->wv[c]));
+					v[i][c] += (k ? -1 : 1) * w[c];
+				}
+				if (im > 0) gp_pt(p, im, v[i]);
+			}
+			for (int i = 1; i + 1 < nv; i++) tri_field(v[0], v[i], v[i + 1], x, 1 / (nl * s->wid), h);
+		}
+	}
+	cross(t, h, o);
+}
+
+/*
+点 pt の B/μ0 (準静的) : 枝の電流 cur の界と、磁化の状態 x の等価な表面電流 K = M x n の界。
+
+芯の中の H は、線の界と磁荷の界という大きな値の差 (およそ 1/μr) なので、B = μ0 μr H とすると離散化の誤差が μr 倍になる。
+表面電流から求めた B には、この桁落ちが無い
+*/
+void msurf_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, const double *pt, d_complex_t *bv)
+{
+	const struct msurf_t *m = p->msf;
+	double rule[MS_NQ][4];
+	const int nq = tri_rule(2, rule);
+	d_complex_t a[3] = {{0, 0}, {0, 0}, {0, 0}};
+	for (int j = 0; j < p->nseg; j++) {
+		for (int im = 0; im <= gp_nimg(p); im++) {
+			double h[3];
+			branch_field(&p->seg[j], p, im, pt, h);
+			for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(((im > 0) ? gp_sign(p, im) : 1) * h[c], cur[j]));
+		}
+	}
+	for (int o = 0; o < m->nb; o++) {
+		const dbody_t *b = &p->mbody[o];
+		const d_complex_t *ps = &x[m->np + m->nv0[o]], *cr = &x[m->np + m->nvt + m->h0[o]];
+		const int nh = m->h0[o + 1] - m->h0[o];
+		for (int i = m->first[o]; i < m->first[o + 1]; i++) {
+			const mpan_t *e0 = &m->pan[i];
+			for (int im = 0; im <= gp_nimg(p); im++) {
+				mpan_t e;
+				const double sg = (im > 0) ? gp_sign(p, im) : 1, w = image_panel(p, e0, im, &e);
+				for (int t = 0; t < e.nt; t++) {
+					// 三角形 1 枚の ∫(x - y)/R³ dS
+					const double *y0 = (e.nt == 1) ? e.x[0] : e.x[e.nv], *y1 = (e.nt == 1) ? e.x[1] : e.x[t], *y2 = (e.nt == 1) ? e.x[2] : e.x[(t + 1) % e.nv];
+					double h[3] = {0, 0, 0};
+					d_complex_t k[3];
+					tri_field(y0, y1, y2, pt, 1, h);
+					tri_current(&e, t, ps, k);
+					for (int c = 0; c < 3; c++) {
+						const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+						a[c] = d_add(a[c], d_rmul(w, d_sub(d_rmul(h[c2], k[c1]), d_rmul(h[c1], k[c2]))));
+					}
+					for (int l = 0; l < nh; l++) {
+						double k0[3], u[3];
+						hole_k(m, b, o, l, i, e0->cen[t], k0);
+						if (im > 0) gp_vec(p, im, k0);
+						cross(k0, h, u);
+						for (int q = 0; (m->hk[o] == NULL) && (q < nq); q++) {
+							double y[3], kq[3], d[3], g[3];
+							tri_point(e0, t, rule[q], y);
+							hole_k(m, b, o, l, i, y, kq);
+							if (im > 0) {
+								gp_pt(p, im, y);
+								gp_vec(p, im, kq);
+							}
+							for (int c = 0; c < 3; c++) {
+								d[c] = pt[c] - y[c];
+								kq[c] -= k0[c];
+							}
+							const double r = sqrt(dot(d, d));
+							cross(kq, d, g);
+							for (int c = 0; (r > 0) && (c < 3); c++) u[c] += e.at[t] * rule[q][3] * g[c] / (r * r * r);
+						}
+						for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(sg * u[c], cr[l]));
+					}
+				}
+			}
+		}
+	}
+	for (int c = 0; c < 3; c++) bv[c] = d_rmul(1 / (4 * PI), a[c]);
 }

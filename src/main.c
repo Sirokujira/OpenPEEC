@@ -172,6 +172,7 @@ int main(int argc, char *argv[])
 	    output_dist(&peec, FN_DIST) || output_far(&peec, FN_FAR, fp_log) ||
 	    output_farpw(&peec, FN_FARPW, fp_log) ||
 	    output_near(&peec, FN_NEAR, FN_NEARPW, fp_log) ||
+	    output_core(&peec, FN_CORE, fp_log) ||
 	    output_pw(&peec, FN_PW, fp_log) || output_tran(&peec, FN_TRAN, fp_log)) {
 		peec_free(&peec);
 		fclose(fp_log);
@@ -226,6 +227,10 @@ int main(int argc, char *argv[])
 			strcat(str, ", ");
 			strcat(str, FN_NEARPW);
 		}
+	}
+	if (peec.ncf > 0) {
+		strcat(str, ", ");
+		strcat(str, FN_CORE);
 	}
 	if (peec.pw) {
 		strcat(str, ", ");

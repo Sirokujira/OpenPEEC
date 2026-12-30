@@ -28,6 +28,7 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 #define FN_TRAN "tran.csv"
 #define FN_NEAR "near.csv"
 #define FN_NEARPW "nearpw.csv"
+#define FN_CORE "core.csv"
 #define FN_MM "mixed.csv"
 #define FN_FARPW "farpw.csv"
 #define FN_CIR "peec.cir"
@@ -447,6 +448,7 @@ typedef struct {
 	int    basis;                 // basis = 1 : 区分線形の電流基底 (細線のみ、basis.c)
 	int    spice;                 // spice = 1 : 準静的な等価回路を SPICE ネットリストに出す (spice.c)
 	int    tsver;                 // touchstone = 2 : peec.sNp に加えて Touchstone 2.0 (peec.ts) も書く
+	int    ncf;                   // corefield = n : 磁性体の中の B と磁気損失 (core.csv) の分割数 (0 で無効)
 	int    passchk;               // passivity = 1 : S の最大特異値と非対称性 (passivity.csv)
 	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
 	int    vfpar;                 // 近似するパラメータ 'S' (既定) / 'Y' / 'Z' / 'V' (平面波の誘起電圧)
@@ -641,6 +643,7 @@ void dsurf_ff_add(const peec_t *p, const d_complex_t *mom, double omega, double 
 
 // msurf.c
 int  msurf_lp(peec_t *p, FILE *fp_log);
+d_complex_t msurf_mu(const dbody_t *b, double f);
 int  msurf_disp(const peec_t *p);
 int  msurf_field(const peec_t *p);
 int  msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b);
@@ -648,6 +651,7 @@ int  msurf_nstate(const peec_t *p);
 int  msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int nw, double kw, d_complex_t *x);
 void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double rh[3], d_complex_t nv[3]);
 void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const double *pt, d_complex_t *ev, d_complex_t *hv);
+void msurf_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, const double *pt, d_complex_t *bv);
 int  mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nmsg);
 int  msurf_freq(peec_t *p, double f);
 void msurf_free(struct msurf_t *m);
@@ -773,6 +777,7 @@ int  output_far(const peec_t *p, const char *fn, FILE *fp_log);
 int  output_farpw(const peec_t *p, const char *fn, FILE *fp_log);
 
 // nearfield.c
+int  output_core(const peec_t *p, const char *fn, FILE *fp_log);
 int  output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log);
 
 // transient.c

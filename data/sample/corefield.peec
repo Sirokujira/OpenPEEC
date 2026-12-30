@@ -1,0 +1,24 @@
+OpenPEEC 1 0
+# 芯の中の磁束密度と磁気損失 (corefield = n → core.csv) : 中央の脚に 1 回巻いた E 形の芯 (mcore.peec と同じ形、μr = 1000 (1 - 0.1j))
+#
+# 判定 (peec_check.sh の "corefield ...") :
+#   (1) loss vs port R : 芯の体積で積分した損失 P = Σ (ω μ'' / (2 μ0 |μr|²)) |B|² dV は、エネルギーの保存から端子抵抗の増分と P = ΔR I²/2 (I = 1 A)
+#       で一致する。ΔR は磁性体を外した zin.csv との差で、場を通らない別の経路。この E 形・窓の閉じた芯・球と環の 2 個を地板の上に置いたもの
+#       (損失の合計)・面導体と角線のそばの球 (線以外のセルの界)。E 形の芯の H は大きな値の差なので、B = μ0 μr H とすると損失が 50 倍になる
+#   (2) toroid : 軸上に線を通した環状の芯 (μr = 3 と 1000。3 は線の界の抜けも見える) は、アンペールの法則だけで B(r) = μ0 |μr| I / (2 π r)、P = ω μ0 μ'' I² h ln(b/a) / (4 π)
+#   (3) ball in uniform field : 半径 1 m のループの中心に置いた半径 1 cm の球の B は一様で 3 μr / (μr + 2) · μ0 I / (2 · 1 m)
+title = flux density and loss in an E core with one turn on the centre leg
+node = 1 6e-3 8.005e-3 -2e-3
+node = 2 6e-3 7.995e-3 -2e-3
+wire = 6e-3 8.005e-3 -2e-3  6e-3 12e-3 -2e-3  1e-5 5.8e7 6
+wire = 6e-3 12e-3 -2e-3  6e-3 12e-3 5e-3  1e-5 5.8e7 6
+wire = 6e-3 12e-3 5e-3  6e-3 4e-3 5e-3  1e-5 5.8e7 6
+wire = 6e-3 4e-3 5e-3  6e-3 4e-3 -2e-3  1e-5 5.8e7 6
+wire = 6e-3 4e-3 -2e-3  6e-3 7.995e-3 -2e-3  1e-5 5.8e7 6
+mprism = 0 0 0  1 0 0  0 1 0  3e-3 1e-3  1000 0.1
+mpath = line 0 0  10e-3 0  10e-3 3e-3  3e-3 3e-3  3e-3 6e-3  10e-3 6e-3
+mpath = line 10e-3 10e-3  3e-3 10e-3  3e-3 13e-3  10e-3 13e-3  10e-3 16e-3  0 16e-3
+corefield = 4
+port = 1 2 50
+frequency = 1e6 1e6 0
+end
