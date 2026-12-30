@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、528 判定)
+# 検証 (解析解・文献値との比較、529 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 528 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 529 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -65,7 +65,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/potential.c` | 電位係数 P と節点容量行列 C = P⁻¹ |
 | `src/dsurf.c` | 曲面の誘電体 (`dball` / `drod`) の表面の束縛電荷を消去した電位係数 (準静的) |
 | `src/msurf.c` | 線形の磁性体 (`mball` / `mrod`) が部分インダクタンスに足す ΔLp (準静的、表面の Galerkin 法のエネルギーの形、環状の芯の循環) と、磁化が作る場 (平面波・近傍界・遠方界) |
-| `src/prism.c` | 多角形を押し出した磁性体 (`mprism` / `mpath`) の外形の検査と、端面の三角形分割 (耳切り + Delaunay) |
+| `src/prism.c` | 多角形を押し出した磁性体 (`mprism` / `mpath`) の輪郭 (外形と窓) の検査、端面の三角形分割 (耳切り + Delaunay)、窓のまわりの循環の界 (断面の Laplace 問題、1 次の三角形要素) |
 | `src/basis.c` | 区分線形の電流基底 (basis = 1) の結合 K / X、平面波の右辺と遠方界の傾斜関数の項 |
 | `src/spice.c` | 準静的な PEEC 等価回路の SPICE ネットリスト出力 (spice = 1 → peec.cir) |
 | `src/mtl.c` | 多導体の伝送線路 (mtl) の特性インピーダンス行列と透過行列 (行列の平方根・指数関数) |
@@ -86,7 +86,7 @@ ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/pe
 | `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換。有理モデルの時間応答 `vftran` → `vftran.csv`) |
 | `tools/peec2h5.py` | CSV → HDF5 変換 (本体の依存を増やさないための外付け) |
 | `tools/basis_study.py` | 電流基底の次数の検討 (純 Python の独立実装。basis = 1 の検証の参照値) |
-| `tools/vie_core.py` | C 形・E 形の芯の ΔL の独立実装 (体積積分方程式、numpy。`mprism` の検証の参照値) |
+| `tools/vie_core.py` | C 形・E 形・窓の閉じた芯の ΔL の独立実装 (体積積分方程式と断面の差分法、numpy。`mprism` の検証の参照値) |
 
 状態はグローバル変数ではなく `peec_t` コンテキスト構造体 1 個を main で
 確保して関数に渡す。
@@ -487,8 +487,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     地板の鏡像は磁性体の外側の量 (V・r・c と場) だけに足し、S と N には入れない。磁荷の鏡像はどれも同じ符号 (|gp_sign|)、表面電流は gp_sign と gp_vec
     (`mball ground (series)` / `mrod ground = mirror`)。誘電体とは準静的では独立 (ΔLp は Lp、束縛電荷は電位係数)
     (`ball eps + mu (dipoles)` / `mrod brick through core` / `mball + dball netlist`)。
-    多角形の押し出し (`mprism`) は穴の無い形だけなので循環 c は 0。分割した面が元の形そのものなので、接触・包含・重なりは分割した面で決める
-    (`mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps`)
+    多角形の押し出し (`mprism`) は窓ごとに循環 c_k を持ち、ΔLp に χ Σ Q_kl c_k c_l が入る (`prism_harm()`。c は磁束関数の等高線、場の面電流は磁位 θ から)。分割した面が元の形そのものなので、接触・包含・重なりは分割した面で決める
+    (`mprism closed cores` / `mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps`)
 
 ## メモリ
 

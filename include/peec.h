@@ -213,6 +213,7 @@ typedef struct {
 // 曲面の誘電体 (dsurf.c)。表面を平面のパネルに分け、束縛電荷を未知数にする (準静的)
 #define DBODY_BALL 0
 #define DBODY_ROD  1
+#define PRISM_MAXHOLE 16              // 多角形の押し出しの窓の数の上限
 #define DBODY_PRISM 2                 // 多角形の押し出し (磁性体だけ)
 #define DS_MAXPAN  8000               // 表面パネルの総数の上限
 typedef struct {
@@ -227,8 +228,26 @@ typedef struct {
 	// 多角形の押し出し (c1, c2 = 端面の外接長方形の中心、r = 外接円の半径。prism_check() が決める)
 	double ax[3][3], thick, h;    // 面内の軸 u, v と押し出しの向き (単位ベクトル)、厚さ、パネルの目標の辺長
 	int    npoly;
-	double *poly, area;           // [2 npoly] 外形の (u, v)、反時計回り。その面積
+	double *poly, area;           // [2 npoly] 輪郭の (u, v)。外形は反時計回り、窓 (穴) は時計回り。面積は窓を除いたもの
+	int    nhole, cst[PRISM_MAXHOLE + 2]; // 窓の数と、輪郭 k (0 = 外形) の最初の点 cst[k] .. cst[k + 1] - 1
 } dbody_t;
+
+// 多角形の押し出しの端面の三角形分割 (prism.c)
+typedef struct {
+	int    nb, np, nt;            // 境界の点 (x の先頭)、点、三角形の数
+	int    *next, *cont;          // [nb] 境界の次の点、輪郭の番号
+	double *x;                    // [2 np]
+	int    *v;                    // [3 nt] 反時計回り
+} pmesh_t;
+
+// 窓のまわりの循環の界 (prism.c)
+typedef struct {
+	int    nh, ns;                // 窓の数、積分路の線分の数
+	double *q;                    // [nh x nh] Q_kl = ∫ h_k・h_l dV
+	double *h;                    // [nh x nt x 2] 三角形ごとの h_k の (u, v) 成分
+	double *seg;                  // [4 ns] 積分路 (磁束関数の等高線) の線分の (u, v)。向きは窓を左に見る
+	int    *sk;                   // [ns] 線分の属する窓
+} pharm_t;
 
 // 分割後の 1 セル。導体電流 (枝) にも電荷セルにも使う。
 // wid = 0 なら細線フィラメント、wid > 0 なら幅 wid の帯 (リボン)。
@@ -603,7 +622,11 @@ double rod_pos(int grade, int i, int n, double l, double s, int one);
 // prism.c
 const char *prism_check(dbody_t *b);
 double prism_width(const dbody_t *b);
-int  prism_mesh(const dbody_t *b, int *nb, int *nt, double **x, int **v);
+int  prism_mesh(const dbody_t *b, pmesh_t *m);
+int  prism_nz(const dbody_t *b);
+void prism_mesh_free(pmesh_t *m);
+int  prism_harm(const dbody_t *b, const pmesh_t *m, pharm_t *o);
+void prism_harm_free(pharm_t *o);
 int  dsurf_lowrank(const peec_t *p, double f);
 d_complex_t dsurf_invenv(const peec_t *p, int h);
 d_complex_t dsurf_entry(const peec_t *p, int i, int j);

@@ -310,22 +310,23 @@ static void mesh_rod(struct dsurf_t *d, int ib, const dbody_t *b)
 	}
 }
 
-// 多角形の押し出し。端面の分割 (境界の点 nb 個、三角形 nt 個) は prism_mesh() のもの
-static int prism_nz(const dbody_t *b)
+// 多角形の押し出し。端面の分割 m は prism_mesh() のもの。パネルの順は側面 (境界の点 nb 個 x 軸方向)、端面 (三角形ごとに下・上)
+int prism_nz(const dbody_t *b)
 {
 	return (int)fmax(2, ceil((b->thick / b->h) - 1e-9));
 }
 
-static void mesh_prism(struct dsurf_t *d, int ib, const dbody_t *b, int nb, int nt, const double *x, const int *v)
+static void mesh_prism(struct dsurf_t *d, int ib, const dbody_t *b, const pmesh_t *g)
 {
-	const int nz = prism_nz(b);
+	const int nz = prism_nz(b), nb = g->nb, nt = g->nt, *v = g->v;
+	const double *x = g->x;
 	double q[12];
 	for (int i = 0; i < (nb * nz) + (2 * nt); i++) {
 		const int side = (i < nb * nz), nv = side ? 4 : 3, f = side ? 0 : (i - (nb * nz));
 		for (int k = 0; k < nv; k++) {
 			const int e = (k == 1) || (k == 2), top = side ? ((k > 1) ? 1 : 0) : (f % 2);
-			// 側面 : 点 i, i + 1 の順で外向き。上の端面は同じ向き、下の端面は逆回り
-			const int m = side ? ((i % nb) + e) % nb : v[(3 * (f / 2)) + (top ? k : (2 - k))];
+			// 側面 : 点 i とその次の点の順で外向き。上の端面は同じ向き、下の端面は逆回り
+			const int m = side ? (e ? g->next[i % nb] : (i % nb)) : v[(3 * (f / 2)) + (top ? k : (2 - k))];
 			const double z = side ? rod_pos(1, (i / nb) + top, nz, b->thick, 3 * b->h, 0) : (top ? b->thick : 0);
 			for (int c = 0; c < 3; c++) q[(3 * k) + c] = b->c1[c] + (x[2 * m] * b->ax[0][c]) + (x[(2 * m) + 1] * b->ax[1][c]) + (z * b->ax[2][c]);
 		}
@@ -1079,19 +1080,18 @@ struct dsurf_t *surf_mesh(const peec_t *p, const dbody_t *body, int nb, const ch
 {
 	struct dsurf_t *d = (struct dsurf_t *)calloc(1, sizeof(struct dsurf_t));
 	size_t mx = 0;
-	int *pn = (int *)calloc((size_t)2 * nb, sizeof(int)), **pv = (int **)calloc((size_t)nb, sizeof(int *));      // 押し出しの端面の分割
-	double **px = (double **)calloc((size_t)nb, sizeof(double *));
-	if ((pn == NULL) || (pv == NULL) || (px == NULL)) goto fail;
+	pmesh_t *pm = (pmesh_t *)calloc((size_t)nb, sizeof(pmesh_t));      // 押し出しの端面の分割
+	if (pm == NULL) goto fail;
 	for (int b = 0; b < nb; b++) {
 		const int *n = body[b].n;
 		if (body[b].kind == DBODY_PRISM) {
 			static const char *const why[4] = {"", "malloc", "too many panels (use a longer edge length)", "the outline cannot be divided into triangles"};
-			const int er = (body[b].thick / body[b].h > DS_MAXPAN) ? 2 : prism_mesh(&body[b], &pn[2 * b], &pn[(2 * b) + 1], &px[b], &pv[b]);
+			const int er = (body[b].thick / body[b].h > DS_MAXPAN) ? 2 : prism_mesh(&body[b], &pm[b]);
 			if (er) {
 				printf("*** %s #%d : %s\n", key, b + 1, why[er]);
 				goto fail;
 			}
-			mx += ((size_t)pn[2 * b] * prism_nz(&body[b])) + ((size_t)2 * pn[(2 * b) + 1]);
+			mx += ((size_t)pm[b].nb * prism_nz(&body[b])) + ((size_t)2 * pm[b].nt);
 			continue;
 		}
 		mx += (body[b].kind == DBODY_BALL) ? ((size_t)20 * n[0] * n[0]) : ((size_t)2 * n[1] * (n[0] + n[2]));
@@ -1122,7 +1122,7 @@ struct dsurf_t *surf_mesh(const peec_t *p, const dbody_t *body, int nb, const ch
 	for (int b = 0; b < nb; b++) {
 		d->first[b] = d->np;
 		if (body[b].kind == DBODY_BALL) mesh_ball(d, b, &body[b]);
-		else if (body[b].kind == DBODY_PRISM) mesh_prism(d, b, &body[b], pn[2 * b], pn[(2 * b) + 1], px[b], pv[b]);
+		else if (body[b].kind == DBODY_PRISM) mesh_prism(d, b, &body[b], &pm[b]);
 		else mesh_rod(d, b, &body[b]);
 		for (int k = d->first[b]; k < d->np; k++) d->out[k] = d->parent[b];
 	}
@@ -1143,13 +1143,8 @@ fail:
 	dsurf_free(d);
 	d = NULL;
 done:
-	for (int b = 0; b < nb; b++) {
-		if (pv != NULL) free(pv[b]);
-		if (px != NULL) free(px[b]);
-	}
-	free(pn);
-	free(pv);
-	free(px);
+	for (int b = 0; (pm != NULL) && (b < nb); b++) prism_mesh_free(&pm[b]);
+	free(pm);
 	return d;
 }
 
