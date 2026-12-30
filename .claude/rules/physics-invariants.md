@@ -1060,6 +1060,12 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   離れていても拒否されるので、重なりは `brick_overlap()` で元の形から決める。
   番人は `ball eps + mu (dipoles)` / `mrod brick through core` / `mball + dball netlist` / `mrod reciprocity`。
 
+- **多角形の押し出し (`mprism`) は穴の無い形だけ** : 単連結なので循環 c = 0 で、(A) だけで決まる (空隙をまたぐ磁位の段差は g に入る)。
+  穴のある外形を足すなら、円筒の h に当たる調和な界が要る。側面と両端面は同じ境界の点を使うので面は必ず閉じる (`number_nodes()` が Euler の式で確かめる)。
+  端面の対角線は、4 点が同じ円の上に並ぶときは入れ替えない (丸めで分割が OS ごとに変わらないように)。
+  分割した面が元の形そのものなので、接触・包含は `mesh_cross()` / `surf_touch()`、ブリックとの重なりは `brick_in_prism()` が分割した面で決める。
+  番人は `mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps` / `mrod reciprocity` / `mball guard`。
+
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
 `mrod N turns, 2 windings` / `mrod linked cores` / `mrod open wire` / `mball bar/plate/quad` / `mrod subdivided turn` /

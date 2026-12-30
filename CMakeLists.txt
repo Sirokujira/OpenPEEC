@@ -36,6 +36,7 @@ add_executable(peec
     src/potential.c
     src/dsurf.c
     src/msurf.c
+    src/prism.c
     src/basis.c
     src/spice.c
     src/sparam.c

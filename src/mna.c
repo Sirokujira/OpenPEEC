@@ -811,7 +811,7 @@ int mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 	}
 	// 磁性体 : 平面波で磁化した分が枝に作る起電力
 	if ((p->msf != NULL) && msurf_rhs(p, f, w, nw, kw, &b[p->offS])) {
-		printf("%s\n", "*** memory allocation error (planewave + mball / mrod)");
+		printf("%s\n", "*** memory allocation error (planewave + mball / mrod / mprism)");
 		return 1;
 	}
 	// basis = 1 : 電荷行 (傾斜関数の試験) の右辺 + <chi_n, E_inc>
@@ -846,7 +846,7 @@ double pw_advance(const peec_t *p)
 			const dbody_t *b = &p->mbody[o];
 			double d1 = 0, d2 = 0, l = 0, c = 0;
 			for (int i = 0; i < 3; i++) {
-				const double t = (b->kind == DBODY_ROD) ? (b->c2[i] - b->c1[i]) : 0;
+				const double t = (b->kind != DBODY_BALL) ? (b->c2[i] - b->c1[i]) : 0;
 				d1 += rh[i] * b->c1[i];
 				d2 += rh[i] * (b->c1[i] + t);
 				l += t * t;

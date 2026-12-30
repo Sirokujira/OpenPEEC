@@ -213,6 +213,7 @@ typedef struct {
 // 曲面の誘電体 (dsurf.c)。表面を平面のパネルに分け、束縛電荷を未知数にする (準静的)
 #define DBODY_BALL 0
 #define DBODY_ROD  1
+#define DBODY_PRISM 2                 // 多角形の押し出し (磁性体だけ)
 #define DS_MAXPAN  8000               // 表面パネルの総数の上限
 typedef struct {
 	int    kind;
@@ -223,6 +224,10 @@ typedef struct {
 	diel_t mat;                   // 材料 (epsr / tand / 分散だけを使う)。磁性体 (mball / mrod) は epsr が比透磁率、tand が tanδμ
 	int    nt;                    // 磁性体の透磁率の表 (mu_table_read) の点数 (0 = 表を使わない)
 	double *tab;                  // [3 nt] f [Hz], μ', μ''
+	// 多角形の押し出し (c1, c2 = 端面の外接長方形の中心、r = 外接円の半径。prism_check() が決める)
+	double ax[3][3], thick, h;    // 面内の軸 u, v と押し出しの向き (単位ベクトル)、厚さ、パネルの目標の辺長
+	int    npoly;
+	double *poly, area;           // [2 npoly] 外形の (u, v)、反時計回り。その面積
 } dbody_t;
 
 // 分割後の 1 セル。導体電流 (枝) にも電荷セルにも使う。
@@ -589,9 +594,16 @@ struct dsurf_t *surf_mesh(const peec_t *p, const dbody_t *body, int nb, const ch
 const seg_t *surf_panels(const struct dsurf_t *d, const int **first);
 int  surf_nested(const struct dsurf_t *d);
 int  brick_overlap(const peec_t *p, const dbody_t *body, int nb);
+int  brick_in_prism(const peec_t *p, const struct dsurf_t *d);
 int  surf_touch(const struct dsurf_t *d, const seg_t *s, int skip, int *near);
 double solid_angle(const seg_t *s, const double *r);
 double rod_frame(const dbody_t *b, double *t, double *u, double *w);
+double rod_pos(int grade, int i, int n, double l, double s, int one);
+
+// prism.c
+const char *prism_check(dbody_t *b);
+double prism_width(const dbody_t *b);
+int  prism_mesh(const dbody_t *b, int *nb, int *nt, double **x, int **v);
 int  dsurf_lowrank(const peec_t *p, double f);
 d_complex_t dsurf_invenv(const peec_t *p, int h);
 d_complex_t dsurf_entry(const peec_t *p, int i, int j);
