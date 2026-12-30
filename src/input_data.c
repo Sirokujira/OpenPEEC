@@ -1122,13 +1122,22 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			inprism = prism;
 		}
 		else if (!strcmp(strkey, "mpath")) {
-			// mpath = line u v [u v ...]  /  arc 中心u 中心v 半径 角1 角2 分割   (直前の mprism の外形に点を足す。終点と始点は自動で結ぶ)
+			// mpath = line u v [u v ...]  /  arc 中心u 中心v 半径 角1 角2 分割   (直前の mprism の輪郭に点を足す。終点と始点は自動で結ぶ)
+			// mpath = hole   (ここから先は窓 (穴) の輪郭。窓ごとに 1 行)
 			const int line = (ntoken > 2) && !strcmp(token[2], "line"), arc = (ntoken > 2) && !strcmp(token[2], "arc");
 			if (!inprism) {
 				printf("%s\n", "*** mpath must follow an mprism line");
 				return 1;
 			}
 			dbody_t *b = &p->mbody[p->nmbody - 1];
+			if ((ntoken == 3) && !strcmp(token[2], "hole")) {
+				if (b->nhole >= PRISM_MAXHOLE) {
+					printf("*** mpath : more than %d holes\n", PRISM_MAXHOLE);
+					return 1;
+				}
+				b->cst[++b->nhole] = b->npoly;
+				continue;
+			}
 			int m = 0;
 			double a[5] = {0, 0, 0, 0, 0};
 			if (line && (ntoken >= 5) && (ntoken % 2 == 1)) m = (ntoken - 3) / 2;

@@ -1060,11 +1060,14 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   離れていても拒否されるので、重なりは `brick_overlap()` で元の形から決める。
   番人は `ball eps + mu (dipoles)` / `mrod brick through core` / `mball + dball netlist` / `mrod reciprocity`。
 
-- **多角形の押し出し (`mprism`) は穴の無い形だけ** : 単連結なので循環 c = 0 で、(A) だけで決まる (空隙をまたぐ磁位の段差は g に入る)。
-  穴のある外形を足すなら、円筒の h に当たる調和な界が要る。側面と両端面は同じ境界の点を使うので面は必ず閉じる (`number_nodes()` が Euler の式で確かめる)。
+- **多角形の押し出し (`mprism`) は窓ごとに循環を持つ** : 窓の無い形は単連結なので c = 0 で、(A) だけで決まる (空隙をまたぐ磁位の段差は g に入る)。
+  窓があれば円筒の h に当たる調和な界 h_k (窓 k のまわりの循環 2π) が残り、ΔLp に μ0 χ Σ Q_kl c_k c_l が加わる。**Q の非対角 (窓どうしの結合) を落とさないこと**。
+  h は z によらないので、`prism_harm()` が端面の分割を細分した断面の Laplace 問題で 1 回だけ求める。Q は磁束関数 ψ と磁位 θ の両側の限界の平均
+  (片側だけだと角の特異性の誤差が残る)。c_k は ψ_k の等高線に沿う Gauss の積分 (窓を左に見る向き)、場の面電流 h x n は θ から作る (発散が厳密に 0)。
+  **c の向きは ΔL (c の 2 乗) では分からない** : 逆にしても通り、`mrod toroid field` の E だけが符号で落ちる (実際に踏んだ)。側面と両端面は同じ境界の点を使うので面は必ず閉じる (`number_nodes()` が Euler の式で確かめる)。
   端面の対角線は、4 点が同じ円の上に並ぶときは入れ替えない (丸めで分割が OS ごとに変わらないように)。
   分割した面が元の形そのものなので、接触・包含は `mesh_cross()` / `surf_touch()`、ブリックとの重なりは `brick_in_prism()` が分割した面で決める。
-  番人は `mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps` / `mrod reciprocity` / `mball guard`。
+  番人は `mprism closed cores` / `mrod toroid field` / `mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps` / `mrod reciprocity` / `mball guard`。
 
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /

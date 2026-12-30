@@ -1,0 +1,23 @@
+OpenPEEC 1 0
+# 窓が 2 つの閉じた芯 (E 形と I 形を合わせた形。20 x 12 mm、脚 3 / 4 / 3 mm、窓 4 x 6 mm と 6 x 6 mm、厚さ 3 mm) の中央の脚を囲む 1 巻き
+# 外形の続きに mpath = hole と書くと、その後の点は窓 (穴) の輪郭になる
+# 磁性体による L の増分を、コードと独立な次の値と比べる (peec_check.sh の "mprism closed cores"、許容 6e-3)
+#   μr = 10   : 体積積分方程式の解 (tools/vie_core.py、立方体セル 4 / 6 / 8 個/mm の外挿) 8.7446e-9 H、窓 1 つの 12 x 12 mm の角形の環 (窓 6 x 6 mm) は 4.6858e-9 H
+#   μr -> ∞  : μ0 (μr - 1) T Σ n_k n_l (D^-1)_kl (D = 断面の 2 次元 Laplace 問題のエネルギー)。差分法の外挿で Σ = 0.18930、
+#                角形の環は 1/10.2340925 (同心の正方形 2 : 1 の線路の容量 C/ε0、楕円積分による厳密値)
+title = closed two-window core with one turn on the centre leg
+node = 1 14e-3 6e-3 -2e-3
+node = 2 14.02e-3 6e-3 -2e-3
+wire = 14e-3 6e-3 -2e-3  5e-3 6e-3 -2e-3  1e-5 5.8e7 8
+wire = 5e-3 6e-3 -2e-3  5e-3 6e-3 5e-3  1e-5 5.8e7 8
+wire = 5e-3 6e-3 5e-3  14.02e-3 6e-3 5e-3  1e-5 5.8e7 8
+wire = 14.02e-3 6e-3 5e-3  14.02e-3 6e-3 -2e-3  1e-5 5.8e7 8
+mprism = 0 0 0  1 0 0  0 1 0  3e-3 1e-3  1000
+mpath = line 0 0  20e-3 0  20e-3 12e-3  0 12e-3
+mpath = hole
+mpath = line 3e-3 3e-3  7e-3 3e-3  7e-3 9e-3  3e-3 9e-3
+mpath = hole
+mpath = line 11e-3 3e-3  17e-3 3e-3  17e-3 9e-3  11e-3 9e-3
+port = 1 2 50
+frequency = 1e6 1e6 0
+end

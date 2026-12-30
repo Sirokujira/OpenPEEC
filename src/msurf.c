@@ -1,7 +1,7 @@
 /*
 msurf.c
 
-線形の磁性体 (mball = 球、mrod = 円柱・円筒 = 環状の芯) : 表面だけの準静的な扱い
+線形の磁性体 (mball = 球、mrod = 円柱・円筒 = 環状の芯、mprism = 多角形の押し出し) : 表面だけの準静的な扱い
 
 磁性体は回路の未知数を増やさず、部分インダクタンス行列に ΔLp を足すだけなので、表皮効果・容量・多ポート・SPICE 出力は
 そのまま使える。χ = μr - 1、G = 1/4πR、法線は外向き。枝 j (1 A) が真空中に作る磁界を、磁性体の中で H_j = ∇g_j + c_j h (+ w) と分ける。
@@ -10,6 +10,8 @@ h は中が空洞の芯 (円筒) の中で回転も発散も無く、面に平�
 【エネルギーの形】 磁化した後の磁性体の中の磁界は ∇Γ_j + c_j h で、ΔL_ij = μ0 ∫ χ H_i・(∇Γ_j + c_j h) dV。∇g と h は直交するので
 
   ΔL_ij = μ0 Σ_b χ_b [∫ ∇g_i・∇Γ_j dV + Q_b c_i c_j]、   Q = ∫h² dV = 2π l ln(ro/ri)
+
+(窓のある mprism では h_k が窓の数だけあり、Q_b c_i c_j は Σ_kl Q_kl c_ki c_lj になる。h_k と Q は prism.c)
 
 残りは表面の作用素で書ける。V = 単層 (∬σσ'G)、S = 内部の Dirichlet → Neumann (対称で半正定値、定数だけが核)、N = S の逆 (総和 0 の
 面密度の上) とすると、σ = ∂Γ/∂n について  Γ = g - V χσ、Γ = Nσ なので、τ = χσ (磁荷) を未知数にして
@@ -144,7 +146,7 @@ static int cmp_vert(const void *a, const void *b)
 }
 
 // 物体 1 個のパネル pan[0 .. n) の頂点に、同じ点が同じ番号になるように番号を付ける。頂点の数を返す (0 = 閉じた面でない)
-static int number_nodes(int n, mpan_t *pan, int hole)
+static int number_nodes(int n, mpan_t *pan, int nh)
 {
 	int nv = 0, m = 0, nn = 0;
 	double size = 0;
@@ -174,8 +176,8 @@ static int number_nodes(int n, mpan_t *pan, int hole)
 		nn++;
 	}
 	free(q);
-	// Euler の式 : 頂点 - 辺 + 面 = 2 (穴があれば 0)
-	return (nn - (nv / 2) + n == (hole ? 0 : 2)) ? nn : 0;
+	// Euler の式 : 頂点 - 辺 + 面 = 2 - 2 x 穴の数
+	return (nn - (nv / 2) + n == 2 - (2 * nh)) ? nn : 0;
 }
 
 static void set_panel(const seg_t *s, mpan_t *p)
@@ -485,6 +487,27 @@ static void node_near(const peec_t *p, int id, const double *x, double *y)
 	}
 }
 
+// 枝 s (img > 0 なら地板の鏡像) の折れ線 x : 節点、セルの始点と終点、節点。電流の符号を返す
+static double branch_path(const peec_t *p, const seg_t *s, int img, double x[4][3])
+{
+	node_near(p, s->n1, s->x1, x[0]);
+	memcpy(x[1], s->x1, sizeof(x[1]));
+	memcpy(x[2], s->x2, sizeof(x[2]));
+	node_near(p, s->n2, s->x2, x[3]);
+	for (int m = 0; (img > 0) && (m < 4); m++) gp_pt(p, img, x[m]);
+	return (img > 0) ? gp_sign(p, img) : 1;
+}
+
+// 線分 a-b と折れ線 x の Gauss の積分を sum に足した値
+static double link_path(const double *a, const double *b, double x[4][3], double sum)
+{
+	for (int m = 0; m < 3; m++) {
+		if ((m != 1) && (x[m][0] == x[m + 1][0]) && (x[m][1] == x[m + 1][1]) && (x[m][2] == x[m + 1][2])) continue;
+		sum += link_pair(a, b, x[m], x[m + 1]);
+	}
+	return sum;
+}
+
 /*
 円筒の芯 b の中の、枝 s (img > 0 なら地板の鏡像) による循環 / 2π。芯の断面の 2 x 2 点 (軸方向と ln ρ の Gauss 点。∫h・H dV の求積) を通る円の平均
 
@@ -494,16 +517,11 @@ static void node_near(const peec_t *p, int id, const double *x, double *y)
 static double circulation(const peec_t *p, const dbody_t *b, const seg_t *s, int img)
 {
 	double t[3], u[3], w[3], x[4][3], sum = 0;
+	const double sg = branch_path(p, s, img, x);
 	const double l = rod_frame(b, t, u, w), g = log(b->r / b->ri);
 	// 円は面積の等しい多角形で代える (矢高は芯の厚さの 1/10 まで)
 	const int n = (int)fmax(24, ceil(PI / sqrt(0.2 * (b->r - b->ri) / b->r)));
 	const double sc = sqrt((2 * PI / n) / sin(2 * PI / n));
-	node_near(p, s->n1, s->x1, x[0]);
-	memcpy(x[1], s->x1, sizeof(x[1]));
-	memcpy(x[2], s->x2, sizeof(x[2]));
-	node_near(p, s->n2, s->x2, x[3]);
-	const double sg = (img > 0) ? gp_sign(p, img) : 1;
-	for (int m = 0; (img > 0) && (m < 4); m++) gp_pt(p, img, x[m]);
 	for (int q = 0; q < 4; q++) {
 		const double z = l * ((q & 1) ? 0.7886751345948129 : 0.2113248654051871);
 		const double r = sc * b->ri * exp(g * ((q & 2) ? 0.7886751345948129 : 0.2113248654051871));
@@ -512,14 +530,60 @@ static double circulation(const peec_t *p, const dbody_t *b, const seg_t *s, int
 		for (int k = 1; k <= n; k++) {
 			const double a = 2 * PI * (k % n) / n;
 			for (int i = 0; i < 3; i++) y[1][i] = b->c1[i] + (z * t[i]) + (r * ((cos(a) * u[i]) + (sin(a) * w[i])));
-			for (int m = 0; m < 3; m++) {
-				if ((m != 1) && (x[m][0] == x[m + 1][0]) && (x[m][1] == x[m + 1][1]) && (x[m][2] == x[m + 1][2])) continue;
-				sum += link_pair(y[0], y[1], x[m], x[m + 1]);
-			}
+			sum = link_path(y[0], y[1], x, sum);
 			memcpy(y[0], y[1], sizeof(y[0]));
 		}
 	}
 	return -sg * sum / (4 * 2 * PI);           // 軸 t の向きの電流で正 (Gauss の積分は逆の向き)
+}
+
+// 多角形の押し出しの窓ごとの循環 / 2π を c[窓 x st] に足す。磁束関数の等高線 (Gauss の 2 点の高さ) を、厚さ方向にも Gauss の 2 点で平均する (prism.c)
+static void circ_prism(const peec_t *p, const dbody_t *b, const pharm_t *h, const seg_t *s, int img, int st, double *c)
+{
+	double x[4][3];
+	const double sg = branch_path(p, s, img, x);
+	for (int i = 0; i < h->ns; i++) {
+		const double *e = &h->seg[4 * i];
+		for (int q = 0; q < 2; q++) {
+			const double z = b->thick * (q ? 0.7886751345948129 : 0.2113248654051871);
+			double y[2][3];
+			for (int k = 0; k < 2; k++) {
+				for (int m = 0; m < 3; m++) y[k][m] = b->c1[m] + (e[2 * k] * b->ax[0][m]) + (e[(2 * k) + 1] * b->ax[1][m]) + (z * b->ax[2][m]);
+			}
+			c[(size_t)h->sk[i] * st] -= sg * link_path(y[0], y[1], x, 0) / (4 * 2 * PI);
+		}
+	}
+}
+
+// 多角形の押し出し b の窓のまわりの界 h。hk (NULL 可) にはパネルごとの h x n [窓 x n x 3] を渡す。0 = 正常
+static int hole_field(const dbody_t *b, int n, const mpan_t *pan, pharm_t *h, double **hk)
+{
+	pmesh_t g;
+	int ret = prism_mesh(b, &g) || prism_harm(b, &g, h), *own = NULL;
+	const int ns = g.nb * prism_nz(b);
+	if (!ret && (hk != NULL)) {
+		*hk = (double *)malloc((size_t)3 * h->nh * n * sizeof(double));
+		own = (int *)malloc((size_t)g.nb * sizeof(int));
+		ret = (*hk == NULL) || (own == NULL) || (n != ns + (2 * g.nt));
+	}
+	if (!ret && (hk != NULL)) {
+		// 境界の辺 (点 k とその次) を持つ三角形
+		for (int k = 0; k < 3 * g.nt; k++) {
+			const int a = g.v[k], c = g.v[((k / 3) * 3) + ((k + 1) % 3)];
+			if ((a < g.nb) && (g.next[a] == c)) own[a] = k / 3;
+		}
+		for (int k = 0; k < h->nh; k++) {
+			for (int i = 0; i < n; i++) {
+				const double *v = &h->h[2 * (((size_t)k * g.nt) + ((i < ns) ? own[i % g.nb] : ((i - ns) / 2)))];
+				double e[3];
+				for (int m = 0; m < 3; m++) e[m] = (v[0] * b->ax[0][m]) + (v[1] * b->ax[1][m]);
+				cross(e, pan[i].n, &(*hk)[3 * (((size_t)k * n) + i)]);
+			}
+		}
+	}
+	free(own);
+	prism_mesh_free(&g);
+	return ret;
 }
 
 
@@ -711,7 +775,9 @@ struct msurf_t {
 	int    *own;                  // [nu] 未知数の物体の番号
 	double *v, *n;                // [nu x nu] 材料が 2 種類以上 : V と N (物体ごとのブロック対角)
 	double *td, *te;              // [nu] 材料が 1 種類 : T の対角と副対角 (te[k] = T(k, k + 1))
-	double *g, *c, *qh;           // [ns x nu] g (材料が 1 種類なら y)、[nb x ns] 循環、[nb] Q (中実なら 0)
+	double *g, *c;                // [ns x nu] g (材料が 1 種類なら y)、[nh x ns] 循環 (nh = 全物体の穴の数)
+	int    *h0;                   // [nb + 1] 物体の最初の穴の番号
+	double *qh, *qi;              // [nh x nh] Q とその逆 (物体ごとのブロック対角)
 	d_complex_t *lp0;             // [ns x ns] 磁性体が無いときの Lp
 	d_complex_t *lu, *gam;        // 作業域 (gam [ns x nu] = (N/χ + V)^-1 g。材料が 1 種類なら y と同じ基底)
 	int    *piv;
@@ -722,6 +788,7 @@ struct msurf_t {
 	int    *first, *nv0;          // [nb + 1] 物体の最初のパネルと頂点
 	mpan_t *pan;
 	double *hs, *beta;            // [np]、[nb] 磁荷の総和を落とす Householder
+	double **hk;                  // [nb] 多角形の押し出しの h x n [穴 x パネル x 3] (NULL = 円筒か穴が無い)
 	double **ls, **qs;            // 物体ごとの Ls [m x m] と Ls^-1 P^T (パネルごとの行 [n x m])
 };
 
@@ -736,6 +803,8 @@ void msurf_free(struct msurf_t *m)
 	free(m->g);
 	free(m->c);
 	free(m->qh);
+	free(m->qi);
+	free(m->h0);
 	free(m->lp0);
 	free(m->lu);
 	free(m->gam);
@@ -749,7 +818,9 @@ void msurf_free(struct msurf_t *m)
 	for (int o = 0; o < m->nb; o++) {
 		if (m->ls != NULL) free(m->ls[o]);
 		if (m->qs != NULL) free(m->qs[o]);
+		if (m->hk != NULL) free(m->hk[o]);
 	}
+	free(m->hk);
 	free(m->ls);
 	free(m->qs);
 	free(m);
@@ -870,8 +941,13 @@ static double hole_q(const dbody_t *e)
 	return 2 * PI * sqrt(l) * log(e->r / e->ri);
 }
 
+static int body_holes(const dbody_t *b)
+{
+	return (b->kind == DBODY_PRISM) ? b->nhole : (b->ri > 0) ? 1 : 0;
+}
+
 // Lp = lp0 + μ0 (g・τ + Σ χ Q c c)。gam = NULL なら g の内積 (実の χ、g は L^-1 g)。st は g の行の間隔
-static void lp_add(peec_t *p, const d_complex_t *lp0, int nu, int st, const double *g, const d_complex_t *gam, const double *c, const double *qh, const d_complex_t *chi)
+static void lp_add(peec_t *p, const d_complex_t *lp0, int nu, int st, const double *g, const d_complex_t *gam, const double *c, const int *h0, const double *qh, const d_complex_t *chi)
 {
 	const int ns = p->nseg, nb = p->nmbody;
 	int j;
@@ -888,7 +964,9 @@ static void lp_add(peec_t *p, const d_complex_t *lp0, int nu, int st, const doub
 				s = d_add(s, d_rmul(0.5, d_add(d_rmul(gj[k], gam[((size_t)q * nu) + k]), d_rmul(gq[k], gam[((size_t)j * nu) + k]))));
 			}
 			for (int o = 0; o < nb; o++) {
-				if (qh[o] > 0) s = d_add(s, d_rmul(qh[o] * c[((size_t)o * ns) + j] * c[((size_t)o * ns) + q], chi[o]));
+				for (int k = h0[o]; k < h0[o + 1]; k++) {
+					for (int l = h0[o]; l < h0[o + 1]; l++) s = d_add(s, d_rmul(qh[((size_t)k * h0[nb]) + l] * c[((size_t)k * ns) + j] * c[((size_t)l * ns) + q], chi[o]));
+				}
 			}
 			p->lp[((size_t)j * ns) + q] = d_add(lp0[((size_t)j * ns) + q], d_rmul(MU0, s));
 			if (q != j) p->lp[((size_t)q * ns) + j] = p->lp[((size_t)j * ns) + q];
@@ -1056,13 +1134,13 @@ int msurf_freq(peec_t *p, double f)
 		}
 	}
 	if (bad) printf("*** mball / mrod / mprism : the surface matrix is singular at %g Hz\n", f);
-	else lp_add(p, m->lp0, nu, nu, m->g, m->gam, m->c, m->qh, chi);
+	else lp_add(p, m->lp0, nu, nu, m->g, m->gam, m->c, m->h0, m->qh, chi);
 	m->done = !msurf_disp(p);
 	return bad;
 }
 
-// 分散を持つ磁性体の準備 : v = V、n = N、g (間隔 st)、c はここが引き取る (呼ぶ側は NULL にする)。0 = 正常、1 = メモリ不足、2 = 正定値でない
-static int disp_setup(peec_t *p, struct msurf_t *m, int nu, int st, const int *first, double *v, double *nn, double *g, double *c)
+// 分散を持つ磁性体の準備 : v = V、n = N、g (間隔 st)、c、qh はここが引き取る (呼ぶ側は NULL にする)。0 = 正常、1 = メモリ不足、2 = 正定値でない
+static int disp_setup(peec_t *p, struct msurf_t *m, int nu, int st, const int *first, double *v, double *nn, double *g, double *c, const int *h0, double *qh)
 {
 	const int ns = p->nseg, nb = p->nmbody;
 	int i, one = 1;
@@ -1073,17 +1151,33 @@ static int disp_setup(peec_t *p, struct msurf_t *m, int nu, int st, const int *f
 	m->n = nn;
 	m->g = g;
 	m->c = c;
+	m->qh = qh;
 	m->chi = (d_complex_t *)malloc((size_t)nb * sizeof(d_complex_t));
 	m->own = (int *)malloc((size_t)nu * sizeof(int));
 	m->piv = (int *)malloc((size_t)nu * sizeof(int));
-	m->qh = (double *)malloc((size_t)nb * sizeof(double));
+	m->h0 = (int *)malloc((size_t)(nb + 1) * sizeof(int));
 	m->lp0 = (d_complex_t *)malloc((size_t)ns * ns * sizeof(d_complex_t));
 	m->gam = (d_complex_t *)malloc((size_t)ns * nu * sizeof(d_complex_t));
 	m->lu = (d_complex_t *)malloc((size_t)(one ? 4 : nu) * nu * sizeof(d_complex_t));
-	if ((m->chi == NULL) || (m->own == NULL) || (m->piv == NULL) || (m->qh == NULL) || (m->lp0 == NULL) || (m->gam == NULL) || (m->lu == NULL)) return 1;
+	if ((m->chi == NULL) || (m->own == NULL) || (m->piv == NULL) || (m->h0 == NULL) || (m->lp0 == NULL) || (m->gam == NULL) || (m->lu == NULL)) return 1;
+	memcpy(m->h0, h0, (size_t)(nb + 1) * sizeof(int));
+	const int nh = h0[nb];
+	m->qi = (double *)calloc(((size_t)nh * nh) + 1, sizeof(double));
+	if (m->qi == NULL) return 1;
+	for (int o = 0; o < nb; o++) {
+		// ブロックごとに Cholesky 分解して単位ベクトルを解く : Q^-1 = L^-T L^-1
+		const int k0 = h0[o], n = h0[o + 1] - k0;
+		double l[PRISM_MAXHOLE * PRISM_MAXHOLE], y[PRISM_MAXHOLE][PRISM_MAXHOLE];
+		for (int k = 0; k < n * n; k++) l[k] = qh[((size_t)(k0 + (k / n)) * nh) + k0 + (k % n)];
+		if ((n > 0) && chol(n, l)) return 2;
+		for (int k = 0; k < n; k++) {
+			for (int q = 0; q < n; q++) y[k][q] = (q == k) ? 1 : 0;
+			fsub(n, l, y[k]);
+		}
+		for (int k = 0; k < n * n; k++) m->qi[((size_t)(k0 + (k / n)) * nh) + k0 + (k % n)] = dotn(n, y[k / n], y[k % n]);
+	}
 	memcpy(m->lp0, p->lp, (size_t)ns * ns * sizeof(d_complex_t));
 	for (int o = 0; o < nb; o++) {
-		m->qh[o] = hole_q(&p->mbody[o]);
 		// 物体ごとに 1 自由度を落とした後の番号
 		for (int k = first[o] - o; k < first[o + 1] - o - 1; k++) m->own[k] = o;
 	}
@@ -1152,6 +1246,9 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	const int fld = msurf_field(p), disp = fld || msurf_disp(p);     // 場の計算 : 磁荷が要るので、一定の μr でも同じ経路を使う
 	struct msurf_t *ms = NULL;
 	double *v = NULL, *vi = NULL, *vg = NULL, *w = NULL, *b = NULL, *r = NULL, *u = NULL, *nn = NULL, *g = NULL, *c = NULL, *hh = NULL, *qh = NULL;
+	int *h0 = NULL;
+	pharm_t harm;
+	memset(&harm, 0, sizeof(harm));
 	double (*rule)[4] = NULL;
 	mpan_t *pan = NULL;
 	d_complex_t *chi = NULL, *lu = NULL, *gam = NULL;
@@ -1235,10 +1332,15 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	v = (double *)malloc((size_t)np * np * sizeof(double));
 	vi = lossy ? (double *)calloc((size_t)np * np, sizeof(double)) : NULL;
 	g = (double *)malloc((size_t)ns * np * sizeof(double));
-	c = (double *)calloc((size_t)nb * ns, sizeof(double));
+	h0 = (int *)calloc((size_t)nb + 1, sizeof(int));
+	if (h0 == NULL) goto nomem;
+	for (int o = 0; o < nb; o++) h0[o + 1] = h0[o] + body_holes(&p->mbody[o]);
+	const int nh = h0[nb];
+	c = (double *)calloc(((size_t)nh * ns) + 1, sizeof(double));
+	qh = (double *)calloc(((size_t)nh * nh) + 1, sizeof(double));
 	hh = (double *)malloc((size_t)2 * np * sizeof(double));
 	vg = p->gp ? (double *)malloc((size_t)np * np * sizeof(double)) : NULL;
-	if ((rule == NULL) || (v == NULL) || (lossy && (vi == NULL)) || (p->gp && (vg == NULL)) || (g == NULL) || (c == NULL) || (hh == NULL)) goto nomem;
+	if ((rule == NULL) || (v == NULL) || (lossy && (vi == NULL)) || (p->gp && (vg == NULL)) || (g == NULL) || (c == NULL) || (qh == NULL) || (hh == NULL)) goto nomem;
 	for (int k = 0; k < 5; k++) nr[k] = tri_rule(k, &rule[k * MS_NQ]);
 
 	if (disp) {
@@ -1252,18 +1354,33 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 		ms->nv0 = (int *)calloc((size_t)nb + 1, sizeof(int));
 		ms->hs = (double *)malloc((size_t)np * sizeof(double));
 		ms->beta = (double *)malloc((size_t)nb * sizeof(double));
+		ms->hk = (double **)calloc((size_t)nb, sizeof(double *));
 		ms->ls = (double **)calloc((size_t)nb, sizeof(double *));
 		ms->qs = (double **)calloc((size_t)nb, sizeof(double *));
-		if ((ms->first == NULL) || (ms->nv0 == NULL) || (ms->hs == NULL) || (ms->beta == NULL) || (ms->ls == NULL) || (ms->qs == NULL)) goto nomem;
+		if ((ms->first == NULL) || (ms->nv0 == NULL) || (ms->hs == NULL) || (ms->beta == NULL) || (ms->hk == NULL) || (ms->ls == NULL) || (ms->qs == NULL)) goto nomem;
 		memcpy(ms->first, first, (size_t)(nb + 1) * sizeof(int));
 	}
 
 	int i, j;
 	for (int o = 0; o < nb; o++) {
-		const int p0 = first[o], n = first[o + 1] - p0, nd = number_nodes(n, &pan[p0], p->mbody[o].ri > 0);
+		const int p0 = first[o], n = first[o + 1] - p0, nd = number_nodes(n, &pan[p0], h0[o + 1] - h0[o]);
 		if (nd == 0) {
 			printf("%s\n", "*** mball / mrod / mprism : the surface mesh is not closed");
 			goto done;
+		}
+		// 穴のまわりの循環の界
+		if (p->mbody[o].kind != DBODY_PRISM) {
+			if (h0[o + 1] > h0[o]) qh[((size_t)h0[o] * nh) + h0[o]] = hole_q(&p->mbody[o]);
+		}
+		else if (h0[o + 1] > h0[o]) {
+			const int er = hole_field(&p->mbody[o], n, &pan[p0], &harm, fld ? &ms->hk[o] : NULL);
+			if (er) {
+				printf("*** mprism (body #%d) : the field around the holes cannot be solved\n", o + 1);
+				goto done;
+			}
+			for (int k = 0; k < harm.nh; k++) {
+				for (int l = 0; l < harm.nh; l++) qh[((size_t)(h0[o] + k) * nh) + h0[o] + l] = harm.q[(k * harm.nh) + l];
+			}
 		}
 		b = (double *)calloc((size_t)n * nd, sizeof(double));
 		w = (double *)calloc((size_t)nd * nd, sizeof(double));
@@ -1346,7 +1463,9 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 						for (int q = 0; q < pan[k].nv; q++) rj[pan[k].node[q]] += a[t] * dot(e, pan[k].curl[t][q]);
 					}
 				}
-				if (p->mbody[o].ri > 0) c[((size_t)o * ns) + j] += circulation(p, &p->mbody[o], &p->seg[j], m);
+				if (h0[o + 1] == h0[o]) continue;
+				if (p->mbody[o].kind == DBODY_PRISM) circ_prism(p, &p->mbody[o], &harm, &p->seg[j], m, ns, &c[((size_t)h0[o] * ns) + j]);
+				else c[((size_t)h0[o] * ns) + j] += circulation(p, &p->mbody[o], &p->seg[j], m);
 			}
 		}
 
@@ -1375,6 +1494,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 			ms->ls[o] = w;
 			w = NULL;
 		}
+		prism_harm_free(&harm);
 		free(b);
 		free(w);
 		free(r);
@@ -1437,8 +1557,8 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 			ms->nvt = ms->nv0[nb];
 			pan = NULL;
 		}
-		const int err = disp_setup(p, ms, nu, np, first, v, vi, g, c);
-		v = vi = g = c = NULL;
+		const int err = disp_setup(p, ms, nu, np, first, v, vi, g, c, h0, qh);
+		v = vi = g = c = qh = NULL;
 		if (err == 1) goto nomem;
 		if (err) goto singular;
 		// μr が一定なら 1 回だけ (spice = 1 の出力は solve() の前なので、ここで足す)
@@ -1472,10 +1592,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	}
 
 	// ΔLp = μ0 (g・τ + Σ χ Q c c)
-	qh = (double *)malloc((size_t)nb * sizeof(double));
-	if (qh == NULL) goto nomem;
-	for (int o = 0; o < nb; o++) qh[o] = hole_q(&p->mbody[o]);
-	lp_add(p, p->lp, nu, np, g, gam, c, qh, chi);
+	lp_add(p, p->lp, nu, np, g, gam, c, h0, qh, chi);
 report:
 	printf("magnetic surfaces = %d bodies, %d panels\n", nb, np);
 	fprintf(fp_log, "magnetic surfaces = %d bodies, %d panels\n", nb, np);
@@ -1508,6 +1625,8 @@ done:
 	free(c);
 	free(hh);
 	free(qh);
+	free(h0);
+	prism_harm_free(&harm);
 	free(pan);
 	free(chi);
 	free(lu);
@@ -1551,6 +1670,13 @@ static void ring_k(const dbody_t *b, const double *n, const double *x, double *k
 	cross(h, n, k);
 }
 
+// 物体 o の穴 k のまわりの界 h の h x n。i = パネル、x = その上の点 (押し出しではパネルごとに一定)
+static void hole_k(const struct msurf_t *m, const dbody_t *b, int o, int k, int i, const double *x, double *kh)
+{
+	if (m->hk[o] == NULL) ring_k(b, m->pan[i].n, x, kh);
+	else memcpy(kh, &m->hk[o][3 * (((size_t)k * (m->first[o + 1] - m->first[o])) + (i - m->first[o]))], 3 * sizeof(double));
+}
+
 // exp(jk r^・x) を物体の中心 xc で割って 1 を引いた値
 static d_complex_t phase1(double kw, const double *rh, const double *x, const double *xc)
 {
@@ -1564,7 +1690,7 @@ static void body_center(const dbody_t *b, double *xc)
 }
 
 /*
-平面波の荷重 : y [nu] = g_inc (gam と同じ基底)、q [nb] = ∫ (A/μ0)・(h x n) dS (= Q c_inc)
+平面波の荷重 : y [nu] = g_inc (gam と同じ基底)、q [nh] = ∫ (A/μ0)・(h x n) dS (= Q c_inc)
 wk [2 (np + nvt)] は作業域
 */
 static void wave_load(const peec_t *p, const pw_wave_t *w, int nw, double kw, d_complex_t *y, d_complex_t *q, double *wk)
@@ -1578,24 +1704,26 @@ static void wave_load(const peec_t *p, const pw_wave_t *w, int nw, double kw, d_
 			const dbody_t *b = &p->mbody[o];
 			const int p0 = m->first[o], n = m->first[o + 1] - p0, nd = m->nv0[o + 1] - m->nv0[o];
 			double xc[3];
-			d_complex_t s = d_complex(0, 0);
+			const int h1 = m->h0[o], nh = m->h0[o + 1] - h1;
+			for (int k = 0; (c == 0) && (k < nh); k++) q[h1 + k] = d_complex(0, 0);
 			body_center(b, xc);
 			for (int a = 0; a < nd; a++) r[a] = 0;
 			for (int i = p0; i < p0 + n; i++) {
 				const mpan_t *e = &m->pan[i];
 				for (int t = 0; t < e->nt; t++) {
-					double kh[3] = {0, 0, 0};
-					if ((c == 0) && (b->ri > 0)) ring_k(b, e->n, e->cen[t], kh);
 					for (int iw = 0; iw < nw; iw++) {
 						const double ph = kw * dot(w[iw].rh, xc);
 						const d_complex_t f = d_mul(d_mul(w[iw].e0, d_complex(cos(ph), sin(ph))), phase1(kw, w[iw].rh, e->cen[t], xc));
 						const d_complex_t v = d_rmul(ie * e->at[t], d_complex(-f.i, f.r));
 						for (int a = 0; a < e->nv; a++) r[e->node[a]] += ((c == 0) ? v.r : v.i) * dot(w[iw].ev, e->curl[t][a]);
-						if (c == 0) s = d_add(s, d_rmul(dot(w[iw].ev, kh), v));
+						for (int k = 0; (c == 0) && (k < nh); k++) {
+							double kh[3];
+							hole_k(m, b, o, k, i, e->cen[t], kh);
+							q[h1 + k] = d_add(q[h1 + k], d_rmul(dot(w[iw].ev, kh), v));
+						}
 					}
 				}
 			}
-			if (c == 0) q[o] = s;
 			fsub(nd, m->ls[o], r);
 			for (int i = 0; i < n; i++) g[p0 + i] = dotn(nd, &m->qs[o][(size_t)i * nd], r) / sqrt(m->pan[p0 + i].area);
 			const double x = m->beta[o] * dotn(n, &g[p0], &m->hs[p0]);
@@ -1630,7 +1758,7 @@ int msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, 
 {
 	const struct msurf_t *m = p->msf;
 	const int nu = m->nu, ns = p->nseg;
-	d_complex_t *y = (d_complex_t *)malloc((size_t)(nu + m->nb) * sizeof(d_complex_t));
+	d_complex_t *y = (d_complex_t *)malloc((size_t)(nu + m->h0[m->nb]) * sizeof(d_complex_t));
 	double *wk = wave_work(m);
 	const int bad = (y == NULL) || (wk == NULL);
 	if (!bad) {
@@ -1639,7 +1767,7 @@ int msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, 
 			d_complex_t s = d_complex(0, 0);
 			for (int k = 0; k < nu; k++) s = d_add(s, d_mul(m->gam[((size_t)j * nu) + k], y[k]));
 			for (int o = 0; o < m->nb; o++) {
-				if (m->qh[o] > 0) s = d_add(s, d_rmul(m->c[((size_t)o * ns) + j], d_mul(m->chi[o], y[nu + o])));
+				for (int k = m->h0[o]; k < m->h0[o + 1]; k++) s = d_add(s, d_rmul(m->c[((size_t)k * ns) + j], d_mul(m->chi[o], y[nu + k])));
 			}
 			b[j] = d_add(b[j], d_mul(d_complex(0, 2 * PI * f * MU0), s));
 		}
@@ -1649,25 +1777,30 @@ int msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, 
 	return bad;
 }
 
-// 磁化の状態の長さ : パネルの t [np]、頂点の ψ [nvt]、芯の χ c [nb]
+// 磁化の状態の長さ : パネルの t [np]、頂点の ψ [nvt]、穴の χ c [nh]
 int msurf_nstate(const peec_t *p)
 {
 	const struct msurf_t *m = p->msf;
-	return m->np + m->nvt + m->nb;
+	return m->np + m->nvt + m->h0[m->nb];
 }
 
 // 枝の電流 cur (と、nw > 0 なら平面波) による磁化の状態 x を求める (msurf_freq() の後で呼ぶ)
 int msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int nw, double kw, d_complex_t *x)
 {
 	const struct msurf_t *m = p->msf;
-	const int nu = m->nu, ns = p->nseg, np = m->np, nb = m->nb;
-	d_complex_t *t = (d_complex_t *)calloc((size_t)(3 * nu) + nb, sizeof(d_complex_t)), *z = (t != NULL) ? &t[3 * nu] : NULL;
+	const int nu = m->nu, ns = p->nseg, np = m->np, nb = m->nb, nh = m->h0[nb];
+	d_complex_t *t = (d_complex_t *)calloc((size_t)(3 * nu) + (2 * (size_t)nh) + 1, sizeof(d_complex_t)), *z = (t != NULL) ? &t[3 * nu] : NULL;
 	double *wk = wave_work(m);
 	int bad = (t == NULL) || (wk == NULL);
 	if (bad) goto done;
 	if (nw > 0) {
 		wave_load(p, w, nw, kw, t, z, wk);
-		for (int o = 0; o < nb; o++) z[o] = (m->qh[o] > 0) ? d_rmul(1 / m->qh[o], z[o]) : d_complex(0, 0);
+		// c = Q^-1 ∫ (A/μ0)・(h x n) dS
+		for (int k = 0; k < nh; k++) z[nh + k] = z[k];
+		for (int k = 0; k < nh; k++) {
+			z[k] = d_complex(0, 0);
+			for (int l = 0; l < nh; l++) z[k] = d_add(z[k], d_rmul(m->qi[((size_t)k * nh) + l], z[nh + l]));
+		}
 		if (m->one) {
 			// 実部と虚部を別の右辺として解く
 			double *y = (double *)malloc((size_t)2 * nu * sizeof(double));
@@ -1689,7 +1822,7 @@ int msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int
 	}
 	for (int j = 0; j < ns; j++) {
 		for (int k = 0; k < nu; k++) t[k] = d_add(t[k], d_mul(cur[j], m->gam[((size_t)j * nu) + k]));
-		for (int o = 0; o < nb; o++) z[o] = d_add(z[o], d_rmul(m->c[((size_t)o * ns) + j], cur[j]));
+		for (int k = 0; k < nh; k++) z[k] = d_add(z[k], d_rmul(m->c[((size_t)k * ns) + j], cur[j]));
 	}
 	if (m->one) {
 		// t <- L^-T Q t
@@ -1725,7 +1858,7 @@ int msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int
 			ps[a] = d_rmul(1 / l[a], ps[a]);
 			for (int i = 0; i < a; i++) ps[i] = d_sub(ps[i], d_rmul(l[i], ps[a]));
 		}
-		x[np + m->nvt + o] = (m->qh[o] > 0) ? d_mul(m->chi[o], z[o]) : d_complex(0, 0);
+		for (int k = m->h0[o]; k < m->h0[o + 1]; k++) x[np + m->nvt + k] = d_mul(m->chi[o], z[k]);
 	}
 done:
 	free(t);
@@ -1749,7 +1882,8 @@ void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double
 	if (x == NULL) return;
 	for (int o = 0; o < m->nb; o++) {
 		const dbody_t *b = &p->mbody[o];
-		const d_complex_t *ps = &x[m->np + m->nv0[o]], cr = x[m->np + m->nvt + o];
+		const d_complex_t *ps = &x[m->np + m->nv0[o]], *cr = &x[m->np + m->nvt + m->h0[o]];
+		const int nh = m->h0[o + 1] - m->h0[o];
 		for (int im = 0; im <= gp_nimg(p); im++) {
 			const double sg = (im > 0) ? gp_sign(p, im) : 1;
 			d_complex_t s[3] = {{0, 0}, {0, 0}, {0, 0}};
@@ -1760,12 +1894,19 @@ void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double
 				const mpan_t *e = &m->pan[i];
 				for (int t = 0; t < e->nt; t++) {
 					d_complex_t k[3];
-					double kh[3] = {0, 0, 0}, kr[3], ki[3], y[3] = {e->cen[t][0], e->cen[t][1], e->cen[t][2]};
+					double kr[3], ki[3], y[3] = {e->cen[t][0], e->cen[t][1], e->cen[t][2]};
 					tri_current(e, t, ps, k);
-					if (b->ri > 0) ring_k(b, e->n, y, kh);
 					for (int c = 0; c < 3; c++) {
-						kr[c] = k[c].r + (kh[c] * cr.r);
-						ki[c] = k[c].i + (kh[c] * cr.i);
+						kr[c] = k[c].r;
+						ki[c] = k[c].i;
+					}
+					for (int l = 0; l < nh; l++) {
+						double kh[3];
+						hole_k(m, b, o, l, i, y, kh);
+						for (int c = 0; c < 3; c++) {
+							kr[c] += kh[c] * cr[l].r;
+							ki[c] += kh[c] * cr[l].i;
+						}
 					}
 					if (im > 0) {
 						gp_pt(p, im, y);
@@ -1791,7 +1932,8 @@ void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const dou
 	d_complex_t a[3] = {{0, 0}, {0, 0}, {0, 0}};
 	for (int o = 0; o < m->nb; o++) {
 		const dbody_t *b = &p->mbody[o];
-		const d_complex_t *ps = &x[m->np + m->nv0[o]], cr = x[m->np + m->nvt + o];
+		const d_complex_t *ps = &x[m->np + m->nv0[o]], *cr = &x[m->np + m->nvt + m->h0[o]];
+		const int nh = m->h0[o + 1] - m->h0[o];
 		for (int i = m->first[o]; i < m->first[o + 1]; i++) {
 			const mpan_t *e0 = &m->pan[i];
 			for (int im = 0; im <= gp_nimg(p); im++) {
@@ -1804,24 +1946,25 @@ void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const dou
 					d_complex_t k[3];
 					tri_current(&e, t, ps, k);
 					for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(w * v[t], k[c]));
-					if (b->ri <= 0) continue;
-					double k0[3], s[3];
-					ring_k(b, e0->n, e0->cen[t], k0);
-					if (im > 0) gp_vec(p, im, k0);
-					for (int c = 0; c < 3; c++) s[c] = v[t] * k0[c];
-					for (int q = 0; q < nq; q++) {
-						double y[3], kq[3], d[3];
-						tri_point(e0, t, rule[q], y);
-						ring_k(b, e0->n, y, kq);
-						if (im > 0) {
-							gp_pt(p, im, y);
-							gp_vec(p, im, kq);
+					for (int l = 0; l < nh; l++) {
+						double k0[3], s[3];
+						hole_k(m, b, o, l, i, e0->cen[t], k0);
+						if (im > 0) gp_vec(p, im, k0);
+						for (int c = 0; c < 3; c++) s[c] = v[t] * k0[c];
+						for (int q = 0; (m->hk[o] == NULL) && (q < nq); q++) {
+							double y[3], kq[3], d[3];
+							tri_point(e0, t, rule[q], y);
+							hole_k(m, b, o, l, i, y, kq);
+							if (im > 0) {
+								gp_pt(p, im, y);
+								gp_vec(p, im, kq);
+							}
+							for (int c = 0; c < 3; c++) d[c] = pt[c] - y[c];
+							const double r = sqrt(dot(d, d));
+							for (int c = 0; (r > 0) && (c < 3); c++) s[c] += e.at[t] * rule[q][3] * (kq[c] - k0[c]) / r;
 						}
-						for (int c = 0; c < 3; c++) d[c] = pt[c] - y[c];
-						const double r = sqrt(dot(d, d));
-						for (int c = 0; (r > 0) && (c < 3); c++) s[c] += e.at[t] * rule[q][3] * (kq[c] - k0[c]) / r;
+						for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(sg * s[c], cr[l]));
 					}
-					for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(sg * s[c], cr));
 				}
 			}
 		}
