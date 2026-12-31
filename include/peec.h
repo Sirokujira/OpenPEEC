@@ -71,6 +71,9 @@ typedef struct {int n1, n2; double z0;} port_t;
 typedef struct {int port; double amp, phase;} exc_t;
 // 芯の損失の Steinmetz の式 (steinmetz = k alpha beta [物体番号]) : P = k f^alpha B^beta [W/m^3] (f [Hz]、B は波高値 [T])。body は 1 始まり、0 = 全部の物体
 typedef struct {int body; double k, alpha, beta;} stm_t;
+// 芯の損失の電流の波形 (corewave = ポート番号 t1 i1 t2 i2 ...) : 1 周期の折れ線。t は周期に対する割合 (0 以上 1 未満、昇順)、i は [A]。port は 0 始まり
+#define CW_MAX 48
+typedef struct {int port, n; double t[CW_MAX], i[CW_MAX];} cwave_t;
 // sparam : Touchstone ファイル (1.1 の .sNp / 2.0) の S パラメータを N ポートの素子にする
 #define SP_FNLEN 256
 typedef struct {
@@ -452,6 +455,8 @@ typedef struct {
 	int    tsver;                 // touchstone = 2 : peec.sNp に加えて Touchstone 2.0 (peec.ts) も書く
 	int    nstm;                  // steinmetz の行数 (0 で無効)
 	stm_t  *stm;                  // [nstm] Steinmetz の係数
+	int    ncw;                   // corewave の行数 (0 で無効)
+	cwave_t *cw;                  // [ncw] 電流の波形
 	int    ncf;                   // corefield = n : 磁性体の中の B と磁気損失 (core.csv) の分割数 (0 で無効)
 	int    passchk;               // passivity = 1 : S の最大特異値と非対称性 (passivity.csv)
 	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
@@ -656,6 +661,12 @@ int  msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, in
 void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double rh[3], d_complex_t nv[3]);
 void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const double *pt, d_complex_t *ev, d_complex_t *hv);
 void msurf_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, const double *pt, d_complex_t *bv);
+
+// igse.c
+int    igse_times(const peec_t *p, double *t, double *cur);
+double igse_ki(const stm_t *s);
+double igse_loss(const stm_t *s, double ki, double f, int n, const double *t, const double *b, double *work, double *bpp);
+
 double cell_field(const seg_t *s, const peec_t *p, int im, const double *x, double *h);
 int  mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nmsg);
 int  msurf_freq(peec_t *p, double f);
