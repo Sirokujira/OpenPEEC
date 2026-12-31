@@ -6927,7 +6927,7 @@ fi
 bzl() {
 	run mb.peec
 	cp "$csv" "$WORK/sa_1.csv"
-	grep -A"$(( $1 + 1 ))" '^=== DC bias' "$log" | tail -"$1" | awk '{printf "%s %s %s %s ", $2, $3, $5, $6}' > "$WORK/sa_t.txt"
+	grep -A"$(( $1 + 1 ))" '^=== DC bias' "$log" | tail -"$1" | tr -d '\r' | awk '{printf "%s %s %s %s ", $2, $3, $5, $6}' > "$WORK/sa_t.txt"
 	grep -Ev '^(mball|mrod|mprism|mpath|dcbias|bsat|bhcurve)' "$MR" > "$WORK/sa_0.peec"
 	run sa_0.peec
 	awk -F, 'FNR == 1 {k++; next} k == 1 {r0 = $3; x0 = $4} k == 2 {printf "%.12e %.12e ", $3 - r0, $4 - x0}' "$csv" "$WORK/sa_1.csv"
