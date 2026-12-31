@@ -56,7 +56,7 @@ int sat_setup(satc_t *c, double mur)
 }
 
 // 磁気分極 J(H) [T] と傾き dJ/dH (H ≥ 0)
-static double sat_j(const satc_t *c, double h, double *dj)
+double sat_j(const satc_t *c, double h, double *dj)
 {
 	if (c->n <= 0) {
 		const double x = c->chi0 * MU0 * h / c->js;
@@ -137,13 +137,26 @@ done:
 	return ret;
 }
 
+// 曲線の初めの傾きが物体の μr と違えば知らせる
+static void slope_check(const peec_t *p, const satc_t **cv, FILE *fp_log)
+{
+	char str[256];
+	for (int o = 0; o < p->nmbody; o++) {
+		if (cv[o] == NULL) continue;
+		const double mr = msurf_mu0(&p->mbody[o]), mc = 1 + cv[o]->chi0;
+		if (fabs((mc / mr) - 1) <= 0.1) continue;
+		snprintf(str, sizeof(str), "*** warning : body %d : the initial slope of bhcurve (mu_r = %.4g) differs from mu_r = %.4g of the body", o + 1, mc, mr);
+		printf("%s\n", str);
+		fprintf(fp_log, "%s\n", str);
+	}
+}
+
 // 動作点を求め、物体ごとの縮める比 mbody[].satk を決める (MNA の番号付けの後、掃引の前に呼ぶ)
 int sat_bias(peec_t *p, FILE *fp_log)
 {
 	const int nb = p->nmbody;
 	if (p->ndc <= 0) return 0;
 	int ret = 1, it = 0;
-	char str[256];
 	double *cur = (double *)malloc(((size_t)p->nseg + 1) * sizeof(double));
 	double *chi = (double *)malloc((size_t)5 * nb * sizeof(double));
 	const satc_t **cv = (const satc_t **)calloc((size_t)nb, sizeof(satc_t *));
@@ -159,6 +172,12 @@ int sat_bias(peec_t *p, FILE *fp_log)
 		}
 		chi[o] = (cv[o] != NULL) ? cv[o]->chi0 : (msurf_mu0(&p->mbody[o]) - 1);
 		be[o] = 0;
+	}
+	if (p->satn > 0) {
+		// 場所ごとの飽和 : 要素ごとに解く
+		slope_check(p, cv, fp_log);
+		ret = satv_bias(p, cur, cv, fp_log);
+		goto done;
 	}
 	for (it = 0; it < SAT_MAXIT; it++) {
 		double err = 0;
@@ -193,14 +212,9 @@ int sat_bias(peec_t *p, FILE *fp_log)
 			be[o] = dj;
 			const double c0 = cv[o]->chi0;
 			p->mbody[o].satk = fmax(dj / (MU0 * c0), 1e-15);
-			const double mr = msurf_mu0(&p->mbody[o]);
-			if (fabs(((1 + c0) / mr) - 1) > 0.1) {
-				snprintf(str, sizeof(str), "*** warning : body %d : the initial slope of bhcurve (mu_r = %.4g) differs from mu_r = %.4g of the body", o + 1, 1 + c0, mr);
-				printf("%s\n", str);
-				fprintf(fp_log, "%s\n", str);
-			}
 		}
 	}
+	slope_check(p, cv, fp_log);
 	fprintf(fp_log, "=== DC bias of the magnetic bodies (%d iterations) ===\n", it);
 	fprintf(fp_log, "%5s %13s %13s %13s %13s %13s\n", "body", "rms|H|[A/m]", "B(H)[T]", "mu_initial", "mu_secant", "mu_incr");
 	for (int o = 0; o < nb; o++) {

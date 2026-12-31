@@ -84,7 +84,7 @@ static void cross(const double *a, const double *b, double *c)
 }
 
 // 長さ n の内積 (4 本に分けて足す。順序は固定)
-static double dotn(int n, const double *a, const double *b)
+double ddotn(int n, const double *a, const double *b)
 {
 	double s0 = 0, s1 = 0, s2 = 0, s3 = 0;
 	int i = 0;
@@ -99,16 +99,16 @@ static double dotn(int n, const double *a, const double *b)
 }
 
 // L x = b (L は行優先の下三角、x に上書き)
-static void fsub(int n, const double *l, double *x)
+void dfsub(int n, const double *l, double *x)
 {
 	for (int i = 0; i < n; i++) {
 		const double *li = &l[(size_t)i * n];
-		x[i] = (x[i] - dotn(i, li, x)) / li[i];
+		x[i] = (x[i] - ddotn(i, li, x)) / li[i];
 	}
 }
 
 // 対称行列 a (下三角だけを見る) = L L^T。正定値でなければ 1 を返す。行ごとに独立なので、スレッド数によらない
-static int chol(int n, double *a)
+int dchol(int n, double *a)
 {
 	for (int j0 = 0; j0 < n; j0 += MS_NB) {
 		const int j1 = (j0 + MS_NB < n) ? (j0 + MS_NB) : n;
@@ -118,12 +118,12 @@ static int chol(int n, double *a)
 #endif
 		for (i = j0; i < n; i++) {
 			double *ai = &a[(size_t)i * n];
-			for (int j = j0; (j < j1) && (j <= i); j++) ai[j] -= dotn(j0, ai, &a[(size_t)j * n]);
+			for (int j = j0; (j < j1) && (j <= i); j++) ai[j] -= ddotn(j0, ai, &a[(size_t)j * n]);
 		}
 		for (int j = j0; j < j1; j++) {
 			double *aj = &a[(size_t)j * n];
-			for (int k = j0; k < j; k++) aj[k] = (aj[k] - dotn(k - j0, &aj[j0], &a[((size_t)k * n) + j0])) / a[((size_t)k * n) + k];
-			const double d = aj[j] - dotn(j - j0, &aj[j0], &aj[j0]);
+			for (int k = j0; k < j; k++) aj[k] = (aj[k] - ddotn(k - j0, &aj[j0], &a[((size_t)k * n) + j0])) / a[((size_t)k * n) + k];
+			const double d = aj[j] - ddotn(j - j0, &aj[j0], &aj[j0]);
 			if (!(d > 0)) return 1;
 			aj[j] = sqrt(d);
 		}
@@ -132,7 +132,7 @@ static int chol(int n, double *a)
 #endif
 		for (i = j1; i < n; i++) {
 			double *ai = &a[(size_t)i * n];
-			for (int k = j0; k < j1; k++) ai[k] = (ai[k] - dotn(k - j0, &ai[j0], &a[((size_t)k * n) + j0])) / a[((size_t)k * n) + k];
+			for (int k = j0; k < j1; k++) ai[k] = (ai[k] - ddotn(k - j0, &ai[j0], &a[((size_t)k * n) + j0])) / a[((size_t)k * n) + k];
 		}
 	}
 	return 0;
@@ -308,8 +308,7 @@ static double image_panel(const peec_t *p, const mpan_t *s, int m, mpan_t *o)
 }
 
 // 三角形の求積点 (重心座標と、和が 1 の重み) : 0 = 1 点、1 = 3 点、2 = 7 点、3 以上 = 三角形を 4 分割した 7 点を (段階 - 2) 回くり返す
-#define MS_NQ (7 * 16)
-static int tri_rule(int lv, double (*q)[4])
+int tri_quad(int lv, double (*q)[4])
 {
 	static const double a1 = 0.470142064105115, a2 = 0.101286507323456, w1 = 0.132394152788506, w2 = 0.125939180544827;
 	int n = 1;
@@ -372,7 +371,7 @@ static int quad_level(const mpan_t *a, const mpan_t *b)
 	return (g > 12) ? 0 : (g > 4) ? 1 : (g > 1.5) ? 2 : 3;
 }
 
-// パネル a と、パネル s の鏡像全部との単層の Galerkin 積分 (rule, nr は tri_rule の表)
+// パネル a と、パネル s の鏡像全部との単層の Galerkin 積分 (rule, nr は tri_quad の表)
 static double image_single(const peec_t *p, const mpan_t *a, const mpan_t *s, double (*const rule)[4], const int *nr)
 {
 	double sum = 0, ca[3] = {0, 0, 0}, cs[3] = {0, 0, 0};
@@ -405,6 +404,58 @@ static double image_single(const peec_t *p, const mpan_t *a, const mpan_t *s, do
 		sum += w * v / (4 * PI);
 	}
 	return sum;
+}
+
+// パネル a の求積点での、パネル s の単層の積分 / 4π (鏡像は含まない)
+static double pair_single(const mpan_t *a, const mpan_t *s, int self, double (*const rule)[4], const int *nr, int lv)
+{
+	double sum = 0;
+	for (int t = 0; t < a->nt; t++) {
+		for (int q = 0; q < nr[lv]; q++) {
+			const double *z = rule[(lv * MS_NQ) + q];
+			double x[3], vq[4];
+			tri_point(a, t, z, x);
+			panel_pot(s, x, self, vq, NULL, NULL);
+			for (int l = 0; l < s->nt; l++) sum += a->at[t] * z[3] * vq[l];
+		}
+	}
+	return sum / (4 * PI);
+}
+
+// パネル pan [n] どうしの単層の Galerkin 積分 v [n x n] (鏡像を含む。対称にする)。0 = 正常
+int msurf_vmat(const peec_t *p, int n, const seg_t *pan, double *v)
+{
+	mpan_t *e = (mpan_t *)malloc((size_t)n * sizeof(mpan_t));
+	double (*rule)[4] = (double (*)[4])malloc((size_t)5 * MS_NQ * sizeof(*rule));
+	int nr[5], i;
+	if ((e == NULL) || (rule == NULL)) {
+		free(e);
+		free(rule);
+		return 1;
+	}
+	for (int l = 0; l < 5; l++) nr[l] = tri_quad(l, &rule[l * MS_NQ]);
+	for (int k = 0; k < n; k++) set_panel(&pan[k], &e[k]);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4)
+#endif
+	for (i = 0; i < n; i++) {
+		const mpan_t *a = &e[i];
+		for (int k = i; k < n; k++) {
+			// 遠い組は小さい方の面で 1 回だけ積分し、近い組は両方向の平均を取る
+			const mpan_t *s = &e[k];
+			const int lv = (i == k) ? 3 : quad_level((s->rad < a->rad) ? s : a, (s->rad < a->rad) ? a : s);
+			double x = (s->rad < a->rad) ? pair_single(s, a, i == k, rule, nr, lv) : pair_single(a, s, i == k, rule, nr, lv);
+			if ((i != k) && (lv >= 2)) x = 0.5 * (pair_single(a, s, 0, rule, nr, quad_level(a, s)) + pair_single(s, a, 0, rule, nr, quad_level(s, a)));
+			if (gp_nimg(p) > 0) x += 0.5 * (image_single(p, a, s, rule, nr) + image_single(p, s, a, rule, nr));
+			v[((size_t)i * n) + k] = x;
+		}
+	}
+	for (int k = 0; k < n; k++) {
+		for (int q = 0; q < k; q++) v[((size_t)k * n) + q] = v[((size_t)q * n) + k];
+	}
+	free(e);
+	free(rule);
+	return 0;
 }
 
 /*
@@ -613,7 +664,7 @@ static int body_solve(int n, int m, const mpan_t *pan, const double *v0, int np,
 		for (int a = 0; a < m; a++) wt[a] += q[((size_t)i * m) + a];
 		ws += pan[i].area;
 	}
-	if (chol(n, l)) goto done;
+	if (dchol(n, l)) goto done;
 	// B = P/2 + K。定数は B の核 (閉じた面の立体角の和) なので、求積の点がパネルの対ごとに違う分の端数をならす
 	for (i = 0; i < n; i++) {
 		double *bi = &b[(size_t)i * m], e = 0;
@@ -629,11 +680,11 @@ static int body_solve(int n, int m, const mpan_t *pan, const double *v0, int np,
 	for (i = 0; i < m; i++) {
 		double *yi = &y[(size_t)i * n];
 		for (int k = 0; k < n; k++) yi[k] = b[((size_t)k * m) + i];
-		fsub(n, l, yi);
+		dfsub(n, l, yi);
 	}
 	double tr = 0, w2 = 0;
 	for (int a = 0; a < m; a++) {
-		tr += w[((size_t)a * m) + a] + dotn(n, &y[(size_t)a * n], &y[(size_t)a * n]);
+		tr += w[((size_t)a * m) + a] + ddotn(n, &y[(size_t)a * n], &y[(size_t)a * n]);
 		w2 += wt[a] * wt[a];
 	}
 	// 定数の核は、平均 0 の条件の 2 乗を足して埋める (荷重の和は厳密に 0 なので、解は変わらない)
@@ -642,20 +693,20 @@ static int body_solve(int n, int m, const mpan_t *pan, const double *v0, int np,
 #endif
 	for (i = 0; i < m; i++) {
 		double *wi = &w[(size_t)i * m];
-		for (int a = 0; a <= i; a++) wi[a] = (0.5 * (wi[a] + w[((size_t)a * m) + i])) + dotn(n, &y[(size_t)i * n], &y[(size_t)a * n]) + (tr / w2 * wt[i] * wt[a]);
+		for (int a = 0; a <= i; a++) wi[a] = (0.5 * (wi[a] + w[((size_t)a * m) + i])) + ddotn(n, &y[(size_t)i * n], &y[(size_t)a * n]) + (tr / w2 * wt[i] * wt[a]);
 	}
-	if (chol(m, w)) goto done;
+	if (dchol(m, w)) goto done;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic)
 #endif
-	for (i = 0; i < n + ns; i++) fsub(m, w, (i < n) ? &q[(size_t)i * m] : &r[(size_t)(i - n) * m]);
+	for (i = 0; i < n + ns; i++) dfsub(m, w, (i < n) ? &q[(size_t)i * m] : &r[(size_t)(i - n) * m]);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic)
 #endif
 	for (i = 0; i < n + ns; i++) {
 		const double *x = (i < n) ? &q[(size_t)i * m] : &r[(size_t)(i - n) * m];
 		double *o = (i < n) ? &nn[(size_t)i * n] : &gl[(size_t)(i - n) * np];
-		for (int k = 0; k < n; k++) o[k] = dotn(m, x, &q[(size_t)k * m]) / (sqrt(pan[k].area) * ((i < n) ? sqrt(pan[i].area) : 1));
+		for (int k = 0; k < n; k++) o[k] = ddotn(m, x, &q[(size_t)k * m]) / (sqrt(pan[k].area) * ((i < n) ? sqrt(pan[i].area) : 1));
 	}
 	if (qo != NULL) {
 		*qo = q;
@@ -679,7 +730,7 @@ static void reflect(int np, double *a, int p0, int n, const double *v, double be
 #endif
 	for (i = 0; i < np; i++) {
 		double *ai = &a[((size_t)i * np) + p0];
-		const double s = beta * dotn(n, ai, v);
+		const double s = beta * ddotn(n, ai, v);
 		for (int k = 0; k < n; k++) ai[k] -= s * v[k];
 	}
 	for (int k = 0; k < np; k++) wk[k] = 0;
@@ -989,7 +1040,7 @@ static void lp_add(peec_t *p, const d_complex_t *lp0, int nu, int st, const doub
 		for (int q = 0; q <= j; q++) {
 			const double *gq = &g[(size_t)q * st];
 			d_complex_t s = d_complex(0, 0);
-			if (gam == NULL) s.r = dotn(nu, gj, gq);
+			if (gam == NULL) s.r = ddotn(nu, gj, gq);
 			for (int k = 0; (gam != NULL) && (k < nu); k++) {
 				s = d_add(s, d_rmul(0.5, d_add(d_rmul(gj[k], gam[((size_t)q * nu) + k]), d_rmul(gq[k], gam[((size_t)j * nu) + k]))));
 			}
@@ -1017,7 +1068,7 @@ static double house(int n, const double *a, int k, double *u, double *e)
 	if (s == 0) return 0;
 	s = fmax(s, fabs(u[0]));
 	for (int q = 0; q < m; q++) u[q] /= s;
-	const double al = (u[0] > 0) ? -sqrt(dotn(m, u, u)) : sqrt(dotn(m, u, u));
+	const double al = (u[0] > 0) ? -sqrt(ddotn(m, u, u)) : sqrt(ddotn(m, u, u));
 	const double be = 1 / (al * (al - u[0]));
 	*e = al * s;
 	u[0] -= al;
@@ -1038,8 +1089,8 @@ static void tridiag(int n, double *a, double *d, double *e, int ns, double *g, i
 #ifdef _OPENMP
 #pragma omp parallel for if (m > 128)
 #endif
-		for (i = 0; i < m; i++) w[i] = be * dotn(m, &a[((size_t)(k + 1 + i) * n) + k + 1], u);
-		const double t = 0.5 * be * dotn(m, u, w);
+		for (i = 0; i < m; i++) w[i] = be * ddotn(m, &a[((size_t)(k + 1 + i) * n) + k + 1], u);
+		const double t = 0.5 * be * ddotn(m, u, w);
 		for (int q = 0; q < m; q++) w[q] -= t * u[q];
 #ifdef _OPENMP
 #pragma omp parallel for if (m > 128)
@@ -1054,7 +1105,7 @@ static void tridiag(int n, double *a, double *d, double *e, int ns, double *g, i
 #endif
 		for (i = 0; i < ns; i++) {
 			double *gi = &g[((size_t)i * st) + k + 1];
-			const double x = be * dotn(m, gi, u);
+			const double x = be * ddotn(m, gi, u);
 			for (int q = 0; q < m; q++) gi[q] -= x * u[q];
 		}
 	}
@@ -1128,6 +1179,7 @@ static int tri_solve(int n, const double *d, const double *e, d_complex_t chi, i
 int msurf_freq(peec_t *p, double f)
 {
 	struct msurf_t *m = p->msf;
+	if (p->vsf != NULL) return satv_freq(p, f);
 	const int nu = m->nu, ns = p->nseg;
 	int j;
 	d_complex_t *chi = m->chi;
@@ -1261,12 +1313,12 @@ static int disp_setup(peec_t *p, struct msurf_t *m, int nu, int st, const int *f
 		const int k0 = h0[o], n = h0[o + 1] - k0;
 		double l[PRISM_MAXHOLE * PRISM_MAXHOLE], y[PRISM_MAXHOLE][PRISM_MAXHOLE];
 		for (int k = 0; k < n * n; k++) l[k] = qh[((size_t)(k0 + (k / n)) * nh) + k0 + (k % n)];
-		if ((n > 0) && chol(n, l)) return 2;
+		if ((n > 0) && dchol(n, l)) return 2;
 		for (int k = 0; k < n; k++) {
 			for (int q = 0; q < n; q++) y[k][q] = (q == k) ? 1 : 0;
-			fsub(n, l, y[k]);
+			dfsub(n, l, y[k]);
 		}
-		for (int k = 0; k < n * n; k++) m->qi[((size_t)(k0 + (k / n)) * nh) + k0 + (k % n)] = dotn(n, y[k / n], y[k % n]);
+		for (int k = 0; k < n * n; k++) m->qi[((size_t)(k0 + (k / n)) * nh) + k0 + (k % n)] = ddotn(n, y[k / n], y[k % n]);
 	}
 	memcpy(m->lp0, p->lp, (size_t)ns * ns * sizeof(d_complex_t));
 	for (int o = 0; o < nb; o++) {
@@ -1283,7 +1335,7 @@ static int disp_setup(peec_t *p, struct msurf_t *m, int nu, int st, const int *f
 		free(wk);
 		return 1;
 	}
-	if (chol(nu, v)) {
+	if (dchol(nu, v)) {
 		free(wk);
 		return 2;
 	}
@@ -1292,7 +1344,7 @@ static int disp_setup(peec_t *p, struct msurf_t *m, int nu, int st, const int *f
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 16)
 #endif
-		for (i = 0; i < nu; i++) fsub(nu, v, &nn[(size_t)i * nu]);
+		for (i = 0; i < nu; i++) dfsub(nu, v, &nn[(size_t)i * nu]);
 		for (int k = 0; k < nu; k++) {
 			for (int q = 0; q < k; q++) {
 				double *a = &nn[((size_t)k * nu) + q], *b = &nn[((size_t)q * nu) + k];
@@ -1305,7 +1357,7 @@ static int disp_setup(peec_t *p, struct msurf_t *m, int nu, int st, const int *f
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic)
 #endif
-	for (i = 0; i < ns; i++) fsub(nu, v, &g[(size_t)i * nu]);
+	for (i = 0; i < ns; i++) dfsub(nu, v, &g[(size_t)i * nu]);
 	tridiag(nu, nn, m->td, m->te, ns, g, nu, wk);
 	free(wk);
 	if (m->pan != NULL) return 0;           // 場の計算 : L (v) と、Q の反射の元 (n の行) を残す
@@ -1380,6 +1432,11 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 		}
 	}
 	if (gap_check(p, sp, first)) goto done;
+	if (p->satn > 0) {
+		// 場所ごとの飽和 : 表面でなく体積を分ける (satv.c)
+		ret = satv_setup(p, fp_log);
+		goto done;
+	}
 	pan = (mpan_t *)malloc((size_t)np * sizeof(mpan_t));
 	chi = (d_complex_t *)malloc((size_t)nb * sizeof(d_complex_t));
 	if ((pan == NULL) || (chi == NULL)) goto nomem;
@@ -1433,7 +1490,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	hh = (double *)malloc((size_t)2 * np * sizeof(double));
 	vg = p->gp ? (double *)malloc((size_t)np * np * sizeof(double)) : NULL;
 	if ((rule == NULL) || (v == NULL) || (lossy && (vi == NULL)) || (p->gp && (vg == NULL)) || (g == NULL) || (c == NULL) || (qh == NULL) || (hh == NULL)) goto nomem;
-	for (int k = 0; k < 5; k++) nr[k] = tri_rule(k, &rule[k * MS_NQ]);
+	for (int k = 0; k < 5; k++) nr[k] = tri_quad(k, &rule[k * MS_NQ]);
 
 	if (disp) {
 		p->msf = ms = (struct msurf_t *)calloc(1, sizeof(struct msurf_t));
@@ -1614,7 +1671,7 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 		if (lossy) reflect(np, vi, p0, n, hh, beta, &hh[np]);
 		for (int k = 0; k < ns; k++) {
 			double *gk = &g[((size_t)k * np) + p0];
-			const double s = beta * dotn(n, gk, hh);
+			const double s = beta * ddotn(n, gk, hh);
 			for (int q = 0; q < n; q++) gk[q] -= s * hh[q];
 		}
 	}
@@ -1671,11 +1728,11 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 
 	// (N/χ + V) τ = g。実の χ は L^-1 g の内積、複素の χ は LU
 	if (!lossy) {
-		if (chol(nu, v)) goto singular;
+		if (dchol(nu, v)) goto singular;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic)
 #endif
-		for (j = 0; j < ns; j++) fsub(nu, v, &g[(size_t)j * np]);
+		for (j = 0; j < ns; j++) dfsub(nu, v, &g[(size_t)j * np]);
 	}
 	else {
 		lu = (d_complex_t *)malloc((size_t)nu * nu * sizeof(d_complex_t));
@@ -1827,9 +1884,9 @@ static void wave_load(const peec_t *p, const pw_wave_t *w, int nw, double kw, d_
 					}
 				}
 			}
-			fsub(nd, m->ls[o], r);
-			for (int i = 0; i < n; i++) g[p0 + i] = dotn(nd, &m->qs[o][(size_t)i * nd], r) / sqrt(m->pan[p0 + i].area);
-			const double x = m->beta[o] * dotn(n, &g[p0], &m->hs[p0]);
+			dfsub(nd, m->ls[o], r);
+			for (int i = 0; i < n; i++) g[p0 + i] = ddotn(nd, &m->qs[o][(size_t)i * nd], r) / sqrt(m->pan[p0 + i].area);
+			const double x = m->beta[o] * ddotn(n, &g[p0], &m->hs[p0]);
 			for (int i = 0; i < n; i++) g[p0 + i] -= x * m->hs[p0 + i];
 		}
 		z = 0;
@@ -1839,11 +1896,11 @@ static void wave_load(const peec_t *p, const pw_wave_t *w, int nw, double kw, d_
 		}
 		if (m->one) {
 			// y = Q^T L^-1 g
-			fsub(nu, m->v, g);
+			dfsub(nu, m->v, g);
 			for (int k = 0; k < nu - 1; k++) {
 				double e, *u = &wk[2 * np];
 				const double be = house(nu, m->n, k, u, &e);
-				const double x = be * dotn(nu - k - 1, &g[k + 1], u);
+				const double x = be * ddotn(nu - k - 1, &g[k + 1], u);
 				for (int i = 0; (be != 0) && (i < nu - k - 1); i++) g[k + 1 + i] -= x * u[i];
 			}
 		}
@@ -1884,6 +1941,7 @@ int msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, 
 int msurf_nstate(const peec_t *p)
 {
 	const struct msurf_t *m = p->msf;
+	if (p->vsf != NULL) return 7 * satv_ncell(p);
 	return m->np + m->nvt + m->h0[m->nb];
 }
 
@@ -1891,6 +1949,10 @@ int msurf_nstate(const peec_t *p)
 int msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int nw, double kw, d_complex_t *x)
 {
 	const struct msurf_t *m = p->msf;
+	if (p->vsf != NULL) {
+		satv_state(p, cur, x);
+		return 0;
+	}
 	const int nu = m->nu, ns = p->nseg, np = m->np, nb = m->nb, nh = m->h0[nb];
 	d_complex_t *t = (d_complex_t *)calloc((size_t)(3 * nu) + (2 * (size_t)nh) + 1, sizeof(d_complex_t)), *z = (t != NULL) ? &t[3 * nu] : NULL;
 	double *wk = wave_work(m);
@@ -2031,7 +2093,7 @@ void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const dou
 {
 	const struct msurf_t *m = p->msf;
 	double rule[MS_NQ][4];
-	const int nq = tri_rule(2, rule);
+	const int nq = tri_quad(2, rule);
 	d_complex_t a[3] = {{0, 0}, {0, 0}, {0, 0}};
 	for (int o = 0; o < m->nb; o++) {
 		const dbody_t *b = &p->mbody[o];
@@ -2138,7 +2200,7 @@ double cell_field(const seg_t *s, const peec_t *p, int im, const double *x, doub
 /*
 枝 s (1 A) の点 x での 4π H = t × ∫(x - y)/R³ (鏡像 im は幾何だけ。電流の符号は呼び出し側)。線分も面のセルも閉形式
 */
-static void branch_field(const seg_t *s, const peec_t *p, int im, const double *x, double *o)
+void branch_field(const seg_t *s, const peec_t *p, int im, const double *x, double *o)
 {
 	double x1[3], x2[3], t[3], h[3] = {0, 0, 0};
 	for (int c = 0; c < 3; c++) {
@@ -2177,7 +2239,7 @@ void msurf_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, cons
 {
 	const struct msurf_t *m = p->msf;
 	double rule[MS_NQ][4];
-	const int nq = tri_rule(2, rule);
+	const int nq = tri_quad(2, rule);
 	d_complex_t a[3] = {{0, 0}, {0, 0}, {0, 0}};
 	for (int j = 0; j < p->nseg; j++) {
 		for (int im = 0; im <= gp_nimg(p); im++) {

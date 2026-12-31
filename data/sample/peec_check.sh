@@ -7003,6 +7003,86 @@ else
 	printf "%-24s -> NG\n" "dcbias coupled/guard" >&2
 	status=1
 fi
+# (29) 場所ごとの飽和 (satcells)。scz : 芯の有無の差の Z を 1 行で出し、芯のある側の結果を sc_1.csv / sat.csv / $log に残す
+scz() {
+	grep -Ev '^(mrod|mprism|mpath|dcbias|bsat|bhcurve|satcells|corefield)' "$MR" > "$WORK/sc_0.peec"
+	run sc_0.peec
+	cp "$csv" "$WORK/sc_0.csv"
+	run mb.peec
+	cp "$csv" "$WORK/sc_1.csv"
+	awk -F, 'FNR == 1 {k++; next} k == 1 {r0 = $3; x0 = $4} k == 2 {printf "%.12e %.12e\n", $3 - r0, $4 - x0}' "$WORK/sc_0.csv" "$WORK/sc_1.csv"
+}
+{
+	# 環状の芯 (外径は内径の 3 倍。飽和は内側から進む) と、離れた線形の芯 (曲線の無い物体)
+	for i in 40 -400; do
+		{ printf 'OpenPEEC 1 0\ntitle = toroids\n'; mbrect 0 60 60 1; printf "mrod = 0 0 -0.005 0 0 0.005 0.03 0.01 2 24 4 2000 0.05\nmrod = 0 0 0.02 0 0 0.03 0.03 0.02 2 24 1 51\nbsat = 0.4 1\ndcbias = 1 $i\nsatcells = 1\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n"; } > "$MR"
+		scz | awk -v i="$i" 'function ab(x) {return (x < 0) ? -x : x}
+			{pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; n = 2000; s = 0;
+			for (k = 0; k < n; k++) {r = 0.01 + (0.02 * (k + 0.5) / n); s += 0.02 / n / r / ((1 + (1999 * m0 * ab(i) / (2 * pi * r * 0.4))) ^ 2)}
+			w = m0 * 0.01 * 1e5; printf "%.4e toroid dL I=%s\n%.4e toroid dR I=%s\n", ($2 / (w * ((1999 * s) + (50 * log(1.5))))) - 1, i, ($1 / (w * 100 * s)) - 1, i}'
+		# sat.csv : ∫|H|² dV = I² h ln 3 / 2π、B は軸のまわりの向き (右ねじ)
+		tr -d '\r' < "$WORK/sat.csv" | awk -F, -v i="$i" '$1 == 1 {b = ((($7 * $2) - ($6 * $3)) / sqrt(($2 ^ 2) + ($3 ^ 2))) * ((i < 0) ? -1 : 1); if (b < 0.98 * $10) bad = 1; s += $5 * ($9 ^ 2); n++}
+			END {printf "%.4e toroid sat.csv I=%s\n", (!bad && (n == 192)) ? (s / (i * i * 0.01 * log(3) / (8 * atan2(1, 1)))) - 1 : 1, i}'
+	done
+	# 開いた棒 : 直流 0 の極限は、表面を分ける線形の解と同じ。曲線の初めの傾きが μr と少し違っても、交流の μr は物体の値
+	printf 'OpenPEEC 1 0\ntitle = rod\nhelix = 0 0 0  0 0 1  0.03 0 0  0 0.9998  1e-4 5.8e7 24  1 2\nmrod = 0 0 -0.03 0 0 0.03 0.01 0 6 12 2 200\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n' > "$MR"
+	scz > "$WORK/sc_r.txt"
+	sed 's/^port/satcells = 4\ndcbias = 1 1e-6\nbhcurve = 1 100 0.02513 400 0.08 1000 0.2\nport/' "$MR" > "$WORK/sc_t.peec"
+	mv "$WORK/sc_t.peec" "$MR"
+	scz | cat "$WORK/sc_r.txt" - | awk '{x[NR] = $2} END {printf "%.4e rod, small current\n", (x[2] / x[1]) - 1}'
+} | mbchk "satcells closed form" 2e-2 7 || status=1
+# E 形の芯 : 独立実装 (tools/vie_core.py sat) の ΔL と、|H| と |B| の実効値
+for v in '300 3.9787e-9 9.0314e3 0.22770' '1000 8.5229e-10 4.6744e4 0.34695'; do
+	sed "s/^dcbias = .*/dcbias = 1 ${v%% *}/" "$SRC/satcells.peec" > "$MR"
+	echo "$(scz) $(grep -A2 '^=== DC bias' "$log" | tail -1 | tr -d '\r') $v"
+done | awk '{printf "%.4e E core dL I=%s\n%.4e E core rms H (half of the relative error)\n%.4e E core rms B\n", ($2 / (8e6 * atan2(1, 1) * $11)) - 1, $10, 0.5 * (($4 / $12) - 1), ($5 / $13) - 1}' | mbchk "satcells vs vie_core" 2e-2 6 || status=1
+# 損失の合計 = 端子抵抗の増分 (物体 2 個、材料が別、地板の鏡像)。鏡像を実物で置いた解とも一致 (直流も鏡像の向き)
+sc2='mprism = 1.05e-2 0 0  1 0 0  0 1 0  3e-3 3e-3  2000 0.02\nmpath = line 0 0  3e-3 0  3e-3 16e-3  0 16e-3'
+sed "s/1.5e-3  100\$/3e-3  1000 0.1/; s/^bsat.*/$sc2\nbsat = 0.4 1\nbhcurve = 2 40 0.1 100 0.2 300 0.3 1000 0.4/; s/^dcbias = .*/dcbias = 1 60\ncorefield = 1/; s/^satcells = .*/satcells = 1/" "$SRC/satcells.peec" > "$WORK/sc_e.peec"
+sed 's/^port/groundplane = z -2.5e-3\nport/' "$WORK/sc_e.peec" > "$MR"
+{
+	scz > "$WORK/sc_g.txt"
+	tr -d '\r' < "$WORK/core.csv" | awk -F, -v z="$(cat "$WORK/sc_g.txt")" 'NR > 1 {s += 2 * $6 * $14; m[$2] += $6 * $14} END {split(z, a, " "); printf "%.4e loss = port R\n", ((m[1] > 0) && (m[2] > 0)) ? (s / a[1]) - 1 : 1}'
+	awk 'function mir(z) {return sprintf("%.12g", -5e-3 - z)}
+		/^end/ {next}
+		/^(node|wire|mprism|mpath)/ {l = $0; keep[++n] = l}
+		/^node/ {$3 += 2; $6 = mir($6); print l; print; next}
+		/^wire/ {$5 = mir($5); $8 = mir($8); print l; print; next}
+		/^mprism/ {$5 = -5e-3 - $5 - 3e-3; mp[++k] = $0; print l; next}
+		/^mpath/ {if (l != "") mp[++k] = $0; print; next}
+		/^port/ {for (i = 1; i <= k; i++) print mp[i]; print "resistor = 1 3 1e6\n" $0 "\nport = 3 4 50"; next}
+		/^dcbias/ {print; print "dcbias = 2 -60"; next}
+		/^bsat/ {print; print "bsat = 0.4 3"; next}
+		/^bhcurve/ {print; $3 = 4; print; next}
+		/^corefield/ {next} {print} END {print "end"}' "$WORK/sc_e.peec" > "$MR"
+	run mb.peec
+	awk '/^Z11/ {i = 1} /^Z12/ {i = 2} /^[ZS]2/ {i = 0} (i > 0) && (NF >= 3) && ($1 ~ /^[0-9]/) {x[i] = $3 + 0; r[i] = $2 + 0} END {printf "%.12e %.12e\n", r[1] - r[2], x[1] - x[2]}' "$log" > "$WORK/sc_a.txt"
+	grep -Ev '^(mprism|mpath|dcbias|bsat|bhcurve|satcells)' "$MR" > "$WORK/sc_0.peec"
+	run sc_0.peec
+	awk '/^Z11/ {i = 1} /^Z12/ {i = 2} /^[ZS]2/ {i = 0} (i > 0) && (NF >= 3) && ($1 ~ /^[0-9]/) {x[i] = $3 + 0; r[i] = $2 + 0} END {printf "%.12e %.12e\n", r[1] - r[2], x[1] - x[2]}' "$log" |
+		cat "$WORK/sc_g.txt" "$WORK/sc_a.txt" - | awk '{r[NR] = $1; x[NR] = $2} END {printf "%.4e image X\n%.4e image R (0.01 of the relative error)\n", ((x[2] - x[3]) / x[1]) - 1, 0.01 * (((r[2] - r[3]) / r[1]) - 1)}'
+} | mbchk "satcells energy/image" 1e-4 3 || status=1
+# SPICE、スレッド数、不正な入力
+sed 's/^title/spice = 1\ntitle/; s/1.5e-3  100$/3e-3  100/; s/^satcells = .*/satcells = 1/' "$SRC/satcells.peec" > "$WORK/sc_sp.peec"
+spexp "satcells spice reimport" "$WORK/sc_sp.peec"
+scbad=0
+cp "$WORK/sc_e.peec" "$MR"
+for n in 1 4; do
+	(cd "$WORK" && "$PEEC" -n $n mb.peec > /dev/null) || scbad=1
+	for f in zin sat core; do cp "$WORK/$f.csv" "$WORK/sc_$f$n.csv"; done
+done
+for f in zin sat core; do cmp -s "$WORK/sc_${f}1.csv" "$WORK/sc_${f}4.csv" || scbad=1; done
+for v in 's/^satcells = .*/satcells = 0/' 's/^satcells = .*/satcells = 65/' 's/^satcells = .*/satcells = 2 2/' '/^dcbias/d; /^bsat/d; /^bhcurve/d' 's/^corefield.*/planewave = 90 0 1 1/' 's/^corefield.*/nearfield = 0 0 0.1  0 0 0.1  0 0 0/' 's/^corefield.*/farfield = 10 10/' 's/^corefield.*/mball = 0.1 0 0 0.01 2 100/' 's/^satcells = .*/satcells = 64/'; do
+	sed "$v" "$WORK/sc_e.peec" > "$MR"
+	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && scbad=1
+	grep -q 'satcells' "$WORK/cf.out" || scbad=1
+done
+if [ "$scbad" = 0 ]; then
+	printf "%-24s -> OK (-n 1 = -n 4, 9 invalid inputs rejected)\n" "satcells threads/guard"
+else
+	printf "%-24s -> NG\n" "satcells threads/guard" >&2
+	status=1
+fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"

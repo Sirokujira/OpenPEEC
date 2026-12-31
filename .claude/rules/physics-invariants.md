@@ -1087,6 +1087,11 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   μ_inc − 1 と μ_i − 1 の比で縮める。物体の中の |H| の実効値は ∫|H|² dV = τ·Nτ/χ² + Σ Q c c (磁荷の界と循環の界は直交) を体積で割る (`msurf_hrms()`)。
   循環の分は元の円筒の体積、磁荷の分はパネルで囲んだ体積で割る。物体ごとに μ が変わるので、2 個以上なら同じ材料でも `m->one` にしない。
   番人は `dcbias closed form` / `dcbias coupled/guard` / `dcbias spice reimport`。
+- **場所ごとの飽和 (`satcells`、satv.c) の小信号の行列は、直流の Newton 法の Hessian そのもの** : 微分透磁率は、動作点の H に沿う向きだけ χi = (dJ/dH)/μ0 で、直交する向きは
+  割線の χs = J/(μ0 H)。等方の χi にも等方の χs にもしない。μ(f) との比 c は荷重 b と行列の両方に掛ける (片方だけだと、曲線の初めの傾きが μr と違うときに ΔL が 2 倍にもなる)。
+  要素の中の H は発散の無い 4 関数 (一定 3 個と (x, y, −2z))、未知数は面の磁位。節点の磁位にすると、線の界との差が χ 倍に拡大される。
+  損失は要素の 4 係数の 2 次形式で求める (平均の B からでは、端子抵抗の増分と合わない)。鏡像の線の界には電流の符号 (`gp_sign`) を掛ける。
+  番人は `satcells closed form` / `satcells vs vie_core` / `satcells energy/image` / `satcells threads/guard`。
 
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /

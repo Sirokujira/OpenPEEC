@@ -275,7 +275,7 @@ int solve(peec_t *p, FILE *fp_log)
 	}
 
 	// 磁性体の磁化の状態 (遠方界・近傍界・芯の中の場)
-	const int nms = ((p->msf != NULL) && ((p->ffnth > 0) || (p->nnf > 0) || (p->ncf > 0))) ? msurf_nstate(p) : 0;
+	const int nms = (((p->msf != NULL) || (p->vsf != NULL)) && ((p->ffnth > 0) || (p->nnf > 0) || (p->ncf > 0))) ? msurf_nstate(p) : 0;
 	if (nms > 0) {
 		p->msx = (d_complex_t *)malloc((size_t)p->nfreq * p->nport * nms * sizeof(d_complex_t));
 		if (p->pw) p->msxpw = (d_complex_t *)malloc((size_t)p->nfreq * nms * sizeof(d_complex_t));
@@ -331,7 +331,7 @@ int solve(peec_t *p, FILE *fp_log)
 			if (pot_fill(p, f, fp_log)) goto done;
 		}
 		// 磁性体の透磁率の分散 : 部分インダクタンスが周波数による
-		if ((p->msf != NULL) && msurf_freq(p, f)) goto done;
+		if (((p->msf != NULL) || (p->vsf != NULL)) && msurf_freq(p, f)) goto done;
 
 		if (qexp && (p->ndbody > 0) && dsurf_lowrank(p, f)) goto done;
 		if (comp) {

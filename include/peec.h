@@ -29,6 +29,7 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 #define FN_NEAR "near.csv"
 #define FN_NEARPW "nearpw.csv"
 #define FN_CORE "core.csv"
+#define FN_SAT  "sat.csv"
 #define FN_MM "mixed.csv"
 #define FN_FARPW "farpw.csv"
 #define FN_CIR "peec.cir"
@@ -463,6 +464,8 @@ typedef struct {
 	cwave_t *cw;                  // [ncw] 電流の波形
 	int    ndc;                   // dcbias の行数 (0 で無効)
 	dcb_t  *dc;                   // [ndc] 直流の電流
+	int    satn;                  // satcells : 場所ごとの飽和の、厚さ方向の層の数 (0 = 物体ごとに 1 つの μ)
+	struct satv_t *vsf;           // その要素 (satv_setup)
 	int    nsat;                  // 飽和の曲線の数
 	satc_t *sat;                  // [nsat] 物体ごとの B-H 曲線 (body は 1 始まり、入力の直後だけ 0 = 残り全部)
 	int    ncf;                   // corefield = n : 磁性体の中の B と磁気損失 (core.csv) の分割数 (0 で無効)
@@ -646,6 +649,7 @@ double prism_width(const dbody_t *b);
 int  prism_mesh(const dbody_t *b, pmesh_t *m);
 int  prism_nz(const dbody_t *b);
 void prism_mesh_free(pmesh_t *m);
+int  tri_adjacency(int nt, const int *v, int *n);
 int  prism_harm(const dbody_t *b, const pmesh_t *m, pharm_t *o);
 void prism_harm_free(pharm_t *o);
 int  dsurf_lowrank(const peec_t *p, double f);
@@ -675,6 +679,17 @@ void msurf_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, cons
 // sat.c
 int    sat_setup(satc_t *c, double mur);
 int    sat_bias(peec_t *p, FILE *fp_log);
+double sat_j(const satc_t *c, double h, double *dj);
+
+// satv.c
+int    satv_setup(peec_t *p, FILE *fp_log);
+int    satv_bias(peec_t *p, const double *cur, const satc_t **cv, FILE *fp_log);
+int    satv_freq(peec_t *p, double f);
+int    satv_ncell(const peec_t *p);
+void   satv_state(const peec_t *p, const d_complex_t *cur, d_complex_t *x);
+int    satv_cell(const peec_t *p, int k, double *q);
+double satv_loss(const peec_t *p, int k, double f, const d_complex_t *x);
+void   satv_free(struct satv_t *m);
 
 // igse.c
 int    igse_times(const peec_t *p, double *t, double *cur);
@@ -682,6 +697,13 @@ double igse_ki(const stm_t *s);
 double igse_loss(const stm_t *s, double ki, double f, int n, const double *t, const double *b, double *work, double *bpp);
 
 double cell_field(const seg_t *s, const peec_t *p, int im, const double *x, double *h);
+void branch_field(const seg_t *s, const peec_t *p, int im, const double *x, double *o);
+int  msurf_vmat(const peec_t *p, int n, const seg_t *pan, double *v);
+#define MS_NQ (7 * 16)                // 三角形の求積点の数の上限 (tri_quad)
+int  tri_quad(int lv, double (*q)[4]);
+double ddotn(int n, const double *a, const double *b);
+void dfsub(int n, const double *l, double *x);
+int  dchol(int n, double *a);
 int  mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nmsg);
 int  msurf_freq(peec_t *p, double f);
 void msurf_free(struct msurf_t *m);

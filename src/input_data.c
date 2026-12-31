@@ -1558,6 +1558,15 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "satcells")) {
+			// satcells = n : 場所ごとの飽和。厚さ・軸の方向の層の数
+			p->satn = (ntoken == 3) ? count(strkey, token[2], &err) : 0;
+			if ((p->satn < 1) || (p->satn > 64)) err = 1;
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "bsat") || !strcmp(strkey, "bhcurve")) {
 			// bsat = Bs [物体番号] : 飽和した磁気分極 [T]。bhcurve = 物体番号 H1 B1 H2 B2 ... : 原点を除く B-H 曲線 (A/m、T)
 			const int tb = !strcmp(strkey, "bhcurve");
@@ -2033,6 +2042,10 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		printf("%s\n", (p->ndc > 0) ? "*** dcbias requires bsat or bhcurve" : "*** bsat / bhcurve requires dcbias");
 		return 1;
 	}
+	if ((p->satn > 0) && ((p->ndc <= 0) || (p->npw > 0) || (p->ffnth > 0) || (p->nnf > 0))) {
+		printf("%s\n", (p->ndc <= 0) ? "*** satcells requires dcbias" : "*** satcells cannot be used with planewave / farfield / nearfield");
+		return 1;
+	}
 	if (p->ndc > 0) {
 		if (p->nmbody <= 0) {
 			printf("%s\n", "*** dcbias requires mball / mrod / mprism with mu_r > 1");
@@ -2213,6 +2226,7 @@ void peec_free(peec_t *p)
 	free(p->cw);
 	free(p->dc);
 	free(p->sat);
+	satv_free(p->vsf);
 	free(p->port);
 	free(p->wire);
 	free(p->helix);

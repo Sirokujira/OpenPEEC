@@ -11,6 +11,9 @@ H0 は細線のループの Biot-Savart、ΔL = μ0 ΣM・H0 V。表面を分割
 Laplace 問題のエネルギーの行列で、5 点差分で解いて外挿する。
 
 使い方 : python3 tools/vie_core.py [セル/mm ...]      (既定 4 6 8。8 は 1 ケース 40 秒ほど)
+         python3 tools/vie_core.py sat 電流 [セル/mm ...]
+sat : 直流 (アンペア回数) を重ねた E 形の芯の、場所ごとの飽和 (satcells の検証の参照値)。μr = 100、Bs = 0.4 T の Froehlich-Kennelly 曲線
+      H = (M/χ)/(1 - |M|/Ms) を各セルに置き、Newton 法 (内側は共役勾配法) で M を解く。小信号の ΔL は動作点の接線の方程式から
 出力の最後の列は、最後の 3 つの分割からの外挿 (誤差 ∝ 分割^-p の p も合わせる)
 """
 import itertools
@@ -85,6 +88,58 @@ def delta_l(rects, thick, k, mu, loop):
     return MU0 * (m * h0).sum() * h ** 3
 
 
+def delta_l_sat(rects, thick, k, mu, bs, loop, cur):
+    """直流 cur [A] を重ねた芯の (小信号の ΔL、|H| の実効値、|B| の実効値)。delta_l() と同じセル"""
+    n = (max(r[1] for r in rects) * k, max(r[3] for r in rects) * k, thick * k)
+    mask = np.zeros(n)
+    for x0, x1, y0, y1 in rects:
+        mask[x0 * k:x1 * k, y0 * k:y1 * k, :] = 1
+    h, chi, ms, big = MM / k, mu - 1, bs / MU0, [2 * m for m in n]
+    pos = np.stack(np.meshgrid(*[h * (np.arange(m) + 0.5) for m in n], indexing="ij"), -1)
+    h0 = biot([[c * MM for c in q] for q in loop], pos) * mask[..., None]
+    d = demag(n)
+
+    def dem(m):
+        f = [np.fft.rfftn(m[..., i], s=big, axes=(0, 1, 2)) for i in range(3)]
+        o = [np.fft.irfftn(sum(d[i][j] * f[j] for j in range(3)), s=big, axes=(0, 1, 2))[:n[0], :n[1], :n[2]] for i in range(3)]
+        return np.stack(o, -1) * mask[..., None]
+
+    def mag(m):
+        return np.sqrt((m * m).sum(-1))
+
+    def solve(m, b, tol):
+        """接線の方程式 (dH/dM + N) x = b"""
+        a = mag(m)
+        s, t, u = 1 / (chi * (1 - a / ms)), 1 / (chi * (1 - a / ms) ** 2), m / np.maximum(a, 1e-300)[..., None]
+        x, r = np.zeros_like(b), b.copy()
+        p, rr = r.copy(), (r * r).sum()
+        stop = tol ** 2 * rr
+        while rr > stop:
+            q = s[..., None] * p + ((t - s) * (u * p).sum(-1))[..., None] * u + dem(p)
+            al = rr / (p * q).sum()
+            x += al * p
+            r -= al * q
+            rn = (r * r).sum()
+            p = r + (rn / rr) * p
+            rr = rn
+        return x
+
+    def res(m):
+        return h0 * cur - dem(m) - m / (chi * (1 - mag(m) / ms))[..., None]
+
+    m = np.zeros_like(h0)
+    r = res(m)
+    while (r * r).sum() > 1e-14 * (h0 * h0).sum() * cur ** 2:
+        dm, al = solve(m, r, 1e-4), 1.0
+        while mag(m + al * dm).max() >= ms or (dm * res(m + al * dm)).sum() < -0.5 * (dm * r).sum():
+            al /= 2
+        m = m + al * dm
+        r = res(m)
+    x, a = solve(m, h0, 1e-7), mag(m)
+    hh = a / (chi * (1 - a / ms))
+    return (MU0 * (x * h0).sum() * h ** 3, np.sqrt((hh ** 2).sum() / mask.sum()), MU0 * np.sqrt(((hh + a) ** 2).sum() / mask.sum()))
+
+
 def extrapolate(k, v):
     """v = L - c k^-p を最後の 3 点に合わせた L"""
     k, v = k[-3:], v[-3:]
@@ -155,6 +210,14 @@ WINDOWS = {
 
 
 def main():
+    if sys.argv[1:2] == ["sat"]:
+        cur, ks = float(sys.argv[2]), [int(a) for a in sys.argv[3:]] or [2, 4, 6]
+        rects, loop = CORES["E"]
+        v = [delta_l_sat(rects, 3, k, 100, 0.4, loop, cur) for k in ks]
+        for name, q in zip(("dL [H]", "rms|H| [A/m]", "rms|B| [T]"), zip(*v)):
+            s = " ".join("%d: %.5e" % kv for kv in zip(ks, q))
+            print("E core, %g A  %-13s %s" % (cur, name, s + ("  -> %.5e (p = %.2f)" % extrapolate(ks, q) if len(ks) > 2 else "")), flush=True)
+        return
     ks = [int(a) for a in sys.argv[1:]] or [4, 6, 8]
     for name, (rects, loop) in CORES.items():
         for mu in (10,) if name in WINDOWS else (10, 1000):
