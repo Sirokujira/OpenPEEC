@@ -6821,7 +6821,7 @@ fi
 	{ printf 'OpenPEEC 1 0\ntitle = toroid\n'; mbrect 0 20 20 1; printf 'mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 3 36 3 1000 0.2\ncorefield = 6\nexcitation = 1 1.5\nsteinmetz = 3.2 1.46 2.75 1\nsteinmetz = 100 1 2\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n'; } > "$MR"
 	run mb.peec
 	cp "$log" "$WORK/st.log"
-	awk -F, 'NR == 1 {ok = ($15 == "peakB[T]") && ($16 == "steinmetz[W/m^3]") && (NF == 16); next} {p += $6 * $16}
+	awk -F, '{sub(/\r$/, "")} NR == 1 {ok = ($15 == "peakB[T]") && ($16 == "steinmetz[W/m^3]") && (NF == 16); next} {p += $6 * $16}
 		END {pi = 4 * atan2(1, 1); b = 2.75; e = 3.2 * exp(1.46 * log(1e5)) * exp(b * log(2e-7 * 1000 * sqrt(1.04) * 1.5)) * 0.01 * 2 * pi * (exp((2 - b) * log(0.02)) - exp((2 - b) * log(0.01))) / (2 - b);
 			printf "%.4e toroid P=%.6e %.6e\n", ok ? ((p / e) - 1) : 1, p, e}' "$WORK/core.csv"
 	awk -F, 'FNR == 1 {k++; next} k == 1 {p += $6 * $16} END {print p}' "$WORK/core.csv" > "$WORK/st_p.txt"
@@ -6835,17 +6835,17 @@ fi
 			for (i = 0; i < 36000; i++) {t = i * pi / 18000; x = cos(t); y = a * cos(t + (u[2] * pi / 180)); s = (x * x) + (y * y); if (s > m) m = s}
 			m = g * sqrt(m); e = 7 * exp(1.3 * log(2e5)) * exp(2.4 * log(m))}
 			NR > 1 && $2 == 1 {d = ($15 / m) - 1; if (d < 0) d = -d; if (!(d <= mx)) mx = d; d = (($16 / e) - 1) / 2.4; if (d < 0) d = -d; if (!(d <= mx)) mx = d; n++}
-			NR > 1 && $2 == 2 && ($16 != 0) {mx = 1}
+			NR > 1 && $2 == 2 && (($16 + 0) != 0) {mx = 1}
 			END {printf "%.4e ball (%s) n=%d\n", (n == 128) ? mx : 1, c, n}' "$WORK/core.csv"
 	done
 } | mbchk "corefield Steinmetz" 5e-3 6 || status=1
 stbad=0
 sed 's/^corefield = .*/corefield = 2/' "$SRC/corefield.peec" > "$MR"
 run mb.peec
-cp "$WORK/core.csv" "$WORK/st_0.csv"
+tr -d '\r' < "$WORK/core.csv" > "$WORK/st_0.csv"     # Windows の CSV は CRLF : 後ろの列を切ると \r も消えるので、両方から除いて比べる
 sed 's/^corefield = .*/&\nsteinmetz = 1 1.5 2.5/' "$MR" > "$WORK/st_a.peec"
 run st_a.peec
-cut -d, -f1-14 "$WORK/core.csv" | cmp -s - "$WORK/st_0.csv" || stbad=1
+tr -d '\r' < "$WORK/core.csv" | cut -d, -f1-14 | cmp -s - "$WORK/st_0.csv" || stbad=1
 for v in '1 1.5' '0 1.5 2.5' '1 -1 2.5' '1 1.5 0' '1 1.5 x' '1 1.5 2.5 0' '1 1.5 2.5 2' '1 1.5 2.5 1 1' '1 1.5 2.5\nsteinmetz = 2 1.5 2.5' nocf; do
 	if [ "$v" = nocf ]; then sed 's/^corefield = .*/steinmetz = 1 1.5 2.5/' "$SRC/corefield.peec" > "$MR"; else sed "s/^corefield = .*/&\nsteinmetz = $v/" "$SRC/corefield.peec" > "$MR"; fi
 	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && stbad=1
