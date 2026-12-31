@@ -1078,6 +1078,8 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   線の界は `branch_field()` の閉形式 (固定の求積点では、長い枝のそばで線の H がほとんど消える)。
   μr が大きいと見えないので、μr = 3 の環状の芯で確かめる。
   番人は `corefield loss vs port R` (端子抵抗の増分 = エネルギーの保存、地板の鏡像) / `corefield closed form` / `corefield default/guard`。
+- **Steinmetz の式の B は 1 周期の |B(t)| の最大値** (`steinmetz`) : 偏波の楕円の長半径 √((Σ|B|² + |B·B|)/2) (B·B は共役を取らない)。`absB` = √Σ|B|² を使うと、
+  位相の違う 2 つの巻線で磁界が回る所の B が √2 倍まで大きくなる。直線の偏波だけの検証では見えない。係数は SI 単位で、周波数は f (ω ではない)。番人は `corefield Steinmetz` / `corefield Steinmetz guard`。
 
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /

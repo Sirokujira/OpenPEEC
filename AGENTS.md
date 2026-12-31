@@ -11,7 +11,7 @@
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
-ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形の芯、準静的。芯の中の B と損失は `corefield` → `core.csv`)、誘電体ブリック (`dielectric`、
+ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形の芯、準静的。芯の中の B と損失は `corefield` → `core.csv`、Steinmetz の式は `steinmetz`)、誘電体ブリック (`dielectric`、
 Ruehli の過剰容量)、遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`)、近傍界後処理
 (`nearfield` → `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射
 (`planewave` → `pw.csv`、EMC イミュニティ)、過渡応答 (`transient` →
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、540 判定)
+# 検証 (解析解・文献値との比較、542 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 540 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 542 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -495,6 +495,8 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     (`mprism closed cores` / `mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps`)
     芯の中の B (`corefield`、`msurf_b()`) は等価な表面電流の界で求める。B = μ0 μr H は開いた芯の H の誤差を μr 倍にする
     (E 形の芯で損失が 50 倍)。(`corefield loss vs port R` / `corefield closed form` / `corefield default/guard`)
+    `steinmetz` の B は波高値で、1 周期の |B(t)| の最大値 √((Σ|B|² + |B·B|)/2)。√Σ|B|² は磁界が回る所で √2 倍まで大きい。
+    (`corefield Steinmetz`)
 
 ## メモリ
 

@@ -789,9 +789,9 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 		ret = 1;
 		goto done;
 	}
-	fprintf(fp, "frequency[Hz],body,x[m],y[m],z[m],dV[m^3],Bx_real[T],Bx_imag[T],By_real[T],By_imag[T],Bz_real[T],Bz_imag[T],absB[T],loss[W/m^3]\n");
+	fprintf(fp, "frequency[Hz],body,x[m],y[m],z[m],dV[m^3],Bx_real[T],Bx_imag[T],By_real[T],By_imag[T],Bz_real[T],Bz_imag[T],absB[T],loss[W/m^3]%s\n", (p->nstm > 0) ? ",peakB[T],steinmetz[W/m^3]" : "");
 	fprintf(fp_log, "=== flux density and loss in the magnetic bodies (%s) ===\n", (p->nexc > 0) ? "excitation" : "1 A into port #1");
-	fprintf(fp_log, "%14s %5s %8s %13s %13s %13s %13s\n", "frequency[Hz]", "body", "points", "volume[m^3]", "max|B|[T]", "rms|B|[T]", "loss[W]");
+	fprintf(fp_log, "%14s %5s %8s %13s %13s %13s %13s%s\n", "frequency[Hz]", "body", "points", "volume[m^3]", "max|B|[T]", "rms|B|[T]", "loss[W]", (p->nstm > 0) ? "  steinmetz[W]" : "");
 
 	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
 		const double f = freq_at(p, ifreq), omega = 2 * PI * f;
@@ -805,24 +805,41 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 		for (int b = 0; b < p->nmbody; b++) {
 			const d_complex_t mu = msurf_mu(&p->mbody[b], f);
 			const double wl = -0.5 * omega * mu.i / (d_norm(mu) * MU0);     // 損失の密度 = wl |B|²
-			double vol = 0, bmax = 0, b2 = 0, loss = 0;
+			double vol = 0, bmax = 0, b2 = 0, loss = 0, ls = 0;
+			const stm_t *st = NULL;     // 物体を指定した行を優先し、無ければ全体の行
+			for (int k = 0; k < p->nstm; k++) {
+				if ((p->stm[k].body == b + 1) || ((p->stm[k].body == 0) && (st == NULL))) st = &p->stm[k];
+			}
 			for (int k = first[b]; k < first[b + 1]; k++) {
 				const double *x = &q[4 * k];
 				double s = 0;
+				d_complex_t bb = d_complex(0, 0);     // B・B (共役なし)
 				fprintf(fp, "%.9e,%d,%.9e,%.9e,%.9e,%.9e", f, b + 1, x[0], x[1], x[2], x[3]);
 				for (int c = 0; c < 3; c++) {
 					const d_complex_t v = d_rmul(MU0, hv[(3 * k) + c]);
 					s += d_norm(v);
+					bb = d_add(bb, d_mul(v, v));
 					fprintf(fp, ",%.9e,%.9e", v.r, v.i);
 				}
 				const double pd = wl * s;
-				fprintf(fp, ",%.9e,%.9e\n", sqrt(s), pd);
+				fprintf(fp, ",%.9e,%.9e", sqrt(s), pd);
+				if (p->nstm > 0) {
+					// 1 周期の |B(t)| の最大値 = 偏波の楕円の長半径 (直線なら sqrt(s)、円なら sqrt(s / 2))
+					const double pk = sqrt(0.5 * (s + d_abs(bb)));
+					const double ps = (st != NULL) ? st->k * pow(f, st->alpha) * pow(pk, st->beta) : 0;
+					fprintf(fp, ",%.9e,%.9e", pk, ps);
+					ls += ps * x[3];
+				}
+				fprintf(fp, "\n");
 				vol += x[3];
 				b2 += s * x[3];
 				loss += pd * x[3];
 				bmax = fmax(bmax, sqrt(s));
 			}
-			fprintf(fp_log, "%14.5e %5d %8d %13.5e %13.5e %13.5e %13.5e\n", f, b + 1, first[b + 1] - first[b], vol, bmax, sqrt(b2 / vol), loss);
+			fprintf(fp_log, "%14.5e %5d %8d %13.5e %13.5e %13.5e %13.5e", f, b + 1, first[b + 1] - first[b], vol, bmax, sqrt(b2 / vol), loss);
+			if (st != NULL) fprintf(fp_log, " %13.5e", ls);
+			else if (p->nstm > 0) fprintf(fp_log, " %13s", "-");
+			fprintf(fp_log, "\n");
 		}
 	}
 	fflush(fp_log);
