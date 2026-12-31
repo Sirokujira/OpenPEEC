@@ -1083,6 +1083,10 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
 - **iGSE の ki は、正弦波で Steinmetz の式に戻る値** (`corewave`、igse.c) : k / ((2π)^(α−1) 2^(β−α) ∫|cosθ|^α dθ)。式の ΔB は peak-to-peak (波高値の 2 倍)。
   マイナーループは、戻った高さから先の区間の残りだけを外側のループに数える (区間の全部を数えると 2 重になる)。同じ高さが重なる波形は分け方が一意でない (式の性質)。
   巻線ごとの B は大きさに実部の符号を付けて重ねる (符号を落とすと、打ち消し合う巻線が足し算になる)。番人は `corefield iGSE` / `corefield iGSE guard`。
+- **直流重畳 (`dcbias`、sat.c) の動作点は割線の μ (B/(μ0 H))、交流は微分透磁率 (dB/dH)/μ0** : 取り違えると飽和した芯の L が数十倍になる。χ(f) は実部も虚部も
+  μ_inc − 1 と μ_i − 1 の比で縮める。物体の中の |H| の実効値は ∫|H|² dV = τ·Nτ/χ² + Σ Q c c (磁荷の界と循環の界は直交) を体積で割る (`msurf_hrms()`)。
+  循環の分は元の円筒の体積、磁荷の分はパネルで囲んだ体積で割る。物体ごとに μ が変わるので、2 個以上なら同じ材料でも `m->one` にしない。
+  番人は `dcbias closed form` / `dcbias coupled/guard` / `dcbias spice reimport`。
 
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /

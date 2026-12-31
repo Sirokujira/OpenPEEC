@@ -337,7 +337,7 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
 	int    ctl = 0, cexcit = 0, csb = 0, cml = 0;
-	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cmb = 0, cnf = 0, chelix = 0, cstm = 0, ccw = 0;
+	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cmb = 0, cnf = 0, chelix = 0, cstm = 0, ccw = 0, cdc = 0, csat = 0;
 
 	// initialize (既定値 : キー省略時は従来動作)
 	memset(p, 0, sizeof(peec_t));
@@ -1539,6 +1539,58 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "dcbias")) {
+			// dcbias = ポート番号 電流[A] : 磁性体の動作点を決める直流
+			if (ntoken != 4) err = 1;
+			else {
+				APPEND(p->dc, p->ndc, cdc, dcb_t);
+				dcb_t *e = &p->dc[p->ndc];
+				e->port = nodeid(strkey, token[2], &err) - 1;
+				e->amp  = num(strkey, token[3], &err);
+				if (e->port < 0) err = 1;
+				for (int i = 0; i < p->ndc; i++) {
+					if (p->dc[i].port == e->port) err = 1;
+				}
+				if (!err) p->ndc++;
+			}
+			if (err) {
+				printf(errfmt2, "dcbias");
+				return 1;
+			}
+		}
+		else if (!strcmp(strkey, "bsat") || !strcmp(strkey, "bhcurve")) {
+			// bsat = Bs [物体番号] : 飽和した磁気分極 [T]。bhcurve = 物体番号 H1 B1 H2 B2 ... : 原点を除く B-H 曲線 (A/m、T)
+			const int tb = !strcmp(strkey, "bhcurve");
+			if (tb ? ((ntoken < 7) || ((ntoken % 2) == 0) || ((ntoken - 3) / 2 > CW_MAX)) : ((ntoken < 3) || (ntoken > 4))) err = 1;
+			else {
+				APPEND(p->sat, p->nsat, csat, satc_t);
+				satc_t *e = &p->sat[p->nsat];
+				memset(e, 0, sizeof(satc_t));
+				e->body = (tb || (ntoken > 3)) ? nodeid(strkey, token[tb ? 2 : 3], &err) : 0;
+				if ((tb || (ntoken > 3)) && (e->body < 1)) err = 1;
+				if (tb) e->n = (ntoken - 3) / 2;
+				else {
+					e->js = num(strkey, token[2], &err);
+					if (e->js <= 0) err = 1;
+				}
+				for (int i = 1; i <= e->n; i++) {
+					e->h[i] = num(strkey, token[1 + (2 * i)], &err);
+					e->j[i] = num(strkey, token[2 + (2 * i)], &err) - (MU0 * e->h[i]);
+				}
+				for (int i = 0; i < p->nsat; i++) {
+					if (p->sat[i].body == e->body) err = 1;     // 同じ物体に 2 回
+				}
+				if (!err && tb && sat_setup(e, 0)) {
+					printf("%s\n", "*** bhcurve : H must increase and dB/dH must not be smaller than mu0");
+					err = 1;
+				}
+				if (!err) p->nsat++;
+			}
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "passivity")) {
 			// passivity = 1 : S の最大特異値 (受動性) と max|S - S^T| (相反性) を出す
 			p->passchk = inum(strkey, token[2], 0, 1, &err);
@@ -1977,6 +2029,53 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		p->mbody[p->nmbody++] = t;
 	}
 	// 磁性体 (msurf.c) は準静的な密行列の Lp に足すだけなので、検証した組み合わせ以外は断る
+	if ((p->ndc > 0) != (p->nsat > 0)) {
+		printf("%s\n", (p->ndc > 0) ? "*** dcbias requires bsat or bhcurve" : "*** bsat / bhcurve requires dcbias");
+		return 1;
+	}
+	if (p->ndc > 0) {
+		if (p->nmbody <= 0) {
+			printf("%s\n", "*** dcbias requires mball / mrod / mprism with mu_r > 1");
+			return 1;
+		}
+		if (p->nsb > 0) {
+			printf("%s\n", "*** dcbias cannot be used with sparam (no DC data)");
+			return 1;
+		}
+		for (int i = 0; i < p->ndc; i++) {
+			if (p->dc[i].port >= p->nport) {
+				printf("*** dcbias : port %d does not exist (%d ports)\n", p->dc[i].port + 1, p->nport);
+				return 1;
+			}
+		}
+		int all = -1;
+		for (int i = 0; i < p->nsat; i++) {
+			if (p->sat[i].body == 0) all = i;
+			if (p->sat[i].body > p->nmbody) {
+				printf("*** bsat / bhcurve : body %d does not exist (%d magnetic bodies)\n", p->sat[i].body, p->nmbody);
+				return 1;
+			}
+		}
+		// 物体を指定しない bsat は、指定の無い残りの物体に配る
+		if (all >= 0) {
+			const satc_t e = p->sat[all];
+			p->sat[all] = p->sat[--p->nsat];
+			for (int b = 1; b <= p->nmbody; b++) {
+				int k = 0;
+				while ((k < p->nsat) && (p->sat[k].body != b)) k++;
+				if (k < p->nsat) continue;
+				APPEND(p->sat, p->nsat, csat, satc_t);
+				p->sat[p->nsat] = e;
+				p->sat[p->nsat++].body = b;
+			}
+		}
+		for (int i = 0; i < p->nsat; i++) {
+			if ((p->sat[i].n <= 0) && sat_setup(&p->sat[i], msurf_mu0(&p->mbody[p->sat[i].body - 1]))) {
+				printf("*** bsat : body %d needs mu_r > 1\n", p->sat[i].body);
+				return 1;
+			}
+		}
+	}
 	if (p->nmbody > 0) {
 		const char *why = NULL;
 		if (p->retardation) why = "retardation = 0";
@@ -2112,6 +2211,8 @@ void peec_free(peec_t *p)
 	free(p->exc);
 	free(p->stm);
 	free(p->cw);
+	free(p->dc);
+	free(p->sat);
 	free(p->port);
 	free(p->wire);
 	free(p->helix);

@@ -142,6 +142,12 @@ int main(int argc, char *argv[])
 		fclose(fp_log);
 		exit(1);
 	}
+	// 磁性体の直流重畳 : 動作点の微分透磁率を決める
+	if (sat_bias(&peec, fp_log)) {
+		peec_free(&peec);
+		fclose(fp_log);
+		exit(1);
+	}
 	// spice = 1 : 準静的な部分要素 (f = 0) を書き出す。遅延ありでは solve() が
 	// Lp / C を周波数ごとに作り直すので、その前にここで書く
 	if (output_spice(&peec, FN_CIR, fp_log)) {

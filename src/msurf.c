@@ -781,6 +781,7 @@ struct msurf_t {
 	d_complex_t *lp0;             // [ns x ns] 磁性体が無いときの Lp
 	d_complex_t *lu, *gam;        // 作業域 (gam [ns x nu] = (N/χ + V)^-1 g。材料が 1 種類なら y と同じ基底)
 	int    *piv;
+	double *vol;                  // [nb] パネルで囲んだ体積
 	int    done;                  // μr が一定で、もう p->lp に足した
 	d_complex_t *chi;             // [nb] 最後に解いた周波数の χ
 	// 場の計算 (msurf_field() のときだけ)
@@ -810,6 +811,7 @@ void msurf_free(struct msurf_t *m)
 	free(m->gam);
 	free(m->piv);
 	free(m->chi);
+	free(m->vol);
 	free(m->first);
 	free(m->nv0);
 	free(m->pan);
@@ -887,7 +889,7 @@ int mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nms
 }
 
 // 周波数 f の複素比透磁率。表は log f についての線形補間 (範囲の外は入力検査で拒否。丸めの分だけ端の値にする)
-d_complex_t msurf_mu(const dbody_t *b, double f)
+static d_complex_t mu_small(const dbody_t *b, double f)
 {
 	if (b->nt <= 0) return diel_eps(&b->mat, f);
 	int lo = 0, hi = b->nt - 1;
@@ -904,13 +906,33 @@ d_complex_t msurf_mu(const dbody_t *b, double f)
 	return d_complex(a[1] + (x * (c[1] - a[1])), -(a[2] + (x * (c[2] - a[2]))));
 }
 
+// 直流重畳 (sat.c) があれば、動作点の微分透磁率に合わせて縮める
+d_complex_t msurf_mu(const dbody_t *b, double f)
+{
+	const d_complex_t mu = mu_small(b, f);
+	if (b->satk <= 0) return mu;
+	return d_complex(1 + (b->satk * (mu.r - 1)), b->satk * mu.i);
+}
+
+// 低い周波数での比透磁率の実部 (表は最初の点)
+double msurf_mu0(const dbody_t *b)
+{
+	return (b->nt > 0) ? b->tab[1] : b->mat.epsr;
+}
+
 // 磁性体のどれかが分散を持つ
-int msurf_disp(const peec_t *p)
+static int has_disp(const peec_t *p)
 {
 	for (int o = 0; o < p->nmbody; o++) {
 		if ((p->mbody[o].mat.npole > 0) || (p->mbody[o].nt > 0)) return 1;
 	}
 	return 0;
+}
+
+// p->lp に足すのを後に回すか (分散か、直流重畳がある)
+int msurf_disp(const peec_t *p)
+{
+	return has_disp(p) || (p->ndc > 0);
 }
 
 // 磁性体のまわりの場 (平面波・遠方界・近傍界) を求めるか
@@ -939,6 +961,14 @@ static double hole_q(const dbody_t *e)
 	if (e->ri <= 0) return 0;
 	for (int k = 0; k < 3; k++) l += (e->c2[k] - e->c1[k]) * (e->c2[k] - e->c1[k]);
 	return 2 * PI * sqrt(l) * log(e->r / e->ri);
+}
+
+// 円筒の体積
+static double hole_vol(const dbody_t *e)
+{
+	double l = 0;
+	for (int k = 0; k < 3; k++) l += (e->c2[k] - e->c1[k]) * (e->c2[k] - e->c1[k]);
+	return PI * sqrt(l) * ((e->r * e->r) - (e->ri * e->ri));
 }
 
 static int body_holes(const dbody_t *b)
@@ -1135,7 +1165,69 @@ int msurf_freq(peec_t *p, double f)
 	}
 	if (bad) printf("*** mball / mrod / mprism : the surface matrix is singular at %g Hz\n", f);
 	else lp_add(p, m->lp0, nu, nu, m->g, m->gam, m->c, m->h0, m->qh, chi);
-	m->done = !msurf_disp(p);
+	m->done = !has_disp(p);
+	return bad;
+}
+
+/*
+枝の実の電流 cur [ns] と、物体ごとの実の χ (> 0) のときの、物体の中の |H| の実効値 h [nb] (体積平均)。
+∫|H|² dV = τ・Nτ/χ² + Σ Q c c (∇Γ と h は直交する)
+*/
+int msurf_hrms(const peec_t *p, const double *cur, const double *chi, double *h)
+{
+	struct msurf_t *m = p->msf;
+	const int nu = m->nu, ns = p->nseg, nb = m->nb, nh = m->h0[nb];
+	double *g = (double *)calloc((size_t)nu + nh + 1, sizeof(double)), *c = (g != NULL) ? &g[nu] : NULL;
+	d_complex_t *t = (d_complex_t *)malloc((size_t)nu * sizeof(d_complex_t));
+	int bad = (g == NULL) || (t == NULL);
+	if (bad) {
+		printf("%s\n", "*** memory allocation error (dcbias)");
+		goto done;
+	}
+	for (int j = 0; j < ns; j++) {
+		for (int k = 0; k < nu; k++) g[k] += cur[j] * m->g[((size_t)j * nu) + k];
+		for (int k = 0; k < nh; k++) c[k] += cur[j] * m->c[((size_t)k * ns) + j];
+	}
+	for (int o = 0; o < nb; o++) h[o] = 0;
+	if (m->one) {
+		// 物体は 1 個 (disp_setup())。t = χ (T + χ I)^-1 y、τ・Nτ = t・T t
+		bad = tri_solve(nu, m->td, m->te, d_complex(chi[0], 0), 1, g, t, m->lu, m->piv);
+		for (int k = 0; !bad && (k < nu); k++) {
+			h[0] += m->td[k] * t[k].r * t[k].r;
+			if (k < nu - 1) h[0] += 2 * m->te[k] * t[k].r * t[k + 1].r;
+		}
+	}
+	else {
+		for (int k = 0; k < nu; k++) {
+			const double xi = 1 / chi[m->own[k]];
+			for (int q = 0; q < nu; q++) {
+				const size_t z = ((size_t)k * nu) + q;
+				m->lu[z] = d_complex(m->v[z] + (xi * m->n[z]), 0);
+			}
+			t[k] = d_complex(g[k], 0);
+		}
+		bad = lu_decomp(nu, m->lu, m->piv) >= 0;
+		if (!bad) lu_solve(nu, m->lu, m->piv, t);
+		for (int k = 0; !bad && (k < nu); k++) {
+			double s = 0;
+			for (int q = 0; q < nu; q++) s += m->n[((size_t)k * nu) + q] * t[q].r;
+			h[m->own[k]] += s * t[k].r / (chi[m->own[k]] * chi[m->own[k]]);
+		}
+	}
+	if (bad) printf("%s\n", "*** dcbias : the surface matrix is singular");
+	for (int o = 0; !bad && (o < nb); o++) {
+		const dbody_t *b = &p->mbody[o];
+		// h の Q は元の形 (円筒) での積分なので、元の形の体積で割る
+		const double vh = (b->ri > 0) ? hole_vol(b) : m->vol[o];
+		double s = 0;
+		for (int k = m->h0[o]; k < m->h0[o + 1]; k++) {
+			for (int l = m->h0[o]; l < m->h0[o + 1]; l++) s += m->qh[((size_t)k * nh) + l] * c[k] * c[l];
+		}
+		h[o] = sqrt(fmax(h[o], 0) / m->vol[o] + (s / vh));
+	}
+done:
+	free(g);
+	free(t);
 	return bad;
 }
 
@@ -1144,7 +1236,7 @@ static int disp_setup(peec_t *p, struct msurf_t *m, int nu, int st, const int *f
 {
 	const int ns = p->nseg, nb = p->nmbody;
 	int i, one = 1;
-	for (int o = 1; o < nb; o++) one = one && same_mat(&p->mbody[0], &p->mbody[o]);
+	for (int o = 1; o < nb; o++) one = one && (p->ndc <= 0) && same_mat(&p->mbody[0], &p->mbody[o]);     // 直流重畳では物体ごとに μ が変わる
 	m->nu = nu;
 	m->one = one;
 	m->v = v;
@@ -1552,6 +1644,17 @@ int msurf_lp(peec_t *p, FILE *fp_log)
 	}
 
 	if (disp) {
+		if (p->ndc > 0) {
+			ms->vol = (double *)calloc((size_t)nb, sizeof(double));
+			if (ms->vol == NULL) goto nomem;
+			for (int o = 0; o < nb; o++) {
+				for (int k = first[o]; k < first[o + 1]; k++) {
+					double y[3];
+					for (int q = 0; q < 3; q++) y[q] = pan[k].x[0][q] - pan[first[o]].x[0][q];
+					ms->vol[o] += dot(y, pan[k].n) * pan[k].area / 3;
+				}
+			}
+		}
 		if (fld) {
 			ms->pan = pan;
 			ms->nvt = ms->nv0[nb];
@@ -1601,7 +1704,7 @@ report:
 		if (e->nt <= 0) continue;
 		fprintf(fp_log, "permeability table : body #%d, %d points, %g - %g Hz\n", o + 1, e->nt, e->tab[0], e->tab[3 * (e->nt - 1)]);
 	}
-	if (msurf_disp(p)) {
+	if (has_disp(p)) {
 		fprintf(fp_log, "magnetic dispersion : %s\n", p->msf->one ? "one material, tridiagonal system per frequency" : "several materials, LU per frequency");
 	}
 	ret = 0;

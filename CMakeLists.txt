@@ -53,6 +53,7 @@ add_executable(peec
     src/farfield.c
     src/nearfield.c
     src/igse.c
+    src/sat.c
     src/transient.c
     src/hmatrix.c
     src/precond.c
