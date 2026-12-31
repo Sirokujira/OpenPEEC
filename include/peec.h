@@ -652,6 +652,7 @@ int  msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, in
 void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double rh[3], d_complex_t nv[3]);
 void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const double *pt, d_complex_t *ev, d_complex_t *hv);
 void msurf_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, const double *pt, d_complex_t *bv);
+double cell_field(const seg_t *s, const peec_t *p, int im, const double *x, double *h);
 int  mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nmsg);
 int  msurf_freq(peec_t *p, double f);
 void msurf_free(struct msurf_t *m);

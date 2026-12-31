@@ -25,7 +25,9 @@ exp(+j omega t) 規約なので Green 関数は g(R) = exp(-jkR)/R で、
 規約 : リボン / 多角形は (1/wid) x 面積分 が線積分に一致する)、電荷セルは
 セル内一様密度の平均 (電位係数 pot_entry と同じ 1/carea 重み) を取る。
 求積点はセルの形に依らず polygon.c の cell_qpts() から取る (セル形状と
-求積の対応を二重に持たないため)。
+求積の対応を二重に持たないため)。固定の求積点で足りるのはセルから離れた点だけなので、
+セルの寸法の NF_NEAR 倍より近い点では、静的な核 (1/R と (r - r')/R^3) を閉形式で積分し、
+遅延の分 (R -> 0 で滑らかな残り) だけを求積点で足す (nf_near)。
 
 k = 0 (retardation = 0) では静的な Coulomb / Biot-Savart にそのまま落ちる。
 部分要素も静的なので、場の側だけ遅延を入れない (解と評価を揃える)。
@@ -61,13 +63,19 @@ typedef struct {
 	int    *off;
 	double *px;
 	double *wt;
+	double *cs;                   // [4 n] セルの中心と寸法 (端から端まで)
+	const seg_t *cell;            // [n]
 } nfq_t;
+
+#define NF_NEAR 3                     // 中心までの距離がセルの寸法のこの倍数より近ければ閉形式
 
 static void nfq_free(nfq_t *q)
 {
 	free(q->off);
 	free(q->px);
 	free(q->wt);
+	free(q->cs);
+	q->cs = NULL;
 	q->off = NULL;
 	q->px = NULL;
 	q->wt = NULL;
@@ -81,13 +89,25 @@ static int nfq_build(const seg_t *cell, int n, nfq_t *q)
 	q->off = (int *)calloc((size_t)n + 1, sizeof(int));
 	q->px = NULL;
 	q->wt = NULL;
-	if ((sx == NULL) || (sw == NULL) || (q->off == NULL)) {
+	q->cs = (double *)malloc(4 * ((size_t)n + 1) * sizeof(double));
+	q->cell = cell;
+	if ((q->cs == NULL) || (sx == NULL) || (sw == NULL) || (q->off == NULL)) {
 		free(sx);
 		free(sw);
 		return 1;
 	}
 
 	for (int k = 0; k < n; k++) {
+		const seg_t *s = &cell[k];
+		double *c = &q->cs[4 * k], d2 = (s->len * s->len) + (s->wid * s->wid);
+		for (int i = 0; i < 3; i++) c[i] = 0.5 * (s->x1[i] + s->x2[i]);
+		for (int j = 0; j < s->npv; j++) {
+			double r2 = 0;
+			for (int i = 0; i < 3; i++) r2 += (s->pv[(3 * j) + i] - c[i]) * (s->pv[(3 * j) + i] - c[i]);
+			d2 = fmax(d2, 4 * r2);
+		}
+		if (s->vol) d2 += s->thick * s->thick;
+		c[3] = sqrt(d2);
 		q->off[k + 1] = q->off[k] + cell_qpts(&cell[k], 1, 1, sx, sw);
 	}
 	const int tot = q->off[n];
@@ -112,6 +132,53 @@ static int nfq_build(const seg_t *cell, int n, nfq_t *q)
 }
 
 /*
+線分の静的な積分 (閉形式) : *gs = ∫ w/R ds、gv = ∫ w (x - y)/R³ ds。重みは w = 1 か、傾斜関数の rlen - |y - rnode|
+
+足からの座標 v = s - u で w = α + β v とすると、∫ v^n/R ds と ∫ v^n/R³ ds は初等関数。芯線の中 (軸からの距離 < a) は、
+軸の上で発散しないように距離を a で止める (断面に一様な電流の H = I ρ/(2 π a²) になる)
+*/
+static void nf_line(const seg_t *s, const peec_t *p, int img, const double *pt, const double *rnode, double rlen, double *gs, double *gv)
+{
+	double x1[3], x2[3], t[3], a[3], d[3], u = 0, r2 = 0, al = 1, be = 0;
+	for (int c = 0; c < 3; c++) {
+		x1[c] = s->x1[c];
+		x2[c] = s->x2[c];
+	}
+	if (rnode != NULL) {
+		// 節点は端点の一方 (鏡像の前の座標で比べる)
+		double e1 = 0, e2 = 0;
+		for (int c = 0; c < 3; c++) {
+			e1 += (x1[c] - rnode[c]) * (x1[c] - rnode[c]);
+			e2 += (x2[c] - rnode[c]) * (x2[c] - rnode[c]);
+		}
+		be = (e1 <= e2) ? -1 : 1;
+		al = (e1 <= e2) ? rlen : (rlen - s->len);
+	}
+	if (img > 0) {
+		gp_pt(p, img, x1);
+		gp_pt(p, img, x2);
+	}
+	for (int c = 0; c < 3; c++) {
+		t[c] = (x2[c] - x1[c]) / s->len;
+		a[c] = pt[c] - x1[c];
+		u += a[c] * t[c];
+	}
+	for (int c = 0; c < 3; c++) {
+		d[c] = a[c] - (u * t[c]);
+		r2 += d[c] * d[c];
+	}
+	al += be * u;                 // 足での重み
+	const double v1 = -u, v2 = s->len - u, rad = fmax(s->radius, 0.25 * (s->width + s->thick));
+	if ((v1 < 0) && (v2 > 0)) r2 = fmax(r2, fmax(rad * rad, 1e-24 * s->len * s->len));
+	const double q1 = sqrt((v1 * v1) + r2), q2 = sqrt((v2 * v2) + r2);
+	const double i0 = log((q1 + q2 + s->len) / fmax(q1 + q2 - s->len, 1e-15 * s->len));
+	const double j0 = (r2 > 0) ? (((v2 / q2) - (v1 / q1)) / r2) : 0;
+	const double j1 = (1 / q1) - (1 / q2), j2 = i0 - (v2 / q2) + (v1 / q1);
+	*gs = (al * i0) + (be * (q2 - q1));
+	for (int c = 0; c < 3; c++) gv[c] = (d[c] * ((al * j0) + (be * j1))) - (t[c] * ((al * j1) + (be * j2)));
+}
+
+/*
 観測点 pt におけるセル k の積分核
 
   gs   = sum_q w_q exp(-jkR)/R
@@ -128,6 +195,25 @@ static void nf_kernel(const nfq_t *q, int k, const double *pt, double kw,
 		gv[c] = d_complex(0, 0);
 	}
 
+	// セルのそば : 静的な核は閉形式、求積は遅延の分 (滑らかな残り) だけ
+	double xc[3] = {q->cs[4 * k], q->cs[(4 * k) + 1], q->cs[(4 * k) + 2]};
+	if (img > 0) gp_pt(p, img, xc);
+	const double dc = ((pt[0] - xc[0]) * (pt[0] - xc[0])) + ((pt[1] - xc[1]) * (pt[1] - xc[1])) + ((pt[2] - xc[2]) * (pt[2] - xc[2]));
+	const double lim = NF_NEAR * q->cs[(4 * k) + 3];
+	const int near = (dc < lim * lim);
+	if (near) {
+		const seg_t *s = &q->cell[k];
+		double v, h[3], sc = 1;
+		if ((s->wid > 0) || (s->npv > 0)) {
+			v = cell_field(s, p, img, pt, h);
+			sc = s->wid;                      // 求積の重みは面積 (幅で割るのは呼び出し側)
+		}
+		else nf_line(s, p, img, pt, rnode, rlen, &v, h);
+		gs->r = sc * v;
+		for (int c = 0; c < 3; c++) gv[c].r = sc * h[c];
+		if (kw == 0) return;
+	}
+
 	for (int i = q->off[k]; i < q->off[k + 1]; i++) {
 		// 鏡像 img (0 = 実セル) の求積点
 		double sx[3] = {q->px[3 * i], q->px[(3 * i) + 1], q->px[(3 * i) + 2]};
@@ -141,6 +227,7 @@ static void nf_kernel(const nfq_t *q, int k, const double *pt, double kw,
 		const double r = sqrt(r2);
 		const double kr = kw * r;
 		const d_complex_t e = d_complex(cos(kr), -sin(kr));    // exp(-jkR)
+		const double st = near ? 1 : 0;                        // 閉形式で足した静的な分を引く
 		// basis = 1 の傾斜関数 : 重み (L_h - s)、s = 節点からの距離 (鏡像前の点で測る)
 		double w = q->wt[i];
 		if (rnode != NULL) {
@@ -149,8 +236,9 @@ static void nf_kernel(const nfq_t *q, int k, const double *pt, double kw,
 			const double az = q->px[(3 * i) + 2] - rnode[2];
 			w *= rlen - sqrt((ax * ax) + (ay * ay) + (az * az));
 		}
-		*gs = d_add(*gs, d_rmul(w / r, e));
-		const d_complex_t h = d_rmul(w / (r2 * r), d_mul(d_complex(1, kr), e));
+		*gs = d_add(*gs, d_rmul(w / r, d_complex(e.r - st, e.i)));
+		d_complex_t h = d_mul(d_complex(1, kr), e);
+		h = d_rmul(w / (r2 * r), d_complex(h.r - st, h.i));
 		for (int c = 0; c < 3; c++) {
 			gv[c] = d_add(gv[c], d_rmul(d[c], h));
 		}
@@ -445,8 +533,8 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 	}
 
 	// セルの求積点 (幾何なので周波数に依らない)
-	nfq_t qi = {NULL, NULL, NULL};
-	nfq_t qc = {NULL, NULL, NULL};
+	nfq_t qi = {NULL, NULL, NULL, NULL, NULL};
+	nfq_t qc = {NULL, NULL, NULL, NULL, NULL};
 	const int hascharge = (p->cellq != NULL) && (p->nchg > 0) && (p->ncell > 0);
 	if (nfq_build(p->seg, p->nseg, &qi) ||
 	    (hascharge && nfq_build(p->chg, p->nchg, &qc))) {
@@ -479,7 +567,7 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 	if (fpw != NULL) nf_header(fpw);
 
 	// 曲面の誘電体 : 表面パネルの求積点と束縛電荷
-	nfq_t qp = {NULL, NULL, NULL};
+	nfq_t qp = {NULL, NULL, NULL, NULL, NULL};
 	const seg_t *pan = NULL;
 	int npan = 0, ret = 0;
 	d_complex_t *xb = NULL;

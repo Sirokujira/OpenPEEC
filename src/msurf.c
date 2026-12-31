@@ -1972,8 +1972,8 @@ void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const dou
 	for (int c = 0; c < 3; c++) ev[c] = d_add(ev[c], d_mul(d_complex(0, -omega * MU0 / (4 * PI)), a[c]));
 }
 
-// 一様な面密度 1 の三角形の界 ∫(x - y)/R³ dS (閉形式) を h に w 倍で足す
-static void tri_field(const double *y0, const double *y1, const double *y2, const double *x, double w, double *h)
+// 一様な面密度 1 の三角形の界 ∫(x - y)/R³ dS (閉形式) を h に w 倍で足す。戻り値は w ∫dS/R
+static double tri_field(const double *y0, const double *y1, const double *y2, const double *x, double w, double *h)
 {
 	mpan_t s;
 	double e1[3], e2[3], v[4], u[3] = {0, 0, 0};
@@ -1990,15 +1990,50 @@ static void tri_field(const double *y0, const double *y1, const double *y2, cons
 	}
 	cross(e1, e2, s.n);
 	const double a = sqrt(dot(s.n, s.n));
-	if (!(a > 0)) return;
+	if (!(a > 0)) return 0;
 	for (int c = 0; c < 3; c++) s.n[c] /= a;
 	panel_pot(&s, x, 0, v, NULL, u);
 	for (int c = 0; c < 3; c++) h[c] += w * u[c];
+	return w * v[0];
 }
 
 /*
-枝 s (1 A) の点 x での 4π H = t × ∫(x - y)/R³ (鏡像 im は幾何だけ。電流の符号は呼び出し側)。panel_vecpot() と同じく、
-線分・リボン・多角形とも閉形式 (体積セルは厚み方向の Gauss の 2 点)。近傍界 (nearfield.c) の固定の求積点では、長い枝のそばの点が狂う
+面のセル s (リボン・多角形・体積セル、wid > 0) の、幅で割った界 h = ∫(x - y)/R³ dS / wid (閉形式) と、戻り値 ∫dS/R / wid。
+im は鏡像 (幾何だけ)。体積セルは厚み方向の Gauss の 2 点 (panel_vecpot() と同じ)
+*/
+double cell_field(const seg_t *s, const peec_t *p, int im, const double *x, double *h)
+{
+	double w[3] = {0, 0, 0}, v[POLY_MAX][3], sum = 0;
+	const int nv = (s->npv > 0) ? s->npv : 4, nl = s->vol ? 2 : 1;
+	for (int c = 0; c < 3; c++) h[c] = 0;
+	if (nl == 2) {
+		const double d[3] = {s->x2[0] - s->x1[0], s->x2[1] - s->x1[1], s->x2[2] - s->x1[2]};
+		cross(d, s->wv, w);
+		const double l = s->thick / (2 * sqrt(3) * sqrt(dot(w, w)));
+		for (int c = 0; c < 3; c++) w[c] *= l;
+	}
+	for (int k = 0; k < nl; k++) {
+		double a[3];
+		for (int c = 0; c < 3; c++) {
+			// 多角形は扇の基点 papex から分ける (凸とは限らない)
+			a[c] = ((s->npv > 0) ? s->papex[c] : (0.5 * (s->x1[c] + s->x2[c]))) + ((k ? -1 : 1) * w[c]);
+			for (int i = 0; i < nv; i++) {
+				v[i][c] = (s->npv > 0) ? s->pv[(3 * i) + c]
+					: ((((i == 0) || (i == 3)) ? s->x1[c] : s->x2[c]) + (((i < 2) ? -0.5 : 0.5) * s->wid * s->wv[c]));
+				v[i][c] += (k ? -1 : 1) * w[c];
+			}
+		}
+		if (im > 0) {
+			gp_pt(p, im, a);
+			for (int i = 0; i < nv; i++) gp_pt(p, im, v[i]);
+		}
+		for (int i = 0; i < nv; i++) sum += tri_field(a, v[i], v[(i + 1) % nv], x, 1 / (nl * s->wid), h);
+	}
+	return sum;
+}
+
+/*
+枝 s (1 A) の点 x での 4π H = t × ∫(x - y)/R³ (鏡像 im は幾何だけ。電流の符号は呼び出し側)。線分も面のセルも閉形式
 */
 static void branch_field(const seg_t *s, const peec_t *p, int im, const double *x, double *o)
 {
@@ -2007,13 +2042,12 @@ static void branch_field(const seg_t *s, const peec_t *p, int im, const double *
 		x1[c] = s->x1[c];
 		x2[c] = s->x2[c];
 	}
-	const int line = (s->npv <= 0) && (s->wid <= 0), nl = (s->vol && !line) ? 2 : 1;
 	if (im > 0) {
 		gp_pt(p, im, x1);
 		gp_pt(p, im, x2);
 	}
 	for (int c = 0; c < 3; c++) t[c] = (x2[c] - x1[c]) / s->len;
-	if (line) {
+	if ((s->npv <= 0) && (s->wid <= 0)) {
 		double a[3], b[3], d[3];
 		for (int c = 0; c < 3; c++) {
 			a[c] = x[c] - x1[c];
@@ -2026,27 +2060,7 @@ static void branch_field(const seg_t *s, const peec_t *p, int im, const double *
 			for (int c = 0; c < 3; c++) h[c] = d[c] * ((u1 / sqrt(dot(a, a))) - (u2 / sqrt(dot(b, b)))) / r2;
 		}
 	}
-	else {
-		double w[3] = {0, 0, 0}, v[POLY_MAX + 1][3];
-		const int nv = (s->npv > 0) ? s->npv : 4;
-		if (nl == 2) {
-			const double d[3] = {s->x2[0] - s->x1[0], s->x2[1] - s->x1[1], s->x2[2] - s->x1[2]};
-			cross(d, s->wv, w);
-			const double l = s->thick / (2 * sqrt(3) * sqrt(dot(w, w)));
-			for (int c = 0; c < 3; c++) w[c] *= l;
-		}
-		for (int k = 0; k < nl; k++) {
-			for (int i = 0; i < nv; i++) {
-				for (int c = 0; c < 3; c++) {
-					v[i][c] = (s->npv > 0) ? s->pv[(3 * i) + c]
-						: ((((i == 0) || (i == 3)) ? s->x1[c] : s->x2[c]) + (((i < 2) ? -0.5 : 0.5) * s->wid * s->wv[c]));
-					v[i][c] += (k ? -1 : 1) * w[c];
-				}
-				if (im > 0) gp_pt(p, im, v[i]);
-			}
-			for (int i = 1; i + 1 < nv; i++) tri_field(v[0], v[i], v[i + 1], x, 1 / (nl * s->wid), h);
-		}
-	}
+	else cell_field(s, p, im, x, h);
 	cross(t, h, o);
 }
 

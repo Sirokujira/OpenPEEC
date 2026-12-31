@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、535 判定)
+# 検証 (解析解・文献値との比較、540 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 535 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 540 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -284,10 +284,13 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     では k = 0 (部分要素が静的なのに場だけ遅延させない)。地板面上で接線 E と
     法線 H が機械精度で 0 になることが鏡像符号の番人。平面波の全界
     (`nearpw.csv`) の入射界は右辺と同じ `pw_waves()` (mna.c) から組み、
-    retardation に依らず k = ω/c。平面波の誘起電流・電荷は補償定理で
+    retardation に依らず k = ω/c。セルの寸法の `NF_NEAR` 倍より近い点は、静的な核を閉形式
+    (`nf_line()` / `cell_field()`) にし、求積点では遅延の残りだけを足す。平面波の誘起電流・電荷は補償定理で
     ポート経路と突き合わせる。
     (`near loop Hz` / `near disk Ez` / `near vs far` / `near gp boundary` /
-    `pw standing` / `loop shield` / `pw compensation` / `nearpw gp boundary`)
+    `pw standing` / `loop shield` / `pw compensation` / `nearpw gp boundary` /
+    `near close H (loop)` / `near close H (strip)` / `near close E (voltage)` / `near close E (curl)` /
+    `near close H (retarded)`)
 18. **混合モード S は単端 S の直交な組替えで作る** — `S_mm = M S Mᵀ`、M は
     差動対ごとに a_d = (a_p − a_n)/√2、a_c = (a_p + a_n)/√2 (対に入らない
     ポートは 1)。√2 を落とすと |S| が 2 倍、符号を落とすと d と c が入れ替わる。

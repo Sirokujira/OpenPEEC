@@ -1,0 +1,27 @@
+OpenPEEC 1 0
+# 長いセルのすぐそばの近傍界 (nearfield)。セル上の固定の求積点では、4 m のセルから 1.5 cm の点の H が真値の 1 % になる
+#
+# 判定 (peec_check.sh の "near close ...") :
+#   (1) H (loop) : この 4 m x 2 m の長方形ループ (1 辺 = 1 セル)。4 本の線分の Biot-Savart の閉形式
+#       H = I/(4 pi rho) (sin a2 - sin a1)。地板 (z = -1 cm) があれば逆向きの電流の鏡像を足す
+#   (2) H (strip) : 幅 w の帯に一様な電流。中心の真上 h で H = I/(pi w) atan(w/(2 h))
+#       (リボン・四辺形。厚さ t の 2 層の体積セルは、層ごとの Gauss の 2 点 z で平均する)
+#   (3) E (voltage) : 導体の間の電界の線積分は端子電圧 Zin x 1 A。2 本の線 (セル 5 cm、間隔 2 cm) と平行平板 (セル 5 mm、間隔 1 mm)。
+#       P を求める経路 (二重積分) とは別に、点の界を積分する
+#       E (curl) : 線の端を囲む長方形の閉路で ∮ E・dl = 0
+#   (4) H (retarded) : 遅延・容量のある半波長ダイポールの線のまわりの 2 pi rho H は、その場所の枝の電流 (basis = 0 と 1)
+title = rectangular loop, one cell per side
+node = 1 0 0 0
+node = 2 0 1e-6 0
+wire = 0 0 0  4 0 0  1e-4 5.8e7 1
+wire = 4 0 0  4 2 0  1e-4 5.8e7 1
+wire = 4 2 0  0 2 0  1e-4 5.8e7 1
+wire = 0 2 0  0 1e-6 0  1e-4 5.8e7 1
+port = 1 2 50
+nearfield = 2 0.015 0  2 0.015 0  0 0 0
+nearfield = 0.3 0.002 0.004  0.3 0.002 0.004  0 0 0
+nearfield = 3.99 1.98 0.01  3.99 1.98 0.01  0 0 0
+nearfield = -0.05 0 0.003  -0.05 0 0.003  0 0 0
+nearfield = 1 1 0.5  1 1 0.5  0 0 0
+frequency = 1e5 1e5 0
+end
