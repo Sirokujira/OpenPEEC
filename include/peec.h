@@ -74,6 +74,9 @@ typedef struct {int body; double k, alpha, beta;} stm_t;
 // 芯の損失の電流の波形 (corewave = ポート番号 t1 i1 t2 i2 ...) : 1 周期の折れ線。t は周期に対する割合 (0 以上 1 未満、昇順)、i は [A]。port は 0 始まり
 #define CW_MAX 48
 typedef struct {int port, n; double t[CW_MAX], i[CW_MAX];} cwave_t;
+// 磁性体の飽和 (sat.c) : bsat = Bs [物体番号] (n = 0、js [T]) か、bhcurve = 物体番号 H1 B1 ... (節点 0 = 原点、1 .. n。j = B - μ0 H)
+typedef struct {int body, n; double js, chi0, h[CW_MAX + 1], j[CW_MAX + 1], d[CW_MAX + 1];} satc_t;
+typedef struct {int port; double amp;} dcb_t;     // 直流重畳 (dcbias = ポート番号 電流[A])。port は 0 始まり
 // sparam : Touchstone ファイル (1.1 の .sNp / 2.0) の S パラメータを N ポートの素子にする
 #define SP_FNLEN 256
 typedef struct {
@@ -231,6 +234,7 @@ typedef struct {
 	diel_t mat;                   // 材料 (epsr / tand / 分散だけを使う)。磁性体 (mball / mrod) は epsr が比透磁率、tand が tanδμ
 	int    nt;                    // 磁性体の透磁率の表 (mu_table_read) の点数 (0 = 表を使わない)
 	double *tab;                  // [3 nt] f [Hz], μ', μ''
+	double satk;                  // 直流重畳 : μ - 1 を縮める比 (0 = 直流重畳なし)
 	// 多角形の押し出し (c1, c2 = 端面の外接長方形の中心、r = 外接円の半径。prism_check() が決める)
 	double ax[3][3], thick, h;    // 面内の軸 u, v と押し出しの向き (単位ベクトル)、厚さ、パネルの目標の辺長
 	int    npoly;
@@ -457,6 +461,10 @@ typedef struct {
 	stm_t  *stm;                  // [nstm] Steinmetz の係数
 	int    ncw;                   // corewave の行数 (0 で無効)
 	cwave_t *cw;                  // [ncw] 電流の波形
+	int    ndc;                   // dcbias の行数 (0 で無効)
+	dcb_t  *dc;                   // [ndc] 直流の電流
+	int    nsat;                  // 飽和の曲線の数
+	satc_t *sat;                  // [nsat] 物体ごとの B-H 曲線 (body は 1 始まり、入力の直後だけ 0 = 残り全部)
 	int    ncf;                   // corefield = n : 磁性体の中の B と磁気損失 (core.csv) の分割数 (0 で無効)
 	int    passchk;               // passivity = 1 : S の最大特異値と非対称性 (passivity.csv)
 	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
@@ -653,6 +661,8 @@ void dsurf_ff_add(const peec_t *p, const d_complex_t *mom, double omega, double 
 // msurf.c
 int  msurf_lp(peec_t *p, FILE *fp_log);
 d_complex_t msurf_mu(const dbody_t *b, double f);
+double msurf_mu0(const dbody_t *b);
+int  msurf_hrms(const peec_t *p, const double *cur, const double *chi, double *h);
 int  msurf_disp(const peec_t *p);
 int  msurf_field(const peec_t *p);
 int  msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b);
@@ -661,6 +671,10 @@ int  msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, in
 void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double rh[3], d_complex_t nv[3]);
 void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const double *pt, d_complex_t *ev, d_complex_t *hv);
 void msurf_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, const double *pt, d_complex_t *bv);
+
+// sat.c
+int    sat_setup(satc_t *c, double mur);
+int    sat_bias(peec_t *p, FILE *fp_log);
 
 // igse.c
 int    igse_times(const peec_t *p, double *t, double *cur);

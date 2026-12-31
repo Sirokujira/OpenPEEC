@@ -6923,6 +6923,86 @@ else
 	printf "%-24s -> NG\n" "corefield iGSE guard" >&2
 	status=1
 fi
+# (28) 直流重畳 (dcbias) と飽和 (bsat = Froehlich-Kennelly、bhcurve = 表)。bzl : 磁性体の有無の差の Z と、ログの動作点の表 (物体ごとに H B μ_sec μ_inc) を 1 行で出す
+bzl() {
+	run mb.peec
+	cp "$csv" "$WORK/sa_1.csv"
+	grep -A"$(( $1 + 1 ))" '^=== DC bias' "$log" | tail -"$1" | awk '{printf "%s %s %s %s ", $2, $3, $5, $6}' > "$WORK/sa_t.txt"
+	grep -Ev '^(mball|mrod|mprism|mpath|dcbias|bsat|bhcurve)' "$MR" > "$WORK/sa_0.peec"
+	run sa_0.peec
+	awk -F, 'FNR == 1 {k++; next} k == 1 {r0 = $3; x0 = $4} k == 2 {printf "%.12e %.12e ", $3 - r0, $4 - x0}' "$csv" "$WORK/sa_1.csv"
+	cat "$WORK/sa_t.txt"
+	echo
+}
+{
+	# 環状の芯 2 個 (同じ軸の線、材料と Bs が別、損失つき) : |H|² の平均 = I² ln(b/a)/(2π² (b² - a²))、ΔL = μ0 Σ (μ_inc - 1) h ln(b/a)/2π、
+	# 損失は (μ_inc - 1)/(μr - 1) 倍。40 A。物体を指定した bsat が優先。2 つ目の回路の直流は芯を 1 回ずつ往復するので効かない
+	for i in 40 -400 0; do
+		{ printf 'OpenPEEC 1 0\ntitle = toroids\n'; mbrect 0 20 20 1; printf "mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 2 24 2 1000 0.2\nmrod = 0 0 0.02 0 0 0.03 0.02 0.01 2 24 2 3000 0.01\nbsat = 0.4\nbsat = 0.7 2\ndcbias = 1 $i\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n"; } > "$MR"
+		bzl 2 | awk -v i="$i" 'function ab(x) {return (x < 0) ? -x : x}
+			{pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; h = ab(i) * sqrt(log(2) / (2 * pi * pi * 3e-4)); g = m0 * 0.01 * log(2) / (2 * pi) * 2e5 * pi;
+			x1 = 999 * m0 * h / 0.4; x2 = 2999 * m0 * h / 0.7; k1 = 1 / ((1 + x1) ^ 2); k2 = 1 / ((1 + x2) ^ 2);
+			e = ab(($2 / (g * ((999 * k1) + (2999 * k2)))) - 1); d = ab(($1 / (g * ((200 * k1) + (30 * k2)))) - 1); if (d > e) e = d;
+			if (h > 0) {d = ab(($3 / h) - 1); if (d > e) e = d; b = (m0 * h) + (0.7 * x2 / (1 + x2)); d = ab(($8 / b) - 1); if (d > e) e = d; d = ab(($9 / (b / (m0 * h))) - 1); if (d > e) e = d}
+			d = ab(($10 / (1 + (2999 * k2))) - 1); if (d > e) e = d; printf "%.4e toroids I=%s\n", (NF == 10) ? e : 1, i}'
+	done
+	# 表の途中の直線の区間 (J の傾きが 3 区間同じ) : J と dJ/dH は直線そのもの。μr (表の初めの傾き) に対する比で縮む
+	{ printf 'OpenPEEC 1 0\ntitle = toroid\n'; mbrect 0 20 20 1; printf 'mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 2 24 2 1592.5494 0.05\n'
+		awk 'BEGIN {pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; n = split("50 0.1 100 0.2 200 0.25 300 0.3 400 0.35 500 0.4 2000 0.45", x, " "); printf "bhcurve = 1"; for (k = 1; k < n; k += 2) printf " %s %.12g", x[k], x[k+1] + (m0 * x[k]); printf "\ndcbias = 1 %.12g\n", 350 / sqrt(log(2) / (2 * pi * pi * 3e-4))}'
+		printf 'port = 1 2 50\nfrequency = 1e5 1e5 0\nend\n'; } > "$MR"
+	bzl 1 | awk 'function ab(x) {return (x < 0) ? -x : x} {pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; k = 5e-4 / 2e-3; g = m0 * 0.01 * log(2) / (2 * pi) * 2e5 * pi;
+		e = ab(($2 / (g * 1591.5494 * k)) - 1); d = ab(($1 / (g * 79.62747 * k)) - 1); if (d > e) e = d; d = ab(($4 / (0.325 + (m0 * 350))) - 1); if (d > e) e = d; printf "%.4e table\n", (NF == 6) ? e : 1}'
+	# 一様な界 (半径 1 m、60 角形のループの中心) の中の球 : 中の H は一様で、H + J(H)/(3 μ0) = H0
+	for i in 1e4 3e5; do
+		printf "OpenPEEC 1 0\ntitle = ball\nhelix = 0 0 0  0 0 1  1 0 0  0 0.9998  1e-4 5.8e7 60  1 2\nmball = 0 0 0 0.01 5 50\nbsat = 0.4\ndcbias = 1 $i\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n" > "$MR"
+		bzl 1 | awk -v i="$i" '{pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; q = i * 0.5 * 60 / pi * sin(pi / 60) / cos(pi / 60); lo = 0; hi = q;
+			for (k = 0; k < 200; k++) {h = (lo + hi) / 2; x = 49 * m0 * h / 0.4; if (h + (0.4 * x / (1 + x) / (3 * m0)) > q) hi = h; else lo = h}
+			printf "%.4e ball I=%s H=%.6e %.6e\n", ($3 / h) - 1, i, $3, h}'
+	done
+	# 空隙 (3 μm) のある薄い環 (半径 18 〜 20 mm) : H l + B g/μ0 = I の H (l = 2π × 対数平均の半径)。ΔL は、μr = μ_inc の線形の芯を直接解いた値
+	for i in 20 200; do
+		sed "s/^dcbias = .*/dcbias = 1 $i/" "$SRC/dcbias.peec" > "$MR"
+		bzl 1 | awk -v i="$i" '{pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; g = 3e-6; w = 0.006 * log(20 / 18) / (2 * pi); s = 0.006 * 0.002; l = s / w; lo = 0; hi = i / l;
+			for (k = 0; k < 200; k++) {h = (lo + hi) / 2; x = 9999 * m0 * h / 0.45; if ((h * (l + g)) + (0.45 * x / (1 + x) * g / m0) > i) hi = h; else lo = h}
+			printf "%.4e gapped ring I=%s H=%.4e %.4e\n", ($3 / h) - 1, i, $3, h}'
+		cp "$WORK/sa_1.csv" "$WORK/sa_2.csv"
+		sed -e '/^dcbias/d; /^bsat/d' -e "s/0.006 0.003 1e4\$/0.006 0.003 $(awk '{print $4}' "$WORK/sa_t.txt")/" "$WORK/mb.peec" > "$WORK/sa_l.peec"
+		run sa_l.peec
+		awk -F, 'FNR == 2 {x[++n] = $4} END {printf "%.4e gapped ring, linear core\n", ((x[1] / x[2]) - 1) * 100}' "$csv" "$WORK/sa_2.csv"
+	done
+} | mbchk "dcbias closed form" 1e-2 10 || status=1
+# 相互に結合した物体 (I 形で閉じた E 形、10 μm の隙間、μr = 1e5 と曲線が別) でも収束し、直流 0 の極限は線形と一致。spice = 1 の L も縮めた値、不正な入力は拒否
+sabad=0
+bi='mprism = 1.001e-2 0 0  1 0 0  0 1 0  3e-3 2e-3  15915.4943\nmpath = line 0 0  3e-3 0  3e-3 16e-3  0 16e-3'
+sed -e "s/^corefield = .*/$bi/" -e 's/1000 0.1$/1e5/' "$SRC/corefield.peec" > "$WORK/sa_e.peec"
+for i in 1e-9 3 100; do
+	sed "s/^port = .*/&\nbsat = 0.3\nbhcurve = 2 5 0.1 10 0.2 30 0.4 100 0.5 1000 0.6\ndcbias = 1 $i/" "$WORK/sa_e.peec" > "$MR"
+	run mb.peec
+	tail -1 "$csv" | awk -F, '{printf "%s ", $4}'
+done > "$WORK/sa_x.txt"
+cp "$csv" "$WORK/sa_n.csv"
+(cd "$WORK" && "$PEEC" -n 4 mb.peec > /dev/null) || sabad=1
+cmp -s "$csv" "$WORK/sa_n.csv" || sabad=1
+cp "$WORK/sa_e.peec" "$MR"
+run mb.peec
+tail -1 "$csv" | awk -F, -v s="$(cat "$WORK/sa_x.txt")" '{split(s, x, " "); d = (x[1] / $4) - 1; if (d < 0) d = -d; exit ((d < 1e-6) && (x[2] < x[1]) && (x[3] < 0.5 * x[2]) && (x[3] > 0)) ? 0 : 1}' || sabad=1
+{ printf 'OpenPEEC 1 0\ntitle = toroid\nspice = 1\n'; mbrect 0 20 20 1; printf 'mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 2 24 2 1000\nbsat = 0.4\ndcbias = 1 40\nport = 1 2 50\nfrequency = 1e5 1e5 0\nend\n'; } > "$WORK/sa_sp.peec"
+spexp "dcbias spice reimport" "$WORK/sa_sp.peec"
+for v in 'dcbias = 1 1' 'bsat = 0.4' 'dcbias = 2 1\nbsat = 0.4' 'dcbias = 1 x\nbsat = 0.4' 'dcbias = 1 1\ndcbias = 1 2\nbsat = 0.4' 'dcbias = 1 1\nbsat = 0' 'dcbias = 1 1\nbsat = 0.4 2' 'dcbias = 1 1\nbsat = 0.4 1\nbsat = 0.3 1' 'dcbias = 1 1\nbhcurve = 1 100 0.2' 'dcbias = 1 1\nbhcurve = 1 100 0.2 50 0.3' 'dcbias = 1 1\nbhcurve = 1 100 0.2 200 0.2'; do
+	sed "s/^corefield = .*/$v/" "$SRC/corefield.peec" > "$MR"
+	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && sabad=1
+	grep -Eq 'dcbias|bsat|bhcurve' "$WORK/cf.out" || sabad=1
+done
+# 直流の通り道が無いポート
+printf 'OpenPEEC 1 0\ntitle = open\nnode = 1 0 0 0\nnode = 2 0.1 0 0\nwire = 0 0 0 0.1 0 0 1e-4 5.8e7 2\ncapacitor = 2 3 1e-9\nresistor = 3 0 1\nresistor = 1 4 1\ncapacitor = 4 0 1e-9\nport = 1 3 50\nport = 1 2 50\nmball = 0.05 0.02 0 0.01 2 50\nbsat = 0.4\ndcbias = 1 1\nfrequency = 1e5 1e5 0\nend\n' > "$MR"
+(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && sabad=1
+grep -q 'no DC path' "$WORK/cf.out" || sabad=1
+if [ "$sabad" = 0 ]; then
+	printf "%-24s -> OK (coupled bodies, -n 1 = -n 4, 12 invalid inputs rejected)\n" "dcbias coupled/guard"
+else
+	printf "%-24s -> NG\n" "dcbias coupled/guard" >&2
+	status=1
+fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"

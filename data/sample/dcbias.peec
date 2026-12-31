@@ -1,0 +1,26 @@
+OpenPEEC 1 0
+# 直流重畳による芯の飽和 (dcbias + bsat / bhcurve) : 空隙 3 um の薄い環 (半径 18 - 20 mm、高さ 6 mm) を 1 回貫く線に直流 20 A
+#
+# 動作点は物体ごとに 1 つ : 芯の中の |H| の実効値 (体積平均) が B-H 曲線の上に載る一様な μ を繰り返しで求め、
+# 交流はその点の微分透磁率 μ_inc = (dB/dH)/μ0 で解く。動作点は peec.log の "DC bias of the magnetic bodies" の表に出る。
+#
+# 判定 (peec_check.sh の "dcbias ...") :
+#   (1) toroid : アンペールの法則だけで |H|^2 の平均 = I^2 ln(b/a) / (2 π^2 (b^2 - a^2))。ΔL = μ0 (μ_inc - 1) h ln(b/a) / 2π、損失は (μ_inc - 1)/(μr - 1) 倍
+#   (2) gapped ring (この入力) : H l + B g/μ0 = I の解の H = 160.3 A/m (l = 119.2 mm、g = 3 um)。ΔL は μr = μ_inc の線形の芯と一致
+#   (3) ball : 一様な界の中の球の中は一様で、H + J(H)/(3 μ0) = H0
+title = gapped ring core with DC bias
+node = 1 0 0 0.0101
+node = 2 0 0 0.0099
+wire = 0 0 0.0101  0 0 0.03  1e-4 5.8e7 3
+wire = 0 0 0.03  0.04 0 0.03  1e-4 5.8e7 4
+wire = 0.04 0 0.03  0.04 0 -0.03  1e-4 5.8e7 8
+wire = 0.04 0 -0.03  0 0 -0.03  1e-4 5.8e7 4
+wire = 0 0 -0.03  0 0 0.0099  1e-4 5.8e7 6
+mprism = 0 0 -0.003  1 0 0  0 1 0  0.006 0.003 1e4
+mpath = arc 0 0  0.02  180.00429718346 539.99570281654  36
+mpath = arc 0 0  0.018  539.99522535171 180.00477464829  36
+bsat = 0.45
+dcbias = 1 20
+port = 1 2 50
+frequency = 1e6 1e6 0
+end
