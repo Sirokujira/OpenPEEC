@@ -142,8 +142,8 @@ int main(int argc, char *argv[])
 		fclose(fp_log);
 		exit(1);
 	}
-	// 磁性体の直流重畳 : 動作点の微分透磁率を決める
-	if (sat_bias(&peec, fp_log)) {
+	// 磁性体の直流重畳 : L-I 曲線 (dcsweep) の後で、dcbias の動作点の微分透磁率を決める
+	if (sat_sweep(&peec, fp_log) || sat_bias(&peec, fp_log)) {
 		peec_free(&peec);
 		fclose(fp_log);
 		exit(1);
@@ -241,6 +241,10 @@ int main(int argc, char *argv[])
 	if (peec.satn > 0) {
 		strcat(str, ", ");
 		strcat(str, FN_SAT);
+	}
+	if (peec.dsdiv > 0) {
+		strcat(str, ", ");
+		strcat(str, FN_LI);
 	}
 	if (peec.pw) {
 		strcat(str, ", ");

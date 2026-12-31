@@ -1175,6 +1175,12 @@ static int tri_solve(int n, const double *d, const double *e, d_complex_t chi, i
 	return 0;
 }
 
+// 動作点が変わった : 分散が無くても、次の msurf_freq() で p->lp を作り直す
+void msurf_reset(peec_t *p)
+{
+	if (p->msf != NULL) p->msf->done = 0;
+}
+
 // 分散を持つ磁性体 : 周波数 f の p->lp を作る
 int msurf_freq(peec_t *p, double f)
 {

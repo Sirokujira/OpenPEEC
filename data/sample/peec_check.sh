@@ -7083,6 +7083,64 @@ else
 	printf "%-24s -> NG\n" "satcells threads/guard" >&2
 	status=1
 fi
+# (30) L-I 曲線 (dcsweep) : 環状の芯の L(I)・|H|・|B| と、L が決まった割合だけ下がる電流
+grep -Ev '^(mrod|bsat|dcbias|dcsweep)' "$SRC/dcsweep.peec" > "$MR"
+run mb.peec
+l0=$(tail -1 "$csv" | tr -d '\r' | awk -F, '{printf "%.12e", $4 / (8e5 * atan2(1, 1))}')
+sed '/^dcsweep/d' "$SRC/dcsweep.peec" > "$MR"
+run mb.peec
+cp "$csv" "$WORK/dw_z.csv"
+cp "$SRC/dcsweep.peec" "$MR"
+run mb.peec
+dwbad=0
+cmp -s "$csv" "$WORK/dw_z.csv" || dwbad=1
+{ tr -d '\r' < "$WORK/li.csv" | sed '1d; s/,/ /g; s/^/p /'; tr -d '\r' < "$log" | awk '/^L = L0/ {print "d", $5, $10}'; } | awk -v l0="$l0" 'function ab(x) {return (x < 0) ? -x : x}
+	BEGIN {pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; g = m0 * 999 * 0.01 * log(2) / (2 * pi); c = sqrt(log(2) / (2 * pi * pi * 3e-4))}
+	$1 == "p" {n++; h = ab($2) * c; x = 999 * m0 * h / 0.4; e = ab($3 - l0 - (g / ((1 + x) ^ 2))) / (g + l0); if (!(e <= el)) el = e;
+		if (h > 0) {e = ab(($5 / h) - 1); if (!(e <= eh)) eh = e; e = ab(($6 / ((m0 * h) + (0.4 * x / (1 + x)))) - 1); if (!(e <= eb)) eb = e}
+		e = ab($2 - (-40 + (2 * (n - 1)))); if (!(e <= ei)) ei = e}
+	$1 == "d" {q = $2 / 100; x = (1 / sqrt(1 - (q * (g + l0) / g))) - 1; i = x * 0.4 / (999 * m0 * c); printf "%.4e L0 - %s %%\n", (ab($3) / i) - 1, $2; if ($3 < 0) neg++}
+	END {printf "%.4e L(I) / L(0)\n%.4e absH\n%.4e absB (10 times the relative error)\n%.4e currents, negative side\n", el, eh, 10 * eb, ((n == 121) && (neg == 4)) ? ei : 1}' | mbchk "dcsweep toroid" 2e-2 12 || status=1
+# 各行 = その電流の dcbias だけの計算 (芯 2 個、損失と分散、もう 1 つの巻線の直流は一定、掃引と別の周波数)。satcells の有無の両方
+for c in '' 'satcells = 1'; do
+	{ printf 'OpenPEEC 1 0\ntitle = two windings\n'; mbrect 0.001 0.03 0.03 1; mbrect -0.001 -0.03 0.03 3
+		printf 'mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 2 12 2 1000 0.1\nmrod = 0 0 0.01 0 0 0.02 0.02 0.01 2 12 2 501 0 1 lorentz 1e6 500 5e5\nbsat = 0.4\nport = 1 2 50\nport = 3 4 50\nresistor = 1 3 1e6\n%s\n' "$c"; } > "$WORK/dw_b.peec"
+	{ cat "$WORK/dw_b.peec"; printf 'dcbias = 1 7\ndcbias = 2 15\ndcsweep = 1 60 -30 3 2e6\nfrequency = 1e5 1e5 0\nend\n'; } > "$MR"
+	run mb.peec
+	tr -d '\r' < "$WORK/li.csv" | sed '1d; s/,/ /g' > "$WORK/dw_l.txt"
+	for i in 60 30 0 -30; do
+		{ cat "$WORK/dw_b.peec"; printf 'dcbias = 1 %s\ndcbias = 2 15\nfrequency = 2e6 2e6 0\nend\n' "$i"; } > "$MR"
+		run mb.peec
+		tr -d '\r' < "$csv" | awk -F, -v i="$i" 'NR > 1 {z = z " " $4 / (16e6 * atan2(1, 1)) " " $3} END {print i z}' OFMT=%.10e CONVFMT=%.10e
+	done | tr -d "\r" | paste -d ' ' "$WORK/dw_l.txt" - | awk -v c="$c" 'function ab(x) {return (x < 0) ? -x : x}
+		{e = ab($1 - $10); for (k = 2; k <= 5; k++) {d = ab(($k / $(k + 9)) - 1); if (!(d <= e)) e = d} printf "%.4e I=%s %s\n", (NF == 14) ? e : 1, $1, c}'
+done | mbchk "dcsweep vs dcbias" 1e-7 8 || status=1
+# spice = 1 は dcbias の点のまま。スレッド数によらない。不正な入力は拒否
+{ cat "$WORK/dw_b.peec"; printf 'dcbias = 1 7\ndcsweep = 1 -5 5 3\nfrequency = 1e5 1e5 0\nend\n'; } | sed 's/ 0\.1$//; /lorentz/d; s/^title/spice = 1\ntitle/' > "$MR"
+for n in 1 4; do
+	(cd "$WORK" && "$PEEC" -n $n mb.peec > /dev/null) || dwbad=1
+	cp "$WORK/li.csv" "$WORK/dw_$n.csv"
+done
+cmp -s "$WORK/dw_1.csv" "$WORK/dw_4.csv" || dwbad=1
+[ "$(wc -l < "$WORK/dw_1.csv")" -eq 5 ] || dwbad=1
+cp "$WORK/peec.cir" "$WORK/dw_a.cir"
+sed '/^dcsweep/d' "$MR" > "$WORK/dw_c.peec"
+run dw_c.peec
+cmp -s "$WORK/peec.cir" "$WORK/dw_a.cir" || dwbad=1
+for v in '1 0 1' '1 0 1 0' '1 0 1 1001' '1 1 1 5' '2 0 1 5' '0 0 1 5' '1 0 x 5' '1 0 1 2.5' '1 0 1 5 0' '1 0 1 5 1e5 1' '1 0 1 5\ndcsweep = 1 0 2 5'; do
+	sed "s/^dcsweep = .*/dcsweep = $v/" "$SRC/dcsweep.peec" > "$MR"
+	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && dwbad=1
+	grep -q 'dcsweep' "$WORK/cf.out" || dwbad=1
+done
+sed '/^dcbias/d; /^bsat/d' "$SRC/dcsweep.peec" > "$MR"
+(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && dwbad=1
+grep -q 'dcsweep' "$WORK/cf.out" || dwbad=1
+if [ "$dwbad" = 0 ]; then
+	printf "%-24s -> OK (other outputs unchanged, -n 1 = -n 4, 12 invalid inputs rejected)\n" "dcsweep guard"
+else
+	printf "%-24s -> NG\n" "dcsweep guard" >&2
+	status=1
+fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"

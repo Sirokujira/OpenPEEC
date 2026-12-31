@@ -30,6 +30,7 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 #define FN_NEARPW "nearpw.csv"
 #define FN_CORE "core.csv"
 #define FN_SAT  "sat.csv"
+#define FN_LI   "li.csv"
 #define FN_MM "mixed.csv"
 #define FN_FARPW "farpw.csv"
 #define FN_CIR "peec.cir"
@@ -236,6 +237,7 @@ typedef struct {
 	int    nt;                    // 磁性体の透磁率の表 (mu_table_read) の点数 (0 = 表を使わない)
 	double *tab;                  // [3 nt] f [Hz], μ', μ''
 	double satk;                  // 直流重畳 : μ - 1 を縮める比 (0 = 直流重畳なし)
+	double hdc, bdc;              // 直流の動作点 : |H| [A/m] と |B| [T] の実効値
 	// 多角形の押し出し (c1, c2 = 端面の外接長方形の中心、r = 外接円の半径。prism_check() が決める)
 	double ax[3][3], thick, h;    // 面内の軸 u, v と押し出しの向き (単位ベクトル)、厚さ、パネルの目標の辺長
 	int    npoly;
@@ -465,6 +467,8 @@ typedef struct {
 	int    ndc;                   // dcbias の行数 (0 で無効)
 	dcb_t  *dc;                   // [ndc] 直流の電流
 	int    satn;                  // satcells : 場所ごとの飽和の、厚さ方向の層の数 (0 = 物体ごとに 1 つの μ)
+	int    dsport, dsdiv;         // dcsweep : 直流を振るポート (0 始まり) と分割数 (0 で無効)
+	double dsi[2], dsfreq;          // dcsweep : 電流の範囲 [A] と周波数 [Hz] (0 = 掃引の最初)
 	struct satv_t *vsf;           // その要素 (satv_setup)
 	int    nsat;                  // 飽和の曲線の数
 	satc_t *sat;                  // [nsat] 物体ごとの B-H 曲線 (body は 1 始まり、入力の直後だけ 0 = 残り全部)
@@ -679,11 +683,12 @@ void msurf_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, cons
 // sat.c
 int    sat_setup(satc_t *c, double mur);
 int    sat_bias(peec_t *p, FILE *fp_log);
+int    sat_sweep(peec_t *p, FILE *fp_log);
 double sat_j(const satc_t *c, double h, double *dj);
 
 // satv.c
 int    satv_setup(peec_t *p, FILE *fp_log);
-int    satv_bias(peec_t *p, const double *cur, const satc_t **cv, FILE *fp_log);
+int    satv_bias(peec_t *p, const double *cur, const satc_t **cv, double f, FILE *fp_log);
 int    satv_freq(peec_t *p, double f);
 int    satv_ncell(const peec_t *p);
 void   satv_state(const peec_t *p, const d_complex_t *cur, d_complex_t *x);
@@ -706,6 +711,7 @@ void dfsub(int n, const double *l, double *x);
 int  dchol(int n, double *a);
 int  mu_table_read(dbody_t *b, const char *fn, double unit, char *msg, size_t nmsg);
 int  msurf_freq(peec_t *p, double f);
+void   msurf_reset(peec_t *p);
 void msurf_free(struct msurf_t *m);
 
 // potential.c

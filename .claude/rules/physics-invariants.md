@@ -1087,6 +1087,9 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   μ_inc − 1 と μ_i − 1 の比で縮める。物体の中の |H| の実効値は ∫|H|² dV = τ·Nτ/χ² + Σ Q c c (磁荷の界と循環の界は直交) を体積で割る (`msurf_hrms()`)。
   循環の分は元の円筒の体積、磁荷の分はパネルで囲んだ体積で割る。物体ごとに μ が変わるので、2 個以上なら同じ材料でも `m->one` にしない。
   番人は `dcbias closed form` / `dcbias coupled/guard` / `dcbias spice reimport`。
+- **`dcsweep` の途中の点は、普通の出力に何も残さない** : 分散が無い芯の Lp は 1 回だけ作る (`done`) ので、動作点を変えたら `msurf_reset()` (satv.c は `satv_bias()` の中) で作り直す。
+  掃引の後に `sat_bias()` で `dcbias` の点を解き直し、そこでは前の点の解を初期値にしない (`fp_log` が NULL の呼び出しだけが使う) ので、`dcsweep` の有無で `zin.csv` / `sat.csv` / `peec.cir` はビット一致。
+  番人は `dcsweep toroid` / `dcsweep vs dcbias` / `dcsweep guard`。
 - **場所ごとの飽和 (`satcells`、satv.c) の小信号の行列は、直流の Newton 法の Hessian そのもの** : 微分透磁率は、動作点の H に沿う向きだけ χi = (dJ/dH)/μ0 で、直交する向きは
   割線の χs = J/(μ0 H)。等方の χi にも等方の χs にもしない。μ(f) との比 c は荷重 b と行列の両方に掛ける (片方だけだと、曲線の初めの傾きが μr と違うときに ΔL が 2 倍にもなる)。
   要素の中の H は発散の無い 4 関数 (一定 3 個と (x, y, −2z))、未知数は面の磁位。節点の磁位にすると、線の界との差が χ 倍に拡大される。

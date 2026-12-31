@@ -46,6 +46,7 @@ struct satv_t {
 	d_complex_t *y;               // [ns x nf] A^-1 b
 	d_complex_t *cb;              // [nb] 最後の周波数の c
 	double *chi0;                 // [nb] 曲線の初めの傾き
+	double *phi;                  // [nf] dcsweep の前の点の解 (次の点の初期値)
 };
 
 void satv_free(struct satv_t *m)
@@ -62,6 +63,7 @@ void satv_free(struct satv_t *m)
 	free(m->y);
 	free(m->cb);
 	free(m->chi0);
+	free(m->phi);
 	free(m);
 }
 
@@ -469,7 +471,7 @@ static int write_cells(const peec_t *p, const satc_t **cv)
 }
 
 // 直流の枝の電流 cur の動作点を Newton 法で求める。cv [nb] = 物体の曲線 (NULL = 線形)。0 = 正常
-int satv_bias(peec_t *p, const double *cur, const satc_t **cv, FILE *fp_log)
+int satv_bias(peec_t *p, const double *cur, const satc_t **cv, double f, FILE *fp_log)
 {
 	struct satv_t *m = p->vsf;
 	const int n = m->nf, nc = m->nc, ns = p->nseg;
@@ -488,6 +490,9 @@ int satv_bias(peec_t *p, const double *cur, const satc_t **cv, FILE *fp_log)
 	for (int j = 0; j < ns; j++) {
 		for (int k = 0; k < 4 * nc; k++) g[k] += cur[j] * m->g[((size_t)j * 4 * nc) + k];
 	}
+	if ((fp_log == NULL) && (m->phi == NULL)) m->phi = (double *)calloc((size_t)n, sizeof(double));
+	const int warm = (fp_log == NULL) && (m->phi != NULL);
+	if (warm) memcpy(phi, m->phi, (size_t)n * sizeof(double));
 	double ref = residual(m, cv, g, phi, r);
 	for (it = 0; it < SV_MAXIT; it++) {
 		double e2 = 0, s0 = 0, al = 1, lo = 0, hi = 1;
@@ -530,8 +535,9 @@ int satv_bias(peec_t *p, const double *cur, const satc_t **cv, FILE *fp_log)
 		cell_chi(cv[e->body], m->chi0[e->body], e->hr, &cs, &ci);
 		cell_e(e, cs, ci);
 	}
-	fprintf(fp_log, "=== DC bias of the magnetic bodies (%d iterations, %d cells) ===\n", it, nc);
-	fprintf(fp_log, "%5s %13s %13s %13s %13s %13s %13s\n", "body", "rms|H|[A/m]", "rms|B|[T]", "max|B|[T]", "mu_initial", "min mu_incr", "max mu_incr");
+	if (warm) memcpy(m->phi, phi, (size_t)n * sizeof(double));
+	if (fp_log != NULL) fprintf(fp_log, "=== DC bias of the magnetic bodies (%d iterations, %d cells) ===\n", it, nc);
+	if (fp_log != NULL) fprintf(fp_log, "%5s %13s %13s %13s %13s %13s %13s\n", "body", "rms|H|[A/m]", "rms|B|[T]", "max|B|[T]", "mu_initial", "min mu_incr", "max mu_incr");
 	for (int o = 0; o < p->nmbody; o++) {
 		double v = 0, h2 = 0, b2 = 0, bx = 0, i0 = 1e300, i1 = 0;
 		for (int k = 0; k < nc; k++) {
@@ -547,10 +553,12 @@ int satv_bias(peec_t *p, const double *cur, const satc_t **cv, FILE *fp_log)
 			i0 = fmin(i0, 1 + ci);
 			i1 = fmax(i1, 1 + ci);
 		}
-		fprintf(fp_log, "%5d %13.5e %13.5e %13.5e %13.5e %13.5e %13.5e%s\n", o + 1, sqrt(h2 / v), sqrt(b2 / v), bx, 1 + m->chi0[o], i0, i1, (cv[o] == NULL) ? "  (linear)" : "");
+		p->mbody[o].hdc = sqrt(h2 / v);
+		p->mbody[o].bdc = sqrt(b2 / v);
+		if (fp_log != NULL) fprintf(fp_log, "%5d %13.5e %13.5e %13.5e %13.5e %13.5e %13.5e%s\n", o + 1, sqrt(h2 / v), sqrt(b2 / v), bx, 1 + m->chi0[o], i0, i1, (cv[o] == NULL) ? "  (linear)" : "");
 	}
-	if (write_cells(p, cv)) goto done;
-	if (cx) {
+	if ((fp_log != NULL) && write_cells(p, cv)) goto done;
+	if (cx && (m->ca == NULL)) {
 		m->ca = (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t));
 		m->piv = (int *)malloc((size_t)n * sizeof(int));
 		if ((m->ca == NULL) || (m->piv == NULL)) {
@@ -558,7 +566,8 @@ int satv_bias(peec_t *p, const double *cur, const satc_t **cv, FILE *fp_log)
 			goto done;
 		}
 	}
-	ret = satv_freq(p, freq_at(p, 0));
+	m->done = 0;
+	ret = satv_freq(p, f);
 done:
 	free(g);
 	free(w);
