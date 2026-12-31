@@ -337,7 +337,7 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
 	int    ctl = 0, cexcit = 0, csb = 0, cml = 0;
-	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cmb = 0, cnf = 0, chelix = 0, cstm = 0;
+	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cmb = 0, cnf = 0, chelix = 0, cstm = 0, ccw = 0;
 
 	// initialize (既定値 : キー省略時は従来動作)
 	memset(p, 0, sizeof(peec_t));
@@ -1514,6 +1514,31 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "corewave")) {
+			// corewave = ポート番号 t1 i1 t2 i2 ... : 芯の損失 (iGSE) の電流の 1 周期の折れ線
+			if ((ntoken < 7) || ((ntoken % 2) == 0) || ((ntoken - 3) / 2 > CW_MAX)) err = 1;
+			else {
+				APPEND(p->cw, p->ncw, ccw, cwave_t);
+				cwave_t *e = &p->cw[p->ncw];
+				e->port = nodeid(strkey, token[2], &err) - 1;
+				e->n    = (ntoken - 3) / 2;
+				for (int i = 0; i < e->n; i++) {
+					e->t[i] = num(strkey, token[3 + (2 * i)], &err);
+					e->i[i] = num(strkey, token[4 + (2 * i)], &err);
+					if ((e->t[i] < 0) || (e->t[i] >= 1) || ((i > 0) && (e->t[i] - e->t[i - 1] < 1e-9))) err = 1;
+				}
+				if (e->t[e->n - 1] - e->t[0] > 1 - 1e-9) err = 1;     // 1 周期後の始点と重なる
+				for (int i = 0; i < p->ncw; i++) {
+					if (p->cw[i].port == e->port) err = 1;
+				}
+				if (e->port < 0) err = 1;
+				if (!err) p->ncw++;
+			}
+			if (err) {
+				printf(errfmt2, "corewave");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "passivity")) {
 			// passivity = 1 : S の最大特異値 (受動性) と max|S - S^T| (相反性) を出す
 			p->passchk = inum(strkey, token[2], 0, 1, &err);
@@ -1873,6 +1898,16 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		printf("%s\n", "*** steinmetz requires corefield");
 		return 1;
 	}
+	if (p->ncw && !p->nstm) {
+		printf("%s\n", "*** corewave requires steinmetz");
+		return 1;
+	}
+	for (int i = 0; i < p->ncw; i++) {
+		if (p->cw[i].port >= p->nport) {
+			printf("*** corewave : port %d does not exist (%d ports)\n", p->cw[i].port + 1, p->nport);
+			return 1;
+		}
+	}
 	for (int i = 0; i < p->nstm; i++) {
 		if (p->stm[i].body > p->nmbody) {
 			printf("*** steinmetz : body %d does not exist (%d magnetic bodies)\n", p->stm[i].body, p->nmbody);
@@ -2076,6 +2111,7 @@ void peec_free(peec_t *p)
 	free(p->ml);
 	free(p->exc);
 	free(p->stm);
+	free(p->cw);
 	free(p->port);
 	free(p->wire);
 	free(p->helix);

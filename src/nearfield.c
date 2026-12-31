@@ -766,13 +766,17 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 	}
 	first[p->nmbody] = (int)npt;
 
-	const int nms = msurf_nstate(p), np = (int)npt;
+	const int nms = msurf_nstate(p), np = (int)npt, nw = p->ncw;
 	double *q = (double *)malloc((4 * npt + 1) * sizeof(double));
 	d_complex_t *hv = (d_complex_t *)malloc((3 * npt + 1) * sizeof(d_complex_t));
 	d_complex_t *cbuf = (d_complex_t *)malloc((size_t)p->nseg * sizeof(d_complex_t));
 	d_complex_t *mbuf = (d_complex_t *)malloc((size_t)(nms + 1) * sizeof(d_complex_t));
+	// corewave : 波形のあるポートごとの 1 A の H と、折れ点の時刻・電流・B
+	const size_t nwt = (size_t)nw * CW_MAX;
+	d_complex_t *hw = (d_complex_t *)malloc(((3 * npt * (size_t)nw) + 1) * sizeof(d_complex_t));
+	double *tw = (double *)malloc((((size_t)nw + 6) * nwt + 1) * sizeof(double));     // t [nwt] + b [3 nwt] + work [2 nwt + 1] + 電流 [nwt * nw]
 	FILE *fp = NULL;
-	if (ret || (q == NULL) || (hv == NULL) || (cbuf == NULL) || (mbuf == NULL)) {
+	if (ret || (q == NULL) || (hv == NULL) || (cbuf == NULL) || (mbuf == NULL) || (hw == NULL) || (tw == NULL)) {
 		printf("%s\n", "*** memory allocation error (corefield)");
 		ret = 1;
 		goto done;
@@ -789,9 +793,12 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 		ret = 1;
 		goto done;
 	}
-	fprintf(fp, "frequency[Hz],body,x[m],y[m],z[m],dV[m^3],Bx_real[T],Bx_imag[T],By_real[T],By_imag[T],Bz_real[T],Bz_imag[T],absB[T],loss[W/m^3]%s\n", (p->nstm > 0) ? ",peakB[T],steinmetz[W/m^3]" : "");
+	fprintf(fp, "frequency[Hz],body,x[m],y[m],z[m],dV[m^3],Bx_real[T],Bx_imag[T],By_real[T],By_imag[T],Bz_real[T],Bz_imag[T],absB[T],loss[W/m^3]%s%s\n", (p->nstm > 0) ? ",peakB[T],steinmetz[W/m^3]" : "", (nw > 0) ? ",Bpp[T],igse[W/m^3]" : "");
 	fprintf(fp_log, "=== flux density and loss in the magnetic bodies (%s) ===\n", (p->nexc > 0) ? "excitation" : "1 A into port #1");
-	fprintf(fp_log, "%14s %5s %8s %13s %13s %13s %13s%s\n", "frequency[Hz]", "body", "points", "volume[m^3]", "max|B|[T]", "rms|B|[T]", "loss[W]", (p->nstm > 0) ? "  steinmetz[W]" : "");
+	fprintf(fp_log, "%14s %5s %8s %13s %13s %13s %13s%s%s\n", "frequency[Hz]", "body", "points", "volume[m^3]", "max|B|[T]", "rms|B|[T]", "loss[W]", (p->nstm > 0) ? "  steinmetz[W]" : "", (nw > 0) ? "       iGSE[W]" : "");
+
+	double *bw = &tw[nwt], *work = &tw[4 * nwt], *iw = &tw[(6 * nwt) + 1];
+	const int nt = (nw > 0) ? igse_times(p, tw, iw) : 0;
 
 	for (int ifreq = 0; ifreq < p->nfreq; ifreq++) {
 		const double f = freq_at(p, ifreq), omega = 2 * PI * f;
@@ -802,14 +809,24 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 #pragma omp parallel for
 #endif
 		for (i = 0; i < np; i++) msurf_b(p, cur, msx, &q[4 * i], &hv[3 * i]);
+		for (int j = 0; j < nw; j++) {
+			const d_complex_t *cj = &p->segi[DIDX(p, ifreq, p->cw[j].port, 0)];
+			const d_complex_t *mj = &p->msx[(((size_t)ifreq * p->nport) + p->cw[j].port) * nms];
+			d_complex_t *hj = &hw[3 * npt * (size_t)j];
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+			for (i = 0; i < np; i++) msurf_b(p, cj, mj, &q[4 * i], &hj[3 * i]);
+		}
 		for (int b = 0; b < p->nmbody; b++) {
 			const d_complex_t mu = msurf_mu(&p->mbody[b], f);
 			const double wl = -0.5 * omega * mu.i / (d_norm(mu) * MU0);     // 損失の密度 = wl |B|²
-			double vol = 0, bmax = 0, b2 = 0, loss = 0, ls = 0;
+			double vol = 0, bmax = 0, b2 = 0, loss = 0, ls = 0, lg = 0;
 			const stm_t *st = NULL;     // 物体を指定した行を優先し、無ければ全体の行
 			for (int k = 0; k < p->nstm; k++) {
 				if ((p->stm[k].body == b + 1) || ((p->stm[k].body == 0) && (st == NULL))) st = &p->stm[k];
 			}
+			const double ki = ((nw > 0) && (st != NULL)) ? igse_ki(st) : 0;
 			for (int k = first[b]; k < first[b + 1]; k++) {
 				const double *x = &q[4 * k];
 				double s = 0;
@@ -830,6 +847,21 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 					fprintf(fp, ",%.9e,%.9e", pk, ps);
 					ls += ps * x[3];
 				}
+				if (nw > 0) {
+					// 各巻線の 1 A の B は同相とみなし、大きさに実部の符号を付けた実数で重ねる
+					for (int m = 0; m < 3 * nt; m++) bw[m] = 0;
+					for (int j = 0; j < nw; j++) {
+						for (int c = 0; c < 3; c++) {
+							const d_complex_t v = hw[(3 * ((npt * (size_t)j) + (size_t)k)) + (size_t)c];
+							const double b1 = MU0 * ((v.r < 0) ? -d_abs(v) : d_abs(v));
+							for (int m = 0; m < nt; m++) bw[(3 * m) + c] += b1 * iw[(m * nw) + j];
+						}
+					}
+					double bpp;
+					const double pg = igse_loss(st, ki, f, nt, tw, bw, work, &bpp);
+					fprintf(fp, ",%.9e,%.9e", bpp, pg);
+					lg += pg * x[3];
+				}
 				fprintf(fp, "\n");
 				vol += x[3];
 				b2 += s * x[3];
@@ -839,6 +871,10 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 			fprintf(fp_log, "%14.5e %5d %8d %13.5e %13.5e %13.5e %13.5e", f, b + 1, first[b + 1] - first[b], vol, bmax, sqrt(b2 / vol), loss);
 			if (st != NULL) fprintf(fp_log, " %13.5e", ls);
 			else if (p->nstm > 0) fprintf(fp_log, " %13s", "-");
+			if (nw > 0) {
+				if (st != NULL) fprintf(fp_log, " %13.5e", lg);
+				else fprintf(fp_log, " %13s", "-");
+			}
 			fprintf(fp_log, "\n");
 		}
 	}
@@ -850,5 +886,7 @@ done:
 	free(hv);
 	free(cbuf);
 	free(mbuf);
+	free(hw);
+	free(tw);
 	return ret;
 }

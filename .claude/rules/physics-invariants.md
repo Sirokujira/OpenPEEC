@@ -1080,6 +1080,9 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   番人は `corefield loss vs port R` (端子抵抗の増分 = エネルギーの保存、地板の鏡像) / `corefield closed form` / `corefield default/guard`。
 - **Steinmetz の式の B は 1 周期の |B(t)| の最大値** (`steinmetz`) : 偏波の楕円の長半径 √((Σ|B|² + |B·B|)/2) (B·B は共役を取らない)。`absB` = √Σ|B|² を使うと、
   位相の違う 2 つの巻線で磁界が回る所の B が √2 倍まで大きくなる。直線の偏波だけの検証では見えない。係数は SI 単位で、周波数は f (ω ではない)。番人は `corefield Steinmetz` / `corefield Steinmetz guard`。
+- **iGSE の ki は、正弦波で Steinmetz の式に戻る値** (`corewave`、igse.c) : k / ((2π)^(α−1) 2^(β−α) ∫|cosθ|^α dθ)。式の ΔB は peak-to-peak (波高値の 2 倍)。
+  マイナーループは、戻った高さから先の区間の残りだけを外側のループに数える (区間の全部を数えると 2 重になる)。同じ高さが重なる波形は分け方が一意でない (式の性質)。
+  巻線ごとの B は大きさに実部の符号を付けて重ねる (符号を落とすと、打ち消し合う巻線が足し算になる)。番人は `corefield iGSE` / `corefield iGSE guard`。
 
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /

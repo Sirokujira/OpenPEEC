@@ -6857,6 +6857,72 @@ else
 	printf "%-24s -> NG\n" "corefield Steinmetz guard" >&2
 	status=1
 fi
+# (27) 正弦波でない電流の損失 (corewave、iGSE) : P = (1/T) ∫ ki |dB/dt|^α (ΔB)^(β-α) dt
+# 環状の芯の B = μ0 |μ| i / (2πr) を体積で積分した閉形式。cwt : corewave などの行 (1 行 1 引数) を足して実行
+cwt() {
+	{ printf 'OpenPEEC 1 0\ntitle = toroid\n'; mbrect 0 20 20 1; mbrect 0.0012 25 20 3 2; printf 'resistor = 1 3 1e3\nmrod = 0 0 -0.005 0 0 0.005 0.02 0.01 2 24 2 1000 0.2\ncorefield = 7\nsteinmetz = 3.2 1.46 2.75\nport = 1 2 50\nport = 4 3 50\nfrequency = 1e5 1e5 0\n'; printf '%s\n' "$@"; echo end; } > "$MR"
+	run mb.peec
+}
+# cwp <名前> <区間の列 "割合 時間 振れ ΔB" を並べたもの> : Σ 割合 dt (|di|/dt)^α ΔB^(β-α) との比
+cwp() {
+	awk -F, -v lb="$1" -v s="$2" '{sub(/\r$/, "")} NR == 1 {ok = ($17 == "Bpp[T]") && ($18 == "igse[W/m^3]") && (NF == 18); next} {p += $6 * $18}
+		END {pi = 4 * atan2(1, 1); a = 1.46; b = 2.75; n = 20000; for (k = 0; k < n; k++) c += exp(a * log(cos((k + 0.5) * pi / (2 * n)))); c *= 2 * pi / n;
+			ki = 3.2 / (exp((a - 1) * log(2 * pi)) * exp((b - a) * log(2)) * c); m = split(s, x, " ");
+			for (k = 1; k < m; k += 4) e += x[k] * x[k+1] * exp(a * log(1e5 * x[k+2] / x[k+1])) * exp((b - a) * log(x[k+3]));
+			e *= ki * exp(b * log(2e-7 * 1000 * sqrt(1.04))) * 0.01 * 2 * pi * (exp((2 - b) * log(0.02)) - exp((2 - b) * log(0.01))) / (2 - b);
+			printf "%.4e %s P=%.6e %.6e\n", ok ? ((p / e) - 1) : 1, lb, p, e}' "$WORK/core.csv"
+}
+{
+	# 三角波 (デューティ 0.2、直流 5 A を重ねる)
+	cwt 'corewave = 1 0.1 5 0.3 8'
+	cwp 'triangle D=0.2' '1 0.2 3 3 1 0.8 3 3'
+	cp "$log" "$WORK/ig.log"
+	awk -F, 'NR > 1 {p += $6 * $18} END {print p}' "$WORK/core.csv" > "$WORK/ig_p.txt"
+	grep -A2 '^=== flux density' "$WORK/ig.log" | tail -1 | awk -v p="$(cat "$WORK/ig_p.txt")" '{printf "%.4e log total\n", ($9 / p) - 1}'
+	# 入れ子のマイナーループ (振れ幅 10 の中に 4 と 2、4 の中に 1)。符号を反転した波形、2 つの巻線に分けた波形でも同じ
+	mlp='1 0.2 6 10  0.5 0.2 8 10  1 0.15 5 10  0.714285714285714 0.2 7 10  1 0.05 3 4  0.5 0.1 2 4  0.5 0.2 8 4  1 0.05 1 1  0.5 0.1 2 1  1 0.05 2 2  0.285714285714286 0.2 7 2'
+	cwt 'corewave = 1 0 0 0.2 6 0.25 3 0.3 4 0.4 2 0.6 10 0.75 5 0.8 7'
+	cwp 'minor loops' "$mlp"
+	cwt 'corewave = 1 0 1 0.2 -5 0.25 -2 0.3 -3 0.4 -1 0.6 -9 0.75 -4 0.8 -6'
+	cwp 'inverted' "$mlp"
+	# (2 つ目は逆向きのポートに符号を反転して流し、時刻は 0.3 ずらす)
+	cwt 'corewave = 1 0.3 0 0.9 10' "$(awk 'BEGIN {n = split("0.75 5 0.8 7 0 0 0.2 6 0.25 3 0.3 4 0.4 2 0.6 10", x, " "); printf "corewave = 2"; for (k = 1; k < n; k += 2) printf " %.10g %.12g", x[k] + ((x[k] > 0.7) ? -0.7 : 0.3), ((x[k] < 0.6) ? (x[k] / 0.06) : ((1 - x[k]) * 25)) - x[k+1]}')"
+	cwp 'two windings' "$mlp"
+	# 正弦波を 48 点の折れ線にすると、steinmetz の値に戻る
+	cwt 'excitation = 1 1.5' "$(awk 'BEGIN {printf "corewave = 1"; for (k = 0; k < 48; k++) printf " %.10g %.10g", k / 48, 1.5 * cos(k * atan2(1, 1) / 6)}')"
+	awk -F, 'NR > 1 {a += $6 * $16; b += $6 * $18} END {printf "%.4e sine %.6e %.6e\n", (b / a) - 1, b, a}' "$WORK/core.csv"
+	# 直交する 2 つのループの中の球を、円を描く磁界 (48 角形) で回す : |dB/dt| は弦、ΔB は直径。係数の無い物体は 0
+	{ printf 'OpenPEEC 1 0\ntitle = ball in two loops\nhelix = 0 0 0  0 0 1  1 0 0  0 0.9998  1e-4 5.8e7 60  1 2\nhelix = 0 0 0  1 0 0  0 0 1.1  0 0.9998  1e-4 5.8e7 60  3 4\nresistor = 1 3 1e3\nmball = 0 0 0 0.01 5 50\nmball = 0.3 0.3 0.3 0.01 2 50\ncorefield = 4\nport = 1 2 50\nport = 3 4 50\nsteinmetz = 7 1.3 2.4 1\nfrequency = 2e5 2e5 0\n'
+		awk 'BEGIN {for (p = 1; p <= 2; p++) {printf "corewave = %d", p; for (k = 0; k < 48; k++) {q = k * atan2(1, 1) / 6; printf " %.10g %.10g", k / 48, (p == 1) ? cos(q) : (1.1 * sin(q))} print ""} print "end"}'; } > "$MR"
+	run mb.peec
+	awk -F, 'BEGIN {pi = 4 * atan2(1, 1); a = 1.3; b = 2.4; g = 2e-7 * pi * 150 / 52; n = 20000; for (k = 0; k < n; k++) c += exp(a * log(cos((k + 0.5) * pi / (2 * n)))); c *= 2 * pi / n;
+			e = 7 / (exp((a - 1) * log(2 * pi)) * exp((b - a) * log(2)) * c) * exp(a * log(2e5 * 48 * 2 * g * sin(pi / 48))) * exp((b - a) * log(2 * g))}
+		NR > 1 && $2 == 1 {d = ($17 / (2 * g)) - 1; if (d < 0) d = -d; if (!(d <= mx)) mx = d; d = (($18 / e) - 1) / b; if (d < 0) d = -d; if (!(d <= mx)) mx = d; n1++}
+		NR > 1 && $2 == 2 && (($18 + 0) != 0) {mx = 1}
+		END {printf "%.4e rotating n=%d\n", (n1 == 128) ? mx : 1, n1}' "$WORK/core.csv"
+} | mbchk "corefield iGSE" 5e-3 7 || status=1
+igbad=0
+sed 's/^corefield = .*/corefield = 2\nsteinmetz = 1 1.5 2.5/' "$SRC/corefield.peec" > "$MR"
+run mb.peec
+tr -d '\r' < "$WORK/core.csv" > "$WORK/ig_0.csv"
+sed 's/^steinmetz = .*/&\ncorewave = 1 0 0 0.3 1/' "$MR" > "$WORK/ig_a.peec"
+for n in 1 4; do
+	(cd "$WORK" && "$PEEC" -n $n ig_a.peec > cf.out) || igbad=1
+	cp "$WORK/core.csv" "$WORK/ig_n$n.csv"
+done
+cmp -s "$WORK/ig_n1.csv" "$WORK/ig_n4.csv" || igbad=1
+tr -d '\r' < "$WORK/core.csv" | cut -d, -f1-16 | cmp -s - "$WORK/ig_0.csv" || igbad=1
+for v in '1 0 0' '1 0 0 0.3' '1 0 0 1 1' '1 0 0 0 1' '1 0.5 0 0.3 1' '1 -0.1 0 0.3 1' '1 0 0 0.3 x' '0 0 0 0.3 1' '2 0 0 0.3 1' '1 0 0 0.3 1\ncorewave = 1 0 0 0.3 1' nost; do
+	if [ "$v" = nost ]; then sed 's/^corefield = .*/&\ncorewave = 1 0 0 0.3 1/' "$SRC/corefield.peec" > "$MR"; else sed "s/^corefield = .*/&\nsteinmetz = 1 1.5 2.5\ncorewave = $v/" "$SRC/corefield.peec" > "$MR"; fi
+	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && igbad=1
+	grep -q 'corewave' "$WORK/cf.out" || igbad=1
+done
+if [ "$igbad" = 0 ]; then
+	printf "%-24s -> OK (other columns unchanged, -n 1 = -n 4, 11 invalid inputs rejected)\n" "corefield iGSE guard"
+else
+	printf "%-24s -> NG\n" "corefield iGSE guard" >&2
+	status=1
+fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"
