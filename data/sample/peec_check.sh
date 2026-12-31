@@ -919,6 +919,66 @@ END {
 	exit ok ? 0 : 1
 }' "$WORK/near.csv" || status=1
 
+# 長いセルのすぐそばの近傍界 (near_wire.peec の先頭コメント)
+# ncchk <label> <tol> <件数> : 標準入力の 1 列目 (相対誤差) の最大
+ncchk() {
+	awk -v lb="$1" -v tol="$2" -v n0="$3" '{n++; e = $1 + 0; if (e < 0) e = -e; if (!(e <= mx)) mx = e}
+		END {ok = (n == n0) && (mx <= tol + 0); printf "%-24s n=%d max err=%.3e -> %s (<= %g)\n", lb, n, mx, ok ? "OK" : "NG", tol; exit ok ? 0 : 1}'
+}
+# (1) 1 辺 1 セルの長方形ループ (地板の有無)
+for g in 0 1; do
+	if [ $g = 1 ]; then sed 's/^port/groundplane = -0.01\n&/' "$SRC/near_wire.peec" > "$WORK/nc.peec"; else cp "$SRC/near_wire.peec" "$WORK/nc.peec"; fi
+	run nc.peec
+	awk -F, -v g=$g 'function seg(x1, y1, x2, y2, zz, s, x, y, z,  l, tx, ty, ax, ay, az, u, rx, ry, r2, f) {
+			l = sqrt(((x2 - x1) ^ 2) + ((y2 - y1) ^ 2)); tx = (x2 - x1) / l; ty = (y2 - y1) / l; ax = x - x1; ay = y - y1; az = z - zz;
+			u = (ax * tx) + (ay * ty); rx = ax - (u * tx); ry = ay - (u * ty); r2 = (rx ^ 2) + (ry ^ 2) + (az ^ 2); if (r2 < 1e-18) return;
+			f = s * ((u / sqrt((u ^ 2) + r2)) + ((l - u) / sqrt(((l - u) ^ 2) + r2))) / (4 * PI * r2);
+			hx += f * ty * az; hy -= f * tx * az; hz += f * ((tx * ry) - (ty * rx))}
+		function loop(zz, s, x, y, z) {seg(0, 0, 4, 0, zz, s, x, y, z); seg(4, 0, 4, 2, zz, s, x, y, z); seg(4, 2, 0, 2, zz, s, x, y, z); seg(0, 2, 0, 1e-6, zz, s, x, y, z)}
+		BEGIN {PI = 4 * atan2(1, 1)}
+		NR > 1 {hx = hy = hz = 0; loop(0, 1, $2 + 0, $3 + 0, $4 + 0); if (g) loop(-0.02, -1, $2 + 0, $3 + 0, $4 + 0);
+			printf "%.4e\n", sqrt((($11 - hx) ^ 2) + (($13 - hy) ^ 2) + (($15 - hz) ^ 2)) / sqrt((hx ^ 2) + (hy ^ 2) + (hz ^ 2))}' "$WORK/near.csv"
+done | ncchk "near close H (loop)" 1e-5 10 || status=1
+# (2) 幅 1 cm、長さ 4 m の帯の中心の真上 2 mm。端子は対角の角 (180 度回すと同じ形なので、左右の枝の電流は等しい)。4 つ目は 3 mm 下に地板
+for c in 'plate = -2 -0.005 0  4 0 0  0 0.01 0  1e-6 5.8e7 2 1' 'quad = -2 -0.005 0  2 -0.005 0  2 0.005 0  -2 0.005 0  1e-6 5.8e7 2 1' 'plate = -2 -0.005 0  4 0 0  0 0.01 0  1e-3 5.8e7 2 1 2' 'groundplane = -0.003\nquad = -2 -0.005 0  2 -0.005 0  2 0.005 0  -2 0.005 0  1e-6 5.8e7 2 1'; do
+	printf 'OpenPEEC 1 0\ntitle = strip\nnode = 1 -2 -0.005 0\nnode = 2 2 0.005 0\n%b\nport = 1 2 50\nnearfield = 0.3 0 0.002  0.3 0 0.002  0 0 0\nfrequency = 1 1 0\nend\n' "$c" > "$WORK/nc.peec"
+	run nc.peec
+	awk -F, -v c="$c" 'function at(h) {return atan2(0.005, h) / (4 * atan2(1, 1) * 0.01)}
+		NR == 2 {t = (c ~ / 1 2$/) ? 5e-4 : 0; q = t / (2 * sqrt(3)); m = 0;
+			for (s = -1; s <= 1; s += 2) for (r = -1; r <= 1; r += 2) m += at(0.002 - (s * t / 2) - (r * q)) / 4;
+			if (c ~ /^ground/) m -= at(0.008);
+			h = ($13 < 0) ? -$13 : $13; printf "%.4e\n", (h / m) - 1}' "$WORK/near.csv"
+done | ncchk "near close H (strip)" 1e-3 4 || status=1
+# (3) 電界の線積分 = 端子電圧 (Im Zin)。2 本の線は、細線の P が相手の電位を中心で見る (ln d/a) のに対し、線積分は表面までなので ln (d - a)/a との比を掛ける
+{
+	for x in 0.475 0.51; do
+		printf 'OpenPEEC 1 0\ntitle = two wires\ncapacitance = 1\nnode = 1 0 0 0\nnode = 2 0 0.02 0\nwire = 0 0 0 1 0 0 1e-3 5.8e7 20\nwire = 0 0.02 0 1 0.02 0 1e-3 5.8e7 20\nport = 1 2 50\nnearfield = %s 0.001045 0 %s 0.018955 0 0 199 0\nfrequency = 1e5 1e5 0\nend\n' $x $x > "$WORK/nc.peec"
+		run nc.peec
+		awk -F, 'FNR == 1 {k++; next} k == 1 {v = $4} k == 2 {s += $8 * 9e-5} END {printf "%.4e\n", ((s / v) * log(20) / log(19)) - 1}' "$csv" "$WORK/near.csv"
+	done
+	for x in '0.02 0.02' '0.0213 0.0187'; do
+		printf 'OpenPEEC 1 0\ntitle = parallel plates\ncapacitance = 1\nnode = 1 0 0.02 0\nnode = 2 0 0.02 0.001\nplate = 0 0 0 0.04 0 0 0 0.04 0 1e-5 5.8e7 8 8\nplate = 0 0 0.001 0.04 0 0 0 0.04 0 1e-5 5.8e7 8 8\nport = 1 2 50\nnearfield = %s 1e-5 %s 0.00099 0 0 49\nfrequency = 1e5 1e5 0\nend\n' "$x" "$x" > "$WORK/nc.peec"
+		run nc.peec
+		awk -F, 'FNR == 1 {k++; next} k == 1 {v = $4} k == 2 {s += $10 * 2e-5} END {printf "%.4e\n", (s / v) - 1}' "$csv" "$WORK/near.csv"
+	done
+} | ncchk "near close E (voltage)" 2e-3 4 || status=1
+# (3b) 線の端を囲む長方形 (x = 0.95 - 1.03、y = 3 - 9 mm) の閉路で ∮ E・dl = 0 (低周波)。軸方向の電界の番人。1 周の ∫|E・dl| に対する比
+printf 'OpenPEEC 1 0\ntitle = two wires\ncapacitance = 1\nnode = 1 0 0 0\nnode = 2 0 0.02 0\nwire = 0 0 0 1 0 0 1e-3 5.8e7 20\nwire = 0 0.02 0 1 0.02 0 1e-3 5.8e7 20\nport = 1 2 50\nnearfield = 0.9501 0.003 0 1.0299 0.003 0 399 0 0\nnearfield = 1.03 0.00301 0 1.03 0.00899 0 0 299 0\nnearfield = 0.9501 0.009 0 1.0299 0.009 0 399 0 0\nnearfield = 0.95 0.00301 0 0.95 0.00899 0 0 299 0\nfrequency = 1e5 1e5 0\nend\n' > "$WORK/nc.peec"
+run nc.peec
+awk -F, 'NR > 1 {n++; v = (n <= 400) ? ($6 * 2e-4) : (n <= 700) ? ($8 * 2e-5) : (n <= 1100) ? (-$6 * 2e-4) : (-$8 * 2e-5); s += v; t += (v < 0) ? -v : v}
+	END {printf "%.4e\n", (n == 1400) ? (s / t) : 1}' "$WORK/near.csv" | ncchk "near close E (curl)" 1e-4 1 || status=1
+# (4) 遅延ありのダイポール : 線から 3 mm の 2 pi rho H = 枝の電流 (dist.csv)。変位電流は (rho/波長)^2 の桁。
+#     basis = 1 は電流が区分線形なので、枝の中心から 1/4 セルずれた点では隣との内挿 (3 : 1) になる
+for b in 0 1; do
+	sed -e "s/^frequency = .*/frequency = 1.45e8 1.45e8 0\nbasis = $b\ndistribution = 1\nnearfield = 0.003 0 0.109765625  0.003 0 0.109765625  0 0 0\nnearfield = 0 0.003 -0.234640625  0 0.003 -0.234640625  0 0 0\nnearfield = 0.003 0 0.1175703125  0.003 0 0.1175703125  0 0 0/" "$SRC/dipole_halfwave.peec" > "$WORK/nc.peec"
+	run nc.peec
+	awk -F, -v b=$b 'FNR == 1 {k++; next} k == 1 && $1 == "I" {n++; z[n] = $7 + 0; r[n] = $8; x[n] = $9} k == 2 {
+		c = 8 * atan2(1, 1) * 0.003; if (FNR == 3) {hr = -c * $11; hx = -c * $12} else {hr = c * $13; hx = c * $14}
+		if ((FNR == 4) && !b) next;
+		for (i = 1; i < n; i++) if ((z[i] <= $4 + 1e-9) && ($4 + 1e-9 < z[i+1])) {w = ($4 - z[i]) / (z[i+1] - z[i]); er = hr - (r[i] + (w * (r[i+1] - r[i]))); ex = hx - (x[i] + (w * (x[i+1] - x[i]))); printf "%.4e\n", sqrt((er ^ 2) + (ex ^ 2)) / sqrt((r[i] ^ 2) + (x[i] ^ 2))}}' "$WORK/dist.csv" "$WORK/near.csv"
+done > "$WORK/nc_h.txt"
+ncchk "near close H (retarded)" 1e-3 5 < "$WORK/nc_h.txt" || status=1
+
 # --- 平面波入射の近傍界 (nearpw.csv = 入射界 + 反射界 + 散乱界)
 ETA0=376.730313461770
 # (an) 地板上の定在波 : 散乱体は結合しない向き (e^・t^ = 0) なので入射 + 反射の厳密解

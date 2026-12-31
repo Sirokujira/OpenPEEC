@@ -501,7 +501,7 @@ Schur 補元 S = S11 - sum_b B_b D_b^-1 C_b は回路未知数どうしの行列
 ## (18) 近傍界は解と同じ規約・同じ求積点で評価する (nearfield)
 
 近傍界 (nearfield.c) は後処理なので壊れても Zin は変わらない。代わりに
-`near.csv` だけが静かに狂う。守るべき構造は 5 つ。
+`near.csv` だけが静かに狂う。守るべき構造は次のとおり。
 
 - **位相規約はコードベース全体と同じ** exp(+j omega t) / g(R) = exp(-jkR)/R。
   勾配は grad_r g = -(1 + jkR) exp(-jkR)/R^3 (r - r') で、これから
@@ -511,6 +511,10 @@ Schur 補元 S = S11 - sum_b B_b D_b^-1 C_b は回路未知数どうしの行列
   多角形の振り分けを近傍界側にもう一度書くと、セル形状を足したときに
   片方だけ直し忘れる。電流セルの幅規格化は不変条件 (4) と同じ
   ((1/wid) x 面積分 = 線積分)。
+- **固定の求積点を使うのはセルから離れた点だけ**。中心までの距離がセルの寸法の `NF_NEAR` 倍より近ければ、静的な核は閉形式
+  (線分は `nf_line()`、面は `cell_field()`) にし、求積点では遅延の残り (核から静的な分を引いたもの) だけを足す。引き忘れると静的な分が
+  2 重になる。求積だけだと、長いセルのそばで H と E がほとんど消えても何も警告されない (4 m のセルから 1.5 cm で真値の 1 %)。
+  面の多角形は `papex` からの扇で分ける (凸とは限らない)。番人は `near close H (loop)` / `near close H (strip)` / `near close E (voltage)` / `near close E (curl)` (軸方向の成分) / `near close H (retarded)`。
 - **電荷はセル内一様密度**。サブセルの重みは電位係数 `pot_entry()` と同じ
   len_h / carea[i] にする。ここを面積で割ると面セルで規格化が二重になる。
 - **鏡像規約は (8) と同一** (幾何鏡像 + 電流 -I / 電荷 -q)。符号が正しければ
@@ -1071,7 +1075,7 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   番人は `mprism closed cores` / `mrod toroid field` / `mprism C / E cores` / `mprism cube (literature)` / `mprism narrow gaps` / `mrod reciprocity` / `mball guard`。
 - **芯の中の B は表面電流から (`msurf_b()`)** : B = μ0 (線の H + (1/4π) ∫ K × (x − x')/R³ dS)、K = M × n。H (線の界 + 磁荷の界) は
   開いた芯では 1/μr 程度の小さい差なので、μ0 μr H とすると離散化の誤差が μr 倍になる (E 形の芯の損失が 50 倍)。損失は (ω μ'' / (2 μ0 |μr|²)) |B|²。
-  線の界は `branch_field()` の閉形式。近傍界の固定の求積点 (`nf_point()`) では、長い枝のそばで線の H がほとんど消える (4 m の枝から 1.5 cm で真値の 1 %)。
+  線の界は `branch_field()` の閉形式 (固定の求積点では、長い枝のそばで線の H がほとんど消える)。
   μr が大きいと見えないので、μr = 3 の環状の芯で確かめる。
   番人は `corefield loss vs port R` (端子抵抗の増分 = エネルギーの保存、地板の鏡像) / `corefield closed form` / `corefield default/guard`。
 
