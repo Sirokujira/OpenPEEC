@@ -1,0 +1,27 @@
+OpenPEEC 1 0
+# 場所ごとの飽和 (satcells = n) : 中央の脚に 1 回巻いた E 形の芯 (mcore.peec と同じ形、μr = 100、Bs = 0.4 T) に直流 1000 A
+#
+# 芯を三角柱の要素 (端面の三角形 x 厚さ n 層) に分け、要素ごとに B-H 曲線の上の動作点を求める (Newton 法)。交流はその点の微分透磁率で解く。
+# 要素ごとの動作点は sat.csv、物体ごとのまとめは peec.log の "DC bias of the magnetic bodies" の表に出る。
+#
+# 判定 (peec_check.sh の "satcells ...") :
+#   (1) toroid : アンペールの法則だけで H(r) = I / 2πr。ΔL = μ0 h/2π ∫ (μ_inc(H(r)) - 1)/r dr (数値積分)、sat.csv の |H|
+#   (2) vs vie_core : この入力。立方体のセルと FFT で解く独立実装 (tools/vie_core.py sat 300 / 1000) の、分割 -> ∞ の値
+#   (3) energy / image : 芯の損失の合計 = 端子抵抗の増分、地板の鏡像 = 実物の鏡像
+title = E core saturated by a DC current, cell by cell
+node = 1 6e-3 8.005e-3 -2e-3
+node = 2 6e-3 7.995e-3 -2e-3
+wire = 6e-3 8.005e-3 -2e-3  6e-3 12e-3 -2e-3  1e-5 5.8e7 6
+wire = 6e-3 12e-3 -2e-3  6e-3 12e-3 5e-3  1e-5 5.8e7 6
+wire = 6e-3 12e-3 5e-3  6e-3 4e-3 5e-3  1e-5 5.8e7 6
+wire = 6e-3 4e-3 5e-3  6e-3 4e-3 -2e-3  1e-5 5.8e7 6
+wire = 6e-3 4e-3 -2e-3  6e-3 7.995e-3 -2e-3  1e-5 5.8e7 6
+mprism = 0 0 0  1 0 0  0 1 0  3e-3 1.5e-3  100
+mpath = line 0 0  10e-3 0  10e-3 3e-3  3e-3 3e-3  3e-3 6e-3  10e-3 6e-3
+mpath = line 10e-3 10e-3  3e-3 10e-3  3e-3 13e-3  10e-3 13e-3  10e-3 16e-3  0 16e-3
+bsat = 0.4
+dcbias = 1 1000
+satcells = 2
+port = 1 2 50
+frequency = 1e6 1e6 0
+end

@@ -744,6 +744,13 @@ static int cf_points(const dbody_t *b, int m, double *q, size_t *n)
 	return 0;
 }
 
+// 点 i (座標 x) の B/μ0。場所ごとの飽和では要素の状態から取り出す
+static void core_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *msx, int i, const double *x, d_complex_t *h)
+{
+	if (p->vsf == NULL) msurf_b(p, cur, msx, x, h);
+	else memcpy(h, &msx[7 * i], 3 * sizeof(d_complex_t));
+}
+
 int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 {
 	if ((p->ncf <= 0) || (p->segi == NULL) || (p->msx == NULL)) return 0;
@@ -757,6 +764,12 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 	}
 	for (int b = 0; (ret == 0) && (b < p->nmbody); b++) {
 		first[b] = (int)npt;
+		if (p->vsf != NULL) {
+			// 場所ごとの飽和 : その要素をそのまま使う (corefield の分割数は使わない)
+			double w[4];
+			while ((npt < (size_t)satv_ncell(p)) && (satv_cell(p, (int)npt, w) == b)) npt++;
+			continue;
+		}
 		ret = cf_points(&p->mbody[b], p->ncf, NULL, &npt);
 		if (npt > CF_MAXPT) {
 			printf("*** corefield : too many points (more than %d); use a smaller number of divisions\n", CF_MAXPT);
@@ -781,8 +794,9 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 		ret = 1;
 		goto done;
 	}
-	npt = 0;
-	for (int b = 0; (ret == 0) && (b < p->nmbody); b++) ret = cf_points(&p->mbody[b], p->ncf, q, &npt);
+	for (int k = 0; (p->vsf != NULL) && (k < np); k++) satv_cell(p, k, &q[4 * k]);
+	if (p->vsf == NULL) npt = 0;
+	for (int b = 0; (p->vsf == NULL) && (ret == 0) && (b < p->nmbody); b++) ret = cf_points(&p->mbody[b], p->ncf, q, &npt);
 	if (ret) {
 		printf("%s\n", "*** memory allocation error (corefield)");
 		goto done;
@@ -808,7 +822,7 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
-		for (i = 0; i < np; i++) msurf_b(p, cur, msx, &q[4 * i], &hv[3 * i]);
+		for (i = 0; i < np; i++) core_b(p, cur, msx, i, &q[4 * i], &hv[3 * i]);
 		for (int j = 0; j < nw; j++) {
 			const d_complex_t *cj = &p->segi[DIDX(p, ifreq, p->cw[j].port, 0)];
 			const d_complex_t *mj = &p->msx[(((size_t)ifreq * p->nport) + p->cw[j].port) * nms];
@@ -816,7 +830,7 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
-			for (i = 0; i < np; i++) msurf_b(p, cj, mj, &q[4 * i], &hj[3 * i]);
+			for (i = 0; i < np; i++) core_b(p, cj, mj, i, &q[4 * i], &hj[3 * i]);
 		}
 		for (int b = 0; b < p->nmbody; b++) {
 			const d_complex_t mu = msurf_mu(&p->mbody[b], f);
@@ -838,7 +852,7 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 					bb = d_add(bb, d_mul(v, v));
 					fprintf(fp, ",%.9e,%.9e", v.r, v.i);
 				}
-				const double pd = wl * s;
+				const double pd = (p->vsf != NULL) ? satv_loss(p, k, f, msx) : (wl * s);
 				fprintf(fp, ",%.9e,%.9e", sqrt(s), pd);
 				if (p->nstm > 0) {
 					// 1 周期の |B(t)| の最大値 = 偏波の楕円の長半径 (直線なら sqrt(s)、円なら sqrt(s / 2))

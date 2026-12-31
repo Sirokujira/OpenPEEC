@@ -535,7 +535,7 @@ static int cmp_edge(const void *a, const void *b)
 }
 
 // 辺 (v[k], v[k + 1]) の向こうの三角形の「三角形 x 3 + 辺」を n に入れる (-1 = 境界)
-static int adjacency(int nt, const int *v, int *n)
+int tri_adjacency(int nt, const int *v, int *n)
 {
 	edge_t *e = (edge_t *)malloc((size_t)3 * nt * sizeof(edge_t));
 	if (e == NULL) return 1;
@@ -604,7 +604,7 @@ static int refine(const fem_t *f, fem_t *g)
 				g->v[(3 * ((4 * a) + 3)) + k] = m[(3 * a) + k];
 			}
 		}
-		bad = adjacency(g->nt, g->v, g->n);
+		bad = tri_adjacency(g->nt, g->v, g->n);
 	}
 	free(m);
 	return bad;
@@ -741,7 +741,7 @@ int prism_harm(const dbody_t *b, const pmesh_t *m, pharm_t *o)
 	memcpy(f.x, m->x, (size_t)2 * m->np * sizeof(double));
 	memcpy(f.v, m->v, (size_t)3 * m->nt * sizeof(int));
 	for (int i = 0; i < m->np; i++) f.cont[i] = (i < m->nb) ? m->cont[i] : -1;
-	if (adjacency(f.nt, f.v, f.n)) goto done;
+	if (tri_adjacency(f.nt, f.v, f.n)) goto done;
 	for (; (lvl < 2) || (4 * f.nt <= PR_NFEM); lvl++) {
 		if (refine(&f, &g)) {
 			fem_free(&g);

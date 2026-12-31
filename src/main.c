@@ -238,6 +238,10 @@ int main(int argc, char *argv[])
 		strcat(str, ", ");
 		strcat(str, FN_CORE);
 	}
+	if (peec.satn > 0) {
+		strcat(str, ", ");
+		strcat(str, FN_SAT);
+	}
 	if (peec.pw) {
 		strcat(str, ", ");
 		strcat(str, FN_PW);
