@@ -233,6 +233,17 @@ static int bias_at(peec_t *p, const double *cur, double f, FILE *fp_log)
 			fprintf(fp_log, "%5d %13.5e %13.5e %13.5e %13.5e %13.5e%s\n", o + 1, h[o], MU0 * (1 + chi[o]) * h[o], (cv[o] != NULL) ? 1 + cv[o]->chi0 : 1 + chi[o], 1 + chi[o], 1 + (be[o] / MU0), (cv[o] == NULL) ? "  (linear)" : "");
 		}
 	}
+	if ((fp_log != NULL) && p->dcfield) {
+		d_complex_t *x = (d_complex_t *)malloc((size_t)msurf_nstate(p) * sizeof(d_complex_t));
+		if ((x == NULL) || msurf_dc(p, cur, chi, x)) {
+			printf("%s\n", "*** memory allocation error (dcfield)");
+			free(x);
+			goto done;
+		}
+		const int bad = output_bdc(p, cur, x, fp_log);
+		free(x);
+		if (bad) goto done;
+	}
 	msurf_reset(p);
 	ret = msurf_freq(p, f);
 done:

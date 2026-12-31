@@ -1090,6 +1090,9 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
 - **`dcsweep` の途中の点は、普通の出力に何も残さない** : 分散が無い芯の Lp は 1 回だけ作る (`done`) ので、動作点を変えたら `msurf_reset()` (satv.c は `satv_bias()` の中) で作り直す。
   掃引の後に `sat_bias()` で `dcbias` の点を解き直し、そこでは前の点の解を初期値にしない (`fp_log` が NULL の呼び出しだけが使う) ので、`dcsweep` の有無で `zin.csv` / `sat.csv` / `peec.cir` はビット一致。
   番人は `dcsweep toroid` / `dcsweep vs dcbias` / `dcsweep guard`。
+- **直流の磁界 (`dcfield`) は割線の透磁率、`near.csv` は微分透磁率** : 物体ごとの μ では `msurf_dc()` が小信号の行列 (`m->chi` / `m->gam`) を壊すので、その後で必ず `msurf_reset()` と `msurf_freq()` を通す。
+  `satcells` の芯の中の B は、その点を含む要素の H + M (発散の無い 1 次式) を使う。面の磁荷の界から求めると、要素の境目の磁荷を拾ってばらつく。`dcsweep` の途中の点では書かない。
+  番人は `dcfield sphere (exact)` / `dcfield toroid` / `dcfield vs near` / `dcfield threads/guard`。
 - **場所ごとの飽和 (`satcells`、satv.c) の小信号の行列は、直流の Newton 法の Hessian そのもの** : 微分透磁率は、動作点の H に沿う向きだけ χi = (dJ/dH)/μ0 で、直交する向きは
   割線の χs = J/(μ0 H)。等方の χi にも等方の χs にもしない。μ(f) との比 c は荷重 b と行列の両方に掛ける (片方だけだと、曲線の初めの傾きが μr と違うときに ΔL が 2 倍にもなる)。
   要素の中の H は発散の無い 4 関数 (一定 3 個と (x, y, −2z))、未知数は面の磁位。節点の磁位にすると、線の界との差が χ 倍に拡大される。

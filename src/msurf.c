@@ -1200,22 +1200,12 @@ void msurf_reset(peec_t *p)
 	if (p->msf != NULL) p->msf->done = 0;
 }
 
-// 分散を持つ磁性体 : 周波数 f の p->lp を作る
-int msurf_freq(peec_t *p, double f)
+// m->chi [nb] での表面の行列を解く : m->gam <- (N/χ + V)^-1 g。0 = 正常
+static int chi_solve(const peec_t *p, struct msurf_t *m)
 {
-	struct msurf_t *m = p->msf;
-	if (p->vsf != NULL) return satv_freq(p, f);
 	const int nu = m->nu, ns = p->nseg;
-	int j;
-	d_complex_t *chi = m->chi;
-	if (m->done) return 0;
-	for (int o = 0; o < m->nb; o++) {
-		chi[o] = msurf_mu(&p->mbody[o], f);
-		chi[o].r -= 1;
-		// 高い周波数で μr -> 1 : 1/χ があふれないように (この χ の ΔLp は丸めより小さい)
-		if (d_abs(chi[o]) < 1e-12) chi[o] = d_complex(1e-12, 0);
-	}
-	int bad = 0;
+	int j, bad = 0;
+	const d_complex_t *chi = m->chi;
 	if (m->one) {
 		// g・(N/χ + V)^-1 g = χ y・(T + χ I)^-1 y
 		bad = tri_solve(nu, m->td, m->te, chi[0], ns, m->g, m->gam, m->lu, m->piv);
@@ -1240,9 +1230,40 @@ int msurf_freq(peec_t *p, double f)
 			lu_solve(nu, m->lu, m->piv, x);
 		}
 	}
+	return bad;
+}
+
+// 分散を持つ磁性体 : 周波数 f の p->lp を作る
+int msurf_freq(peec_t *p, double f)
+{
+	struct msurf_t *m = p->msf;
+	if (p->vsf != NULL) return satv_freq(p, f);
+	const int nu = m->nu;
+	d_complex_t *chi = m->chi;
+	if (m->done) return 0;
+	for (int o = 0; o < m->nb; o++) {
+		chi[o] = msurf_mu(&p->mbody[o], f);
+		chi[o].r -= 1;
+		// 高い周波数で μr -> 1 : 1/χ があふれないように (この χ の ΔLp は丸めより小さい)
+		if (d_abs(chi[o]) < 1e-12) chi[o] = d_complex(1e-12, 0);
+	}
+	const int bad = chi_solve(p, m);
 	if (bad) printf("*** mball / mrod / mprism : the surface matrix is singular at %g Hz\n", f);
 	else lp_add(p, m->lp0, nu, nu, m->g, m->gam, m->c, m->h0, m->qh, chi);
 	m->done = !has_disp(p);
+	return bad;
+}
+
+// 枝の直流 cur と、物体ごとの割線の χ = μ_sec - 1 による磁化の状態 x [msurf_nstate()]。小信号の行列を壊すので、この後で msurf_reset() する
+int msurf_dc(peec_t *p, const double *cur, const double *chi, d_complex_t *x)
+{
+	struct msurf_t *m = p->msf;
+	d_complex_t *c = (d_complex_t *)malloc(((size_t)p->nseg + 1) * sizeof(d_complex_t));
+	if (c == NULL) return 1;
+	for (int j = 0; j < p->nseg; j++) c[j] = d_complex(cur[j], 0);
+	for (int o = 0; o < m->nb; o++) m->chi[o] = d_complex(fmax(chi[o], 1e-12), 0);
+	const int bad = chi_solve(p, m) || msurf_state(p, c, NULL, 0, 0, x);
+	free(c);
 	return bad;
 }
 

@@ -478,11 +478,9 @@ static void nf_write(FILE *fp, double f, const double *pts, const d_complex_t *e
 	}
 }
 
-int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
+// nearfield の格子を平坦化した観測点 [3 n]。below = 地板の裏側の点があるか。NULL = 失敗
+static double *nf_points(const peec_t *p, int *n, int *isbelow)
 {
-	if (p->nnf <= 0) return 0;
-	if ((p->segi == NULL) || (p->nseg <= 0) || (p->nport <= 0)) return 0;
-
 	// 観測点を平坦化する (周波数に依らないので一度だけ作る)
 	size_t npt = 0;
 	for (int ig = 0; ig < p->nnf; ig++) {
@@ -491,21 +489,14 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 	}
 	if (npt > (size_t)INT_MAX) {
 		printf("%s\n", "*** nearfield : too many observation points");
-		return 1;
+		return NULL;
 	}
 
 	double *pts = (double *)malloc(npt * 3 * sizeof(double));
-	d_complex_t *ev = (d_complex_t *)malloc(npt * 3 * sizeof(d_complex_t));
-	d_complex_t *hv = (d_complex_t *)malloc(npt * 3 * sizeof(d_complex_t));
-	// excitation の重ね合わせ用 (電流 nseg、電荷 ncell)
-	d_complex_t *cbuf = (d_complex_t *)malloc((size_t)p->nseg * sizeof(d_complex_t));
-	d_complex_t *qbuf = (d_complex_t *)malloc((size_t)((p->ncell > 0) ? p->ncell : 1) * sizeof(d_complex_t));
-	if ((pts == NULL) || (ev == NULL) || (hv == NULL) || (cbuf == NULL) || (qbuf == NULL)) {
+	if (pts == NULL) {
 		printf("%s\n", "*** memory allocation error (nearfield)");
-		free(pts); free(ev); free(hv); free(cbuf); free(qbuf);
-		return 1;
+		return NULL;
 	}
-
 	size_t ip = 0;
 	int below = 0;
 	for (int ig = 0; ig < p->nnf; ig++) {
@@ -530,6 +521,73 @@ int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
 		}
 		}
 		}
+	}
+	*n = (int)npt;
+	*isbelow = below;
+	return pts;
+}
+
+/*
+直流の B (dcfield = 1、bdc.csv) : nearfield の点で、枝の直流 cur [nseg] と磁化の状態 x の界。動作点が決まった所から呼ぶ
+*/
+int output_bdc(const peec_t *p, const double *cur, const d_complex_t *x, FILE *fp_log)
+{
+	int np = 0, below = 0, i;
+	double *pts = nf_points(p, &np, &below);
+	if (pts == NULL) return 1;
+	d_complex_t *bv = (d_complex_t *)malloc((size_t)3 * np * sizeof(d_complex_t));
+	d_complex_t *c = (d_complex_t *)malloc(((size_t)p->nseg + 1) * sizeof(d_complex_t));
+	FILE *fp = ((bv != NULL) && (c != NULL)) ? fopen(FN_BDC, "w") : NULL;
+	if (fp == NULL) {
+		if ((bv == NULL) || (c == NULL)) printf("%s\n", "*** memory allocation error (dcfield)");
+		else printf("*** file %s open error.\n", FN_BDC);
+		free(pts);
+		free(bv);
+		free(c);
+		return 1;
+	}
+	for (int j = 0; j < p->nseg; j++) c[j] = d_complex(cur[j], 0);
+#ifdef _OPENMP
+#pragma omp parallel for
+#endif
+	for (i = 0; i < np; i++) {
+		if (p->vsf != NULL) satv_b(p, c, x, &pts[3 * i], &bv[3 * i]);
+		else msurf_b(p, c, x, &pts[3 * i], &bv[3 * i]);
+	}
+	fprintf(fp, "x[m],y[m],z[m],Bx[T],By[T],Bz[T],absB[T]\n");
+	for (i = 0; i < np; i++) {
+		const double b[3] = {MU0 * bv[3 * i].r, MU0 * bv[(3 * i) + 1].r, MU0 * bv[(3 * i) + 2].r};
+		fprintf(fp, "%.9e,%.9e,%.9e,%.9e,%.9e,%.9e,%.9e\n", pts[3 * i], pts[(3 * i) + 1], pts[(3 * i) + 2], b[0], b[1], b[2],
+			sqrt((b[0] * b[0]) + (b[1] * b[1]) + (b[2] * b[2])));
+	}
+	fclose(fp);
+	fprintf(fp_log, "dcfield : %d point(s)\n", np);
+	if (below) fprintf(fp_log, "*** warning : dcfield point behind a ground plane is inside the conductor\n");
+	free(pts);
+	free(bv);
+	free(c);
+	return 0;
+}
+
+int output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log)
+{
+	if (p->nnf <= 0) return 0;
+	if ((p->segi == NULL) || (p->nseg <= 0) || (p->nport <= 0)) return 0;
+
+	// 観測点は周波数に依らないので一度だけ作る
+	int nall = 0, below = 0;
+	double *pts = nf_points(p, &nall, &below);
+	if (pts == NULL) return 1;
+	const size_t npt = (size_t)nall;
+	d_complex_t *ev = (d_complex_t *)malloc(npt * 3 * sizeof(d_complex_t));
+	d_complex_t *hv = (d_complex_t *)malloc(npt * 3 * sizeof(d_complex_t));
+	// excitation の重ね合わせ用 (電流 nseg、電荷 ncell)
+	d_complex_t *cbuf = (d_complex_t *)malloc((size_t)p->nseg * sizeof(d_complex_t));
+	d_complex_t *qbuf = (d_complex_t *)malloc((size_t)((p->ncell > 0) ? p->ncell : 1) * sizeof(d_complex_t));
+	if ((ev == NULL) || (hv == NULL) || (cbuf == NULL) || (qbuf == NULL)) {
+		printf("%s\n", "*** memory allocation error (nearfield)");
+		free(pts); free(ev); free(hv); free(cbuf); free(qbuf);
+		return 1;
 	}
 
 	// セルの求積点 (幾何なので周波数に依らない)

@@ -664,6 +664,27 @@ int satv_bias(peec_t *p, const double *cur, const satc_t **cv, double f, FILE *f
 		if (fp_log != NULL) fprintf(fp_log, "%5d %13.5e %13.5e %13.5e %13.5e %13.5e %13.5e%s\n", o + 1, sqrt(h2 / v), sqrt(b2 / v), bx, 1 + m->chi0[o], i0, i1, (cv[o] == NULL) ? "  (linear)" : "");
 	}
 	if ((fp_log != NULL) && write_cells(p, cv)) goto done;
+	if ((fp_log != NULL) && p->dcfield) {
+		// 直流の状態 (satv_state() と同じ並び)。磁化 = χs h
+		d_complex_t *st = (d_complex_t *)calloc((size_t)SATV_NST * nc, sizeof(d_complex_t));
+		if (st == NULL) {
+			printf("%s\n", "*** memory allocation error (dcfield)");
+			goto done;
+		}
+		for (int k = 0; k < nc; k++) {
+			const vcell_t *e = &m->c[k];
+			double cs, ci;
+			cell_chi(cv[e->body], m->chi0[e->body], e->hr, &cs, &ci);
+			for (int c = 0; c < 3; c++) {
+				for (int l = 0; l < 3; l++) st[(SATV_NST * k) + c].r += (1 + cs) * e->h[l] * m->ax[e->body][l][c];
+			}
+			for (int l = 0; l < 4; l++) st[(SATV_NST * k) + 3 + l].r = e->h[l];
+			st[(SATV_NST * k) + 7].r = cs * e->h[3];
+		}
+		const int bad = output_bdc(p, cur, st, fp_log);
+		free(st);
+		if (bad) goto done;
+	}
 	if (cx && (m->ca == NULL)) {
 		m->ca = (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t));
 		m->piv = (int *)malloc((size_t)n * sizeof(int));
@@ -1053,6 +1074,42 @@ void satv_nf_add(const peec_t *p, const d_complex_t *x, double omega, const doub
 		}
 	}
 	for (int c = 0; c < 3; c++) ev[c] = d_add(ev[c], d_mul(d_complex(0, -omega * MU0 / (4 * PI)), a[c]));
+}
+
+/*
+点 pt の B/μ0 (準静的) : 芯の中は、その点を含む要素の H と磁化の和。外は、枝の電流 cur と面の磁荷の界。
+中の値を磁荷の界から求めると、H が大きな値の差になり、要素の境目の磁荷も拾ってばらつく
+*/
+void satv_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, const double *pt, d_complex_t *bv)
+{
+	const struct satv_t *m = p->vsf;
+	for (int i = 0; i < m->nc; i++) {
+		const vcell_t *e = &m->c[i];
+		const double (*ax)[3] = (const double (*)[3])m->ax[e->body];
+		double d[3] = {0, 0, 0};
+		for (int k = 0; k < 3; k++) {
+			for (int c = 0; c < 3; c++) d[k] += ax[k][c] * (pt[c] - e->cen[c]);
+		}
+		int in = (fabs(d[2]) <= 0.5 * e->dz * (1 + 1e-9));
+		for (int t = 0; in && (t < 3); t++) {
+			// 辺の外向きの法線 fl[t] (長さ 辺 x dz) と、重心から辺までの距離 fl[t][3]/|fl[t]|
+			in = ((d[0] * e->fl[t][0]) + (d[1] * e->fl[t][1]) <= e->fl[t][3] * (1 + 1e-9));
+		}
+		if (!in) continue;
+		const d_complex_t *o = &x[SATV_NST * i], g = d_add(o[6], o[7]);
+		for (int c = 0; c < 3; c++) bv[c] = d_add(o[c], d_rmul((d[0] * ax[0][c]) + (d[1] * ax[1][c]) - (2 * d[2] * ax[2][c]), g));
+		return;
+	}
+	d_complex_t ev[3] = {{0, 0}, {0, 0}, {0, 0}};
+	for (int c = 0; c < 3; c++) bv[c] = d_complex(0, 0);
+	satv_nf_add(p, x, 0, pt, ev, bv);
+	for (int j = 0; j < p->nseg; j++) {
+		for (int im = 0; im <= gp_nimg(p); im++) {
+			double h[3];
+			branch_field(&p->seg[j], p, im, pt, h);
+			for (int c = 0; c < 3; c++) bv[c] = d_add(bv[c], d_rmul(((im > 0) ? gp_sign(p, im) : 1) * h[c] / (4 * PI), cur[j]));
+		}
+	}
 }
 
 // 要素 k の番号と中心・体積 q [4]、物体の番号を返す

@@ -7303,6 +7303,89 @@ else
 	printf "%-24s -> NG\n" "satcells field threads" >&2
 	status=1
 fi
+# (33) 直流の磁界 (dcfield) : 飽和した球 (dcfield.peec) の閉形式
+cp "$SRC/dcfield.peec" "$MR"
+run mb.peec
+tr -d '\r' < "$WORK/bdc.csv" | awk -F, 'NR > 1 {
+	pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; a = 0.01; t = pi * 0.9999 / 96; h0 = 96 * 4e5 * sin(t) / (cos(t) * cos(t)) / (2 * pi);
+	lo = 0; hi = h0; for (k = 0; k < 200; k++) {h = 0.5 * (lo + hi); x = 199 * m0 * h / 0.4; j = 0.4 * x / (1 + x); if (h + (j / (3 * m0)) > h0) hi = h; else lo = h}
+	r = sqrt(($1 * $1) + ($2 * $2) + ($3 * $3)); q = j * a * a * a / 3; s = 0;
+	for (c = 1; c <= 3; c++) {
+		b = (c == 3) ? ((r < a) ? (m0 * h) + j : (m0 * h0) - (q / (r ^ 3))) : 0;
+		if (r > a) b += 3 * q * $3 * $c / (r ^ 5);
+		s += ($(3 + c) - b) ^ 2; t2 += b * b}
+	printf "%.4e r=%g |B|=%.5e\n", sqrt(s / t2), r, $7; t2 = 0}' | mbchk "dcfield sphere (exact)" 3e-3 5 || status=1
+#      環状の芯 (物体ごとの μ)。|H| の実効値 = I/2π √(2π h ln(ro/ri)/体積)
+{
+	grep -E '^(OpenPEEC|title|node|wire|port)' "$SRC/ferrite.peec"
+	printf 'mrod = 0 0 -0.012  0 0 -0.002  0.02 0.01  2 24 2  1000\nbsat = 0.4\ndcbias = 1 10\ndcfield = 1\nfrequency = 1e4 1e4 0\n'
+	for q in '0.012 0.003 -0.007' '0 0.0155 -0.006' '-0.018 0.002 -0.009' '0.03 0 -0.007'; do echo "nearfield = $q $q 0 0 0"; done
+	echo end
+} > "$MR"
+run mb.peec
+tr -d '\r' < "$WORK/bdc.csv" | awk -F, 'NR > 1 {pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; hr = 10 * sqrt(log(2) / (2 * pi * pi * 3e-4)); x = 999 * m0 * hr / 0.4; r = sqrt(($1 * $1) + ($2 * $2));
+	b = 20 * 1e-7 / r; if (r < 0.02) b *= 1 + (999 / (1 + x)); printf "%.4e r=%g |B|=%.5e\n", sqrt((($4 + (b * $2 / r)) ^ 2) + (($5 - (b * $1 / r)) ^ 2) + ($6 ^ 2)) / b, r, $7}' |
+	mbchk "dcfield toroid" 1e-2 4 || status=1
+#      satcells : 直流を 1 % 変えたときの B の差 = 動作点での交流の B (near.csv)。要素の重心では sat.csv の B
+for c in 's/a/a/' 's/^port/groundplane = -0.05\nport/'; do
+	for i in 3000 2985 3015; do
+		sed "$c; s/200 0.1\$/200/; s/^dcbias = .*/dcbias = 1 $i\ndcfield = 1/; /^farfield/d; /^planewave/d; s/^frequency = .*/frequency = 1e5 1e5 0/" "$SRC/satfield.peec" > "$MR"
+		run mb.peec
+		tr -d '\r' < "$WORK/bdc.csv" | sed "1d; s/^/$i,/"
+	done
+	run mb.peec
+	sed "$c; s/200 0.1\$/200/; s/^dcbias = .*/dcbias = 1 3000/; /^farfield/d; /^planewave/d; s/^frequency = .*/frequency = 1e5 1e5 0/" "$SRC/satfield.peec" > "$MR"
+	run mb.peec
+	tr -d '\r' < "$WORK/near.csv" | sed '1d; s/^/n,/'
+done | awk -F, '
+	$1 != p {k = 0; p = $1} {k++}
+	$1 != "n" {for (c = 1; c <= 3; c++) b[$1, k, c] = $(4 + c); next}
+	{s = 0; t = 0; u = 0; for (c = 1; c <= 3; c++) {d = (b[3015, k, c] - b[2985, k, c]) / 30; h = 16e-7 * atan2(1, 1) * $(10 + (2 * c)); s += (d - h) ^ 2; t += h * h; u += ((b[3000, k, c] / 3000) - h) ^ 2}
+	if (!(u > 1e-4 * t)) print "1 the core is not saturated"; printf "%.4e |dB/dI|=%.5e T/A\n", sqrt(s / t), sqrt(t)}' > "$WORK/dcf.txt"
+sed 's/200 0.1$/200/; /^nearfield/d; /^farfield/d; /^planewave/d' "$SRC/satfield.peec" > "$WORK/dcf.peec"
+cp "$WORK/dcf.peec" "$MR"
+run mb.peec
+tr -d '\r' < "$WORK/sat.csv" | awk -F, '(NR == 2) || (NR == 40) || (NR == 100)' > "$WORK/dcf.csv"
+awk -F, '{printf "nearfield = %s %s %s %s %s %s 0 0 0\n", $2, $3, $4, $2, $3, $4} END {print "dcfield = 1"}' "$WORK/dcf.csv" > "$WORK/dcf_n.txt"
+sed "/^dcbias/r $WORK/dcf_n.txt" "$WORK/dcf.peec" > "$MR"
+run mb.peec
+tr -d '\r' < "$WORK/bdc.csv" | sed 1d | paste -d, "$WORK/dcf.csv" - | awk -F, '{s = 0; t = 0; for (c = 1; c <= 3; c++) {s += ($(5 + c) - $(15 + c)) ^ 2; t += $(5 + c) ^ 2} printf "%.4e cell B=%.5e\n", sqrt(s / t), sqrt(t)}' |
+	cat "$WORK/dcf.txt" - > "$WORK/dcf_1.txt"
+#      要素の中 (重心のまわり ±0.2 mm) で div B = 0。目安の大きさは |B| / 10 mm
+awk -F, '{for (a = 0; a < 6; a++) {for (c = 0; c < 3; c++) x[c] = $(2 + c) + ((int(a / 2) == c) ? ((a % 2) ? -2e-4 : 2e-4) : 0); printf "nearfield = %.12g %.12g %.12g %.12g %.12g %.12g 0 0 0\n", x[0], x[1], x[2], x[0], x[1], x[2]}} END {print "dcfield = 1"}' "$WORK/dcf.csv" > "$WORK/dcf_n.txt"
+sed "/^dcbias/r $WORK/dcf_n.txt" "$WORK/dcf.peec" > "$MR"
+run mb.peec
+tr -d '\r' < "$WORK/bdc.csv" | awk -F, 'NR > 1 {a = (NR - 2) % 6; c = int(a / 2); if (a == 0) d = g = 0; v = $(4 + c); if (a % 2) {d += (u - v) / 4e-4; g += ((u - v) / 4e-4) ^ 2} else u = v;
+	if (a == 5) {if (!(sqrt(g) > 1e-3 * $7 / 0.01)) print "1 the field in the cell is uniform"; printf "%.4e div B (B=%.5e)\n", d * 0.01 / $7, $7}}' |
+	cat "$WORK/dcf_1.txt" - | mbchk "dcfield vs near" 1e-5 10 || status=1
+#      ほかの出力を変えない。スレッド数、不正な入力
+dfbad=0
+for d in dcfield satfield; do
+	sed '/^farfield/d; /^planewave/d; /^dcfield/d' "$SRC/$d.peec" > "$MR"
+	rm -f "$WORK/bdc.csv"
+	run mb.peec
+	[ ! -e "$WORK/bdc.csv" ] || dfbad=1
+	for f in zin near; do cp "$WORK/$f.csv" "$WORK/df_$f.csv"; done
+	sed 's/^port/dcfield = 1\nport/' "$MR" > "$WORK/dcf.peec"
+	cp "$WORK/dcf.peec" "$MR"
+	for n in 1 4; do
+		(cd "$WORK" && "$PEEC" -n $n mb.peec > /dev/null) || dfbad=1
+		cp "$WORK/bdc.csv" "$WORK/df_$n.csv"
+		for f in zin near; do cmp -s "$WORK/$f.csv" "$WORK/df_$f.csv" || dfbad=1; done
+	done
+	cmp -s "$WORK/df_1.csv" "$WORK/df_4.csv" || dfbad=1
+done
+for v in 's/^dcfield = .*/dcfield = 2/' 's/^dcfield = .*/dcfield = 1 1/' '/^nearfield/d' '/^dcbias/d; /^bsat/d'; do
+	sed "$v" "$SRC/dcfield.peec" > "$MR"
+	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && dfbad=1
+	grep -q 'dcfield' "$WORK/cf.out" || dfbad=1
+done
+if [ "$dfbad" = 0 ]; then
+	printf "%-24s -> OK (other outputs unchanged, -n 1 = -n 4, 4 invalid inputs rejected)\n" "dcfield threads/guard"
+else
+	printf "%-24s -> NG\n" "dcfield threads/guard" >&2
+	status=1
+fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"
