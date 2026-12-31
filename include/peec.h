@@ -697,7 +697,11 @@ int    satv_setup(peec_t *p, FILE *fp_log);
 int    satv_bias(peec_t *p, const double *cur, const satc_t **cv, double f, FILE *fp_log);
 int    satv_freq(peec_t *p, double f);
 int    satv_ncell(const peec_t *p);
-void   satv_state(const peec_t *p, const d_complex_t *cur, d_complex_t *x);
+#define SATV_NST 8                    // satv_state() の要素 1 個の状態の数
+int    satv_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int nw, double kw, d_complex_t *x);
+int    satv_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b);
+void   satv_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double rh[3], d_complex_t nv[3]);
+void   satv_nf_add(const peec_t *p, const d_complex_t *x, double omega, const double *pt, d_complex_t *ev, d_complex_t *hv);
 int    satv_cell(const peec_t *p, int k, double *q);
 double satv_hdc(const peec_t *p, int k);
 double satv_loss(const peec_t *p, int k, double f, const d_complex_t *x);
@@ -709,6 +713,7 @@ double igse_ki(const stm_t *s);
 double igse_loss(const stm_t *s, double ki, double f, int n, const double *t, const double *b, double *work, double *bpp);
 
 double cell_field(const seg_t *s, const peec_t *p, int im, const double *x, double *h);
+double tri_field(const double *y0, const double *y1, const double *y2, const double *x, double w, double *h);
 void branch_field(const seg_t *s, const peec_t *p, int im, const double *x, double *o);
 int  msurf_vmat(const peec_t *p, int n, const seg_t *pan, double *v);
 #define MS_NQ (7 * 16)                // 三角形の求積点の数の上限 (tri_quad)

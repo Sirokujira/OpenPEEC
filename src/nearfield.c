@@ -748,7 +748,7 @@ static int cf_points(const dbody_t *b, int m, double *q, size_t *n)
 static void core_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *msx, int i, const double *x, d_complex_t *h)
 {
 	if (p->vsf == NULL) msurf_b(p, cur, msx, x, h);
-	else memcpy(h, &msx[7 * i], 3 * sizeof(d_complex_t));
+	else memcpy(h, &msx[SATV_NST * i], 3 * sizeof(d_complex_t));
 }
 
 int output_core(const peec_t *p, const char *fn, FILE *fp_log)

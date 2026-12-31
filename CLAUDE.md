@@ -91,7 +91,7 @@ sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 | `src/nearfield.c` | 近傍界後処理 (`nearfield` → `near.csv` / 平面波の全界 `nearpw.csv`、E / H の遅延ポテンシャル)。芯の中の B と磁気損失 `corefield` → `core.csv` |
 | `src/igse.c` | 正弦波でない電流の芯の損失 (`corewave`、iGSE。折れ線の B(t) の閉形式とマイナーループの分離) |
 | `src/sat.c` | 直流重畳による芯の飽和 (`dcbias`、B-H 曲線 `bsat` / `bhcurve`、物体ごとに 1 つの μ の動作点の反復と微分透磁率、L-I 曲線 `dcsweep` → `li.csv`) |
-| `src/satv.c` | 場所ごとの飽和 (`satcells` → `sat.csv`。三角柱の要素ごとの H、面の磁位を未知数にした Newton 法、動作点の Hessian による小信号の ΔLp) |
+| `src/satv.c` | 場所ごとの飽和 (`satcells` → `sat.csv`。三角柱の要素ごとの H、面の磁位を未知数にした Newton 法、動作点の Hessian による小信号の ΔLp、まわりの場と平面波の荷重) |
 | `src/transient.c` | 過渡応答 (`transient` → `tran.csv`、掃引の逆フーリエ変換。有理モデルの時間応答 `vftran` → `vftran.csv`) |
 | `tools/peec2h5.py` | CSV → HDF5 変換 (本体の依存を増やさないための外付け) |
 | `tools/basis_study.py` | 電流基底の次数の検討 (純 Python の独立実装。basis = 1 の検証の参照値) |

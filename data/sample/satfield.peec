@@ -1,0 +1,23 @@
+OpenPEEC 1 0
+# 場所ごとに飽和した芯のまわりの場 (satcells + nearfield / farfield / planewave) : 1 回巻きのループと、その中の斜めの棒 (μr = 200、Bs = 0.4 T)。直流 3000 A (微分透磁率は 10 〜 47)
+#
+# 飽和した芯の漏れ磁界と、外から来る波がループに誘起する電圧。どちらも直流の動作点の微分透磁率で解く。
+#
+# 判定 (peec_check.sh の "satcells field ..." / "satcells reciprocity") :
+#   (1) vs surface : 直流を小さくした極限。表面だけで解く別の実装 (satcells なし) との、芯による増分の差 (近傍界 E / H、遠方界、誘起電圧。地板の有無)
+#   (2) curl E : 芯のすぐ外で rot E = -jω μ0 H。E は磁化の表面電流から、H は磁荷から別々に求めている
+#   (3) EMF : ループの線に沿った -∫ΔE・dl (磁化が作る E) = 端子インピーダンスの増分
+#   (4) reciprocity : 平面波の開放電圧 = 遠方界の E から相反定理で求めた値 (3 MHz と 3 GHz、棒と環)
+title = field of a saturated rod
+helix = 0 0 0  0.2 0.1 1  0.03 0 0  0 0.9998  1e-4 5.8e7 24  1 2
+mrod = 0.004 0 -0.01  0.007 0.004 0.014  0.01 0  2 12 2  200 0.1
+bsat = 0.4
+dcbias = 1 3000
+satcells = 3
+planewave = 50 20 1 1
+farfield = 18 18
+nearfield = 0.03 0.01 0.03  0.03 0.01 0.03  0 0 0
+nearfield = 0 0.0215 0.005  0 0.0215 0.005  0 0 0
+port = 1 2 50
+frequency = 3e6 3e6 0
+end

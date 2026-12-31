@@ -1923,6 +1923,7 @@ static double *wave_work(const struct msurf_t *m)
 int msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b)
 {
 	const struct msurf_t *m = p->msf;
+	if (p->vsf != NULL) return satv_rhs(p, f, w, nw, kw, b);
 	const int nu = m->nu, ns = p->nseg;
 	d_complex_t *y = (d_complex_t *)malloc((size_t)(nu + m->h0[m->nb]) * sizeof(d_complex_t));
 	double *wk = wave_work(m);
@@ -1947,7 +1948,7 @@ int msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, 
 int msurf_nstate(const peec_t *p)
 {
 	const struct msurf_t *m = p->msf;
-	if (p->vsf != NULL) return 7 * satv_ncell(p);
+	if (p->vsf != NULL) return SATV_NST * satv_ncell(p);
 	return m->np + m->nvt + m->h0[m->nb];
 }
 
@@ -1955,10 +1956,7 @@ int msurf_nstate(const peec_t *p)
 int msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int nw, double kw, d_complex_t *x)
 {
 	const struct msurf_t *m = p->msf;
-	if (p->vsf != NULL) {
-		satv_state(p, cur, x);
-		return 0;
-	}
+	if (p->vsf != NULL) return satv_state(p, cur, w, nw, kw, x);
 	const int nu = m->nu, ns = p->nseg, np = m->np, nb = m->nb, nh = m->h0[nb];
 	d_complex_t *t = (d_complex_t *)calloc((size_t)(3 * nu) + (2 * (size_t)nh) + 1, sizeof(d_complex_t)), *z = (t != NULL) ? &t[3 * nu] : NULL;
 	double *wk = wave_work(m);
@@ -2051,6 +2049,10 @@ void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double
 {
 	const struct msurf_t *m = p->msf;
 	if (x == NULL) return;
+	if (p->vsf != NULL) {
+		satv_ff_add(p, x, kw, rh, nv);
+		return;
+	}
 	for (int o = 0; o < m->nb; o++) {
 		const dbody_t *b = &p->mbody[o];
 		const d_complex_t *ps = &x[m->np + m->nv0[o]], *cr = &x[m->np + m->nvt + m->h0[o]];
@@ -2098,6 +2100,10 @@ void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double
 void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const double *pt, d_complex_t *ev, d_complex_t *hv)
 {
 	const struct msurf_t *m = p->msf;
+	if (p->vsf != NULL) {
+		satv_nf_add(p, x, omega, pt, ev, hv);
+		return;
+	}
 	double rule[MS_NQ][4];
 	const int nq = tri_quad(2, rule);
 	d_complex_t a[3] = {{0, 0}, {0, 0}, {0, 0}};
@@ -2144,7 +2150,7 @@ void msurf_nf_add(const peec_t *p, const d_complex_t *x, double omega, const dou
 }
 
 // 一様な面密度 1 の三角形の界 ∫(x - y)/R³ dS (閉形式) を h に w 倍で足す。戻り値は w ∫dS/R
-static double tri_field(const double *y0, const double *y1, const double *y2, const double *x, double w, double *h)
+double tri_field(const double *y0, const double *y1, const double *y2, const double *x, double w, double *h)
 {
 	mpan_t s;
 	double e1[3], e2[3], v[4], u[3] = {0, 0, 0};
