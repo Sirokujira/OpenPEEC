@@ -7205,8 +7205,8 @@ else
 fi
 # (32) 場所ごとに飽和した芯のまわりの場 (satfield.peec)
 #      直流が小さい極限 : 表面だけで解く実装との、芯による増分の差。棒 (μr = 20、損失あり) と環、地板の有無
-sfg='mrod = 0.05 0.02 -0.006  0.053 0.022 0.004  0.02 0.01  2 12 2  200 20'
-for c in "s/200 20\$/20 0.1/" "s/200 20\$/20 0.1/; s/^port/groundplane = -0.05\nport/" "s/^mrod.*/$sfg/; s/200 20\$/20 0.1/"; do
+sfg='mrod = 0.05 0.02 -0.006  0.053 0.022 0.004  0.02 0.01  2 12 2  200 0.1'
+for c in "s/200 0.1\$/20 0.1/" "s/200 0.1\$/20 0.1/; s/^port/groundplane = -0.05\nport/" "s/^mrod.*/$sfg/; s/200 0.1\$/20 0.1/"; do
 	sed "$c; s/^dcbias = .*/dcbias = 1 1e-6/; s/^farfield = .*/farfield = 6 8/" "$SRC/satfield.peec" > "$WORK/sf_1.peec"
 	sed '/^satcells/d; /^dcbias/d; /^bsat/d; s/  2 12 2  /  6 24 4  /' "$WORK/sf_1.peec" > "$WORK/sf_2.peec"
 	sed '/^mrod/d' "$WORK/sf_2.peec" > "$WORK/sf_0.peec"
@@ -7228,13 +7228,16 @@ done | awk -F, '
 	BEGIN {last = 0; nc = 1}
 	END {for (k in nv) done1(k)}' | mbchk "satcells field vs surface" 4e-2 21 || status=1
 #      飽和した状態で rot E = -jω μ0 H (中心差分)
-for c in 's/a/a/' "s/^mrod.*/$sfg/; s/0.03 0.01 0.03/0.02 0.0215 0.012/g; s/0 0.0215 0.005/0.07 0.03 0.012/g" 's/^port/groundplane = -0.05\nport/'; do
+for c in 's/a/a/' "s/^mrod.*/$sfg/; s/^dcbias = .*/dcbias = 1 30000/; s/0.03 0.01 0.03/0.02 0.0215 0.012/g; s/0 0.0215 0.005/0.07 0.03 0.012/g" 's/^port/groundplane = -0.05\nport/'; do
 	sed "$c; /^farfield/d; /^planewave/d" "$SRC/satfield.peec" |
 		awk '$1 != "nearfield" {print; next} {for (a = 0; a < 7; a++) {for (i = 0; i < 3; i++) x[i] = $(3 + i) + ((int(a / 2) == i) && (a < 6) ? ((a % 2) ? -2e-5 : 2e-5) : 0);
 			printf "nearfield = %.9g %.9g %.9g %.9g %.9g %.9g 0 0 0\n", x[0], x[1], x[2], x[0], x[1], x[2]}}' > "$MR"
 	run mb.peec
+	# 芯が本当に飽和しているか (微分透磁率の最小が初めの 1/4 より小さい)
+	grep -A2 '^=== DC bias' "$log" | tail -1 | tr -d '\r' | awk '{print "S," (($1 == 1) && ($6 < 0.25 * $5))}'
 	tr -d '\r' < "$WORK/near.csv" | sed 1d
-done | awk -F, '{a = (NR - 1) % 7; for (i = 0; i < 6; i++) {e[a, i] = $(5 + i) + 0; h[i] = $(11 + i) + 0}}
+done | awk -F, '$1 == "S" {if ($2 != 1) print "1 the core is not saturated"; next}
+	{a = nr++ % 7; for (i = 0; i < 6; i++) {e[a, i] = $(5 + i) + 0; h[i] = $(11 + i) + 0}}
 	a == 6 {w = 3e6 * 8 * atan2(1, 1) * 16e-7 * atan2(1, 1); s = 0; t = 0;
 		for (c = 0; c < 3; c++) {i = (c + 1) % 3; j = (c + 2) % 3;
 			for (q = 0; q < 2; q++) {
@@ -7263,7 +7266,7 @@ paste -d, "$WORK/sf_n0.csv" "$WORK/sf_n1.csv" | awk -F, '
 	NR % 2 {for (k = 0; k < 3; k++) {l = (x[1, k] - x[0, k]) * sqrt(3) / 2; sr -= l * (r[0, k] + r[1, k]); si -= l * (m[0, k] + m[1, k])}}
 	END {printf "%.4e dZ=%.6e%+.6ej\n", sqrt(((sr - zr) ^ 2) + ((si - zi) ^ 2)) / sqrt((zr ^ 2) + (zi ^ 2)), sr, si}' | mbchk "satcells field EMF" 5e-4 1 || status=1
 #      相反性 : 平面波の開放電圧と、遠方界の E
-for c in 's/a/a/' "s/^mrod.*/$sfg/" 's/^port/groundplane = -0.05\nport/'; do
+for c in 's/a/a/' "s/^mrod.*/$sfg/; s/^dcbias = .*/dcbias = 1 30000/" 's/^port/groundplane = -0.05\nport/'; do
 	sed "$c; /^nearfield/d; s/^frequency = .*/frequency = 3e6 3e9 1/" "$SRC/satfield.peec" > "$MR"
 	run mb.peec
 	{ tr -d '\r' < "$WORK/pw.csv" | awk -F, 'NR > 1 {print "V", $2, $3, $4}'; tr -d '\r' < "$WORK/far.csv" | awk -F, '($2 == 50) && ($3 == 20) {print "F", $1, $4, $5}'; } |
