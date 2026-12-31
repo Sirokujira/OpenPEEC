@@ -2104,8 +2104,8 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			return 1;
 		}
 	}
-	if ((p->satn > 0) && ((p->ndc <= 0) || (p->npw > 0) || (p->ffnth > 0) || (p->nnf > 0))) {
-		printf("%s\n", (p->ndc <= 0) ? "*** satcells requires dcbias" : "*** satcells cannot be used with planewave / farfield / nearfield");
+	if ((p->satn > 0) && (p->ndc <= 0)) {
+		printf("%s\n", "*** satcells requires dcbias");
 		return 1;
 	}
 	if (p->ndc > 0) {

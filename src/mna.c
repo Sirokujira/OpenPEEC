@@ -810,7 +810,7 @@ int mna_rhs_planewave(const peec_t *p, double f, d_complex_t *b)
 		free(v);
 	}
 	// 磁性体 : 平面波で磁化した分が枝に作る起電力
-	if ((p->msf != NULL) && msurf_rhs(p, f, w, nw, kw, &b[p->offS])) {
+	if (((p->msf != NULL) || (p->vsf != NULL)) && msurf_rhs(p, f, w, nw, kw, &b[p->offS])) {
 		printf("%s\n", "*** memory allocation error (planewave + mball / mrod / mprism)");
 		return 1;
 	}

@@ -33,6 +33,7 @@ typedef struct {
 	double ex[4][4];              // E
 	double h[4];                  // 動作点の H の係数
 	double hr;                    // その実効値 [A/m]
+	double u[3][2], dz;           // 断面の頂点 (重心から)、厚さ
 } vcell_t;
 
 struct satv_t {
@@ -145,12 +146,12 @@ static double seg_far(const seg_t *s, const double *x)
 	return sqrt(r) - (0.5 * (s->wid + s->thick));
 }
 
-// 要素 k (断面の 3 点 u、局所の原点 o、軸 ax、厚さ dz) の g = ∫ w・H0 dV を全部の枝について
-static void cell_load(const peec_t *p, const vcell_t *e, double (*const u)[2], double (*const ax)[3], double dz, double (*const rule)[4], const int *nr, double *g, int st)
+// 要素 e (軸 ax、厚さ dz) の g = ∫ w・H0 dV を全部の枝について
+static void cell_load(const peec_t *p, const vcell_t *e, double (*const ax)[3], double dz, double (*const rule)[4], const int *nr, double *g, int st)
 {
 	static const double gx[3] = {-0.7745966692414834, 0, 0.7745966692414834}, gw[3] = {5.0 / 18, 8.0 / 18, 5.0 / 18};
 	double rad = 0;
-	for (int k = 0; k < 3; k++) rad = fmax(rad, sqrt((u[k][0] * u[k][0]) + (u[k][1] * u[k][1]) + (0.25 * dz * dz)));
+	for (int k = 0; k < 3; k++) rad = fmax(rad, sqrt((e->u[k][0] * e->u[k][0]) + (e->u[k][1] * e->u[k][1]) + (0.25 * dz * dz)));
 	for (int j = 0; j < p->nseg; j++) {
 		double *o = &g[(size_t)j * st];
 		for (int k = 0; k < 4; k++) o[k] = 0;
@@ -162,7 +163,7 @@ static void cell_load(const peec_t *p, const vcell_t *e, double (*const u)[2], d
 			for (int q = 0; q < nr[lv]; q++) {
 				const double *r = &rule[(lv * MS_NQ) + q][0];
 				double a[2];
-				for (int c = 0; c < 2; c++) a[c] = (r[0] * u[0][c]) + (r[1] * u[1][c]) + (r[2] * u[2][c]);
+				for (int c = 0; c < 2; c++) a[c] = (r[0] * e->u[0][c]) + (r[1] * e->u[1][c]) + (r[2] * e->u[2][c]);
 				for (int iz = 0; iz < 3 * nz; iz++) {
 					const double z = dz * (((((iz / 3) + 0.5) + (0.5 * gx[iz % 3])) / nz) - 0.5), w = sg * r[3] * gw[iz % 3] / nz * e->vol / (4 * PI);
 					double x[3], h[3], l[3];
@@ -189,7 +190,7 @@ int satv_setup(peec_t *p, FILE *fp_log)
 	seg_t *pan = NULL;
 	int *adj = NULL, ret = 1, nr[5], i;
 	double (*rule)[4] = (double (*)[4])malloc((size_t)5 * MS_NQ * sizeof(*rule));
-	double *area = NULL, *yv = NULL, (*uv)[3][2] = NULL;
+	double *area = NULL, *yv = NULL;
 	p->vsf = m;
 	if ((m == NULL) || (g == NULL) || (th == NULL) || (rule == NULL)) goto nomem;
 	for (int l = 0; l < 5; l++) nr[l] = tri_quad(l, &rule[l * MS_NQ]);
@@ -218,11 +219,10 @@ int satv_setup(peec_t *p, FILE *fp_log)
 	}
 	m->nc = (int)nc;
 	m->c = (vcell_t *)calloc((size_t)m->nc, sizeof(vcell_t));
-	uv = (double (*)[3][2])malloc((size_t)m->nc * sizeof(*uv));
 	pan = (seg_t *)calloc((size_t)nf, sizeof(seg_t));
 	area = (double *)malloc((size_t)nf * sizeof(double));
 	adj = (int *)malloc(6 * mt * sizeof(int));
-	if ((m->c == NULL) || (uv == NULL) || (pan == NULL) || (area == NULL) || (adj == NULL)) goto nomem;
+	if ((m->c == NULL) || (pan == NULL) || (area == NULL) || (adj == NULL)) goto nomem;
 	for (int o = 0, n0 = 0; o < nb; o++) {
 		const pmesh_t *e = &g[o];
 		const int f0 = m->nf;
@@ -250,6 +250,7 @@ int satv_setup(peec_t *p, FILE *fp_log)
 				if (q == NULL) continue;
 				q->body = o;
 				q->vol = 0.5 * a2 * dz;
+				q->dz = dz;
 				q->f[3] = f0 + (ne * nl) + (l * e->nt) + k;
 				q->f[4] = q->f[3] + e->nt;
 				for (int c = 0; c < 3; c++) q->cen[c] = c0[c] + (xc[0] * m->ax[o][0][c]) + (xc[1] * m->ax[o][1][c]) + ((l + 0.5) * dz * m->ax[o][2][c]);
@@ -257,7 +258,7 @@ int satv_setup(peec_t *p, FILE *fp_log)
 					const int t1 = (t + 1) % 3, f = f0 + (l * ne) + id[(3 * k) + t];
 					const double du = x[t1][0] - x[t][0], dv = x[t1][1] - x[t][1];
 					for (int c = 0; c < 2; c++) {
-						uv[n0 + (l * e->nt) + k][t][c] = x[t][c] - xc[c];
+						q->u[t][c] = x[t][c] - xc[c];
 						r2 += (x[t][c] - xc[c]) * (x[t][c] - xc[c]);
 					}
 					q->f[t] = f;
@@ -339,7 +340,7 @@ int satv_setup(peec_t *p, FILE *fp_log)
 #endif
 	for (i = 0; i < m->nc; i++) {
 		const int o = m->c[i].body;
-		cell_load(p, &m->c[i], uv[i], m->ax[o], th[4 * o] / nl, rule, nr, &m->g[4 * i], 4 * m->nc);
+		cell_load(p, &m->c[i], m->ax[o], th[4 * o] / nl, rule, nr, &m->g[4 * i], 4 * m->nc);
 	}
 	printf("saturation cells = %d, faces = %d\n", m->nc, n);
 	fprintf(fp_log, "saturation cells = %d, faces = %d\n", m->nc, n);
@@ -356,7 +357,6 @@ done:
 	free(rule);
 	free(area);
 	free(yv);
-	free(uv);
 	return ret;
 }
 
@@ -680,35 +680,266 @@ int satv_ncell(const peec_t *p)
 	return p->vsf->nc;
 }
 
-void satv_state(const peec_t *p, const d_complex_t *cur, d_complex_t *x)
+/*
+平面波の荷重 g = ∫ w・H_inc dV [4 nc]。H_inc は要素の中で一様 (重心の値) とみなす (4 番目の関数の分は k h の 2 次で、0 とする)。
+遠方界 (satv_ff_add) も同じ近似なので、相反性と光学定理は離散化した式のまま成り立つ
+*/
+static void wave_load(const struct satv_t *m, const pw_wave_t *w, int nw, double kw, d_complex_t *g)
+{
+	for (int i = 0; i < m->nc; i++) {
+		const vcell_t *e = &m->c[i];
+		for (int k = 0; k < 4; k++) g[(4 * i) + k] = d_complex(0, 0);
+		for (int iw = 0; iw < nw; iw++) {
+			const double *r = w[iw].rh, *v = w[iw].ev;     // r = 波の来る向き。H = -r x E/η0
+			const double ph = kw * ((r[0] * e->cen[0]) + (r[1] * e->cen[1]) + (r[2] * e->cen[2]));
+			const d_complex_t f = d_rmul(e->vol / (MU0 * C0), d_mul(w[iw].e0, d_complex(cos(ph), sin(ph))));
+			for (int k = 0; k < 3; k++) {
+				const double *a = m->ax[e->body][k];
+				double t = 0;
+				for (int c = 0; c < 3; c++) t -= a[c] * ((r[(c + 1) % 3] * v[(c + 2) % 3]) - (r[(c + 2) % 3] * v[(c + 1) % 3]));
+				g[(4 * i) + k] = d_add(g[(4 * i) + k], d_rmul(t, f));
+			}
+		}
+	}
+}
+
+// b = Σ c F E g [nf] と、eg = c E g [4 nc]
+static void wave_flux(const struct satv_t *m, const d_complex_t *g, d_complex_t *eg, d_complex_t *b)
+{
+	for (int k = 0; k < m->nf; k++) b[k] = d_complex(0, 0);
+	for (int i = 0; i < m->nc; i++) {
+		const vcell_t *e = &m->c[i];
+		for (int k = 0; k < 4; k++) {
+			d_complex_t t = d_complex(0, 0);
+			for (int l = 0; l < 4; l++) t = d_add(t, d_rmul(e->ex[k][l], g[(4 * i) + l]));
+			eg[(4 * i) + k] = d_mul(m->cb[e->body], t);
+			for (int q = 0; q < 5; q++) b[e->f[q]] = d_add(b[e->f[q]], d_rmul(e->fl[q][k], eg[(4 * i) + k]));
+		}
+	}
+}
+
+// 平面波が芯を磁化して枝に作る起電力を、右辺 b [nseg] に足す (satv_freq() の後で呼ぶ)。0 = 正常
+int satv_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b)
 {
 	const struct satv_t *m = p->vsf;
+	const int nc = m->nc, n = m->nf;
+	d_complex_t *g = (d_complex_t *)malloc(((size_t)8 * nc + n) * sizeof(d_complex_t));
+	if (g == NULL) return 1;
+	d_complex_t *eg = &g[4 * nc], *bw = &g[8 * nc];
+	wave_load(m, w, nw, kw, g);
+	wave_flux(m, g, eg, bw);
+	for (int j = 0; j < p->nseg; j++) {
+		const double *gj = &m->g[(size_t)j * 4 * nc];
+		const d_complex_t *y = &m->y[(size_t)j * n];
+		d_complex_t s = d_complex(0, 0);
+		for (int k = 0; k < 4 * nc; k++) s = d_add(s, d_rmul(gj[k], eg[k]));
+		for (int k = 0; k < n; k++) s = d_sub(s, d_mul(y[k], bw[k]));
+		b[j] = d_add(b[j], d_mul(d_complex(0, 2 * PI * f * MU0), s));
+	}
+	free(g);
+	return 0;
+}
+
+// 枝の電流 cur (と、nw > 0 なら平面波) による要素ごとの状態 x [SATV_NST nc] : B/μ0 (全体の座標、重心の値) [3]、H の係数 [4]、
+// 磁化の 4 番目の係数 [1]。satv_freq() の後で呼ぶ。0 = 正常
+int satv_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int nw, double kw, d_complex_t *x)
+{
+	const struct satv_t *m = p->vsf;
+	const int nc = m->nc, n = m->nf;
+	d_complex_t *gw = NULL, *bw = NULL;
 	int i;
+	if (nw > 0) {
+		gw = (d_complex_t *)malloc(((size_t)8 * nc + n) * sizeof(d_complex_t));
+		double *re = (double *)malloc((size_t)2 * n * sizeof(double));
+		if ((gw == NULL) || (re == NULL)) {
+			free(gw);
+			free(re);
+			return 1;
+		}
+		bw = &gw[8 * nc];
+		wave_load(m, w, nw, kw, gw);
+		wave_flux(m, gw, &gw[4 * nc], bw);
+		// 面の磁位 : bw <- A^-1 bw
+		if (m->ca != NULL) lu_solve(n, m->ca, m->piv, bw);
+		else {
+			for (int k = 0; k < n; k++) {
+				re[k] = bw[k].r;
+				re[n + k] = bw[k].i;
+			}
+			for (int c = 0; c < 2; c++) {
+				dfsub(n, m->a, &re[c * n]);
+				bsub(n, m->a, &re[c * n]);
+			}
+			for (int k = 0; k < n; k++) bw[k] = d_complex(re[k], re[n + k]);
+		}
+		free(re);
+	}
 #ifdef _OPENMP
 #pragma omp parallel for
 #endif
-	for (i = 0; i < m->nc; i++) {
+	for (i = 0; i < nc; i++) {
 		const vcell_t *e = &m->c[i];
-		d_complex_t *o = &x[7 * i], *h = &o[3], b[3];
-		for (int k = 0; k < 7; k++) o[k] = d_complex(0, 0);
+		d_complex_t *o = &x[SATV_NST * i], *h = &o[3], b[3];
+		for (int k = 0; k < SATV_NST; k++) o[k] = d_complex(0, 0);
 		for (int j = 0; j < p->nseg; j++) {
-			const d_complex_t *y = &m->y[(size_t)j * m->nf];
+			const d_complex_t *y = &m->y[(size_t)j * n];
 			for (int k = 0; k < 4; k++) {
-				d_complex_t t = d_complex(m->g[(((size_t)j * m->nc) + i) * 4 + k], 0);
+				d_complex_t t = d_complex(m->g[(((size_t)j * nc) + i) * 4 + k], 0);
 				for (int q = 0; q < 5; q++) t = d_sub(t, d_rmul(e->fl[q][k], y[e->f[q]]));
 				h[k] = d_add(h[k], d_mul(cur[j], d_rmul(1 / e->n[k], t)));
 			}
 		}
-		// B/μ0 = h + c E N h
-		for (int k = 0; k < 3; k++) {
+		for (int k = 0; (gw != NULL) && (k < 4); k++) {
+			d_complex_t t = gw[(4 * i) + k];
+			for (int q = 0; q < 5; q++) t = d_sub(t, d_rmul(e->fl[q][k], bw[e->f[q]]));
+			h[k] = d_add(h[k], d_rmul(1 / e->n[k], t));
+		}
+		// 磁化 = c E N h、B/μ0 = h + 磁化
+		for (int k = 0; k < 4; k++) {
 			d_complex_t t = d_complex(0, 0);
 			for (int l = 0; l < 4; l++) t = d_add(t, d_rmul(e->ex[k][l] * e->n[l], h[l]));
-			b[k] = d_add(h[k], d_mul(m->cb[e->body], t));
+			t = d_mul(m->cb[e->body], t);
+			if (k < 3) b[k] = d_add(h[k], t);
+			else o[7] = t;
 		}
 		for (int c = 0; c < 3; c++) {
 			for (int k = 0; k < 3; k++) o[c] = d_add(o[c], d_rmul(m->ax[e->body][k][c], b[k]));
 		}
 	}
+	free(gw);
+	return 0;
+}
+
+// 要素 i の磁化の係数 [4] (局所の軸)
+static void cell_mag(const struct satv_t *m, int i, const d_complex_t *x, d_complex_t *mg)
+{
+	const vcell_t *e = &m->c[i];
+	const d_complex_t *o = &x[SATV_NST * i];
+	for (int k = 0; k < 3; k++) {
+		const double *a = m->ax[e->body][k];
+		mg[k] = d_sub(d_add(d_rmul(a[0], o[0]), d_add(d_rmul(a[1], o[1]), d_rmul(a[2], o[2]))), o[3 + k]);
+	}
+	mg[3] = o[7];
+}
+
+// 遠方界の放射ベクトル nv に磁化の分を足す : ∮ (M x n) ψ dS = jk ∫ ψ M dV x r^、ψ = exp(jk r^・x)
+void satv_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double rh[3], d_complex_t nv[3])
+{
+	const struct satv_t *m = p->vsf;
+	for (int i = 0; i < m->nc; i++) {
+		const vcell_t *e = &m->c[i];
+		d_complex_t mg[4];
+		cell_mag(m, i, x, mg);
+		for (int im = 0; im <= gp_nimg(p); im++) {
+			double y[3] = {e->cen[0], e->cen[1], e->cen[2]}, mr[3] = {0, 0, 0}, mi[3] = {0, 0, 0};
+			for (int c = 0; c < 3; c++) {
+				for (int k = 0; k < 3; k++) {
+					mr[c] += m->ax[e->body][k][c] * mg[k].r;
+					mi[c] += m->ax[e->body][k][c] * mg[k].i;
+				}
+			}
+			// 磁化の鏡像は写しただけの向き (軸性ベクトルなので、電流と違って符号が付かない)
+			if (im > 0) {
+				gp_pt(p, im, y);
+				gp_vec(p, im, mr);
+				gp_vec(p, im, mi);
+			}
+			const double ph = kw * ((rh[0] * y[0]) + (rh[1] * y[1]) + (rh[2] * y[2]));
+			const d_complex_t v = d_rmul(kw * e->vol * ((im > 0) ? fabs(gp_sign(p, im)) : 1), d_complex(-sin(ph), cos(ph)));
+			for (int c = 0; c < 3; c++) {
+				const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+				nv[c] = d_add(nv[c], d_mul(v, d_complex((mr[c1] * rh[c2]) - (mr[c2] * rh[c1]), (mi[c1] * rh[c2]) - (mi[c2] * rh[c1]))));
+			}
+		}
+	}
+}
+
+/*
+点 pt の近傍界 (準静的) に磁化の分を足す : H は面の磁荷 M・n (面ごとに一定)、E は A = μ0/4π ∮ (M x n)/R dS。
+発散も回転も無い磁化なので、要素ごとに面の積分だけで済む。M x n の変化の分 (4 番目の関数) だけ 7 点の求積
+*/
+void satv_nf_add(const peec_t *p, const d_complex_t *x, double omega, const double *pt, d_complex_t *ev, d_complex_t *hv)
+{
+	// 面 (側面 3、下、上) の頂点 : 断面の頂点 + 3 x 層
+	static const int fv[5][4] = {{0, 1, 4, 3}, {1, 2, 5, 4}, {2, 0, 3, 5}, {0, 1, 2, -1}, {3, 4, 5, -1}};
+	const struct satv_t *m = p->vsf;
+	double rule[MS_NQ][4];
+	const int nq = tri_quad(2, rule);
+	d_complex_t a[3] = {{0, 0}, {0, 0}, {0, 0}};
+	for (int i = 0; i < m->nc; i++) {
+		const vcell_t *e = &m->c[i];
+		const double (*ax)[3] = (const double (*)[3])m->ax[e->body];
+		double vl[6][3];
+		d_complex_t mg[4];
+		cell_mag(m, i, x, mg);
+		for (int k = 0; k < 6; k++) {
+			vl[k][0] = e->u[k % 3][0];
+			vl[k][1] = e->u[k % 3][1];
+			vl[k][2] = ((k < 3) ? -0.5 : 0.5) * e->dz;
+		}
+		for (int q = 0; q < 5; q++) {
+			const double an = sqrt((e->fl[q][0] * e->fl[q][0]) + (e->fl[q][1] * e->fl[q][1]) + (e->fl[q][2] * e->fl[q][2]));
+			const double n[3] = {e->fl[q][0] / an, e->fl[q][1] / an, e->fl[q][2] / an};
+			d_complex_t s = d_complex(0, 0);
+			for (int k = 0; k < 4; k++) s = d_add(s, d_rmul(e->fl[q][k] / an, mg[k]));
+			for (int t = 0; t < ((q < 3) ? 2 : 1); t++) {
+				const double *w[3] = {vl[fv[q][0]], vl[fv[q][1 + t]], vl[fv[q][2 + t]]};
+				double yc[3], wa[3], wb[3], ar = 0;
+				for (int c = 0; c < 3; c++) {
+					yc[c] = (w[0][c] + w[1][c] + w[2][c]) / 3;
+					wa[c] = w[1][c] - w[0][c];
+					wb[c] = w[2][c] - w[0][c];
+				}
+				for (int c = 0; c < 3; c++) ar += n[c] * ((wa[(c + 1) % 3] * wb[(c + 2) % 3]) - (wa[(c + 2) % 3] * wb[(c + 1) % 3]));
+				ar = 0.5 * fabs(ar);
+				for (int im = 0; im <= gp_nimg(p); im++) {
+					const double sg = (im > 0) ? gp_sign(p, im) : 1;
+					double g[3][3], h[3] = {0, 0, 0}, u[3] = {0, 0, 0};
+					for (int k = 0; k < 3; k++) {
+						for (int c = 0; c < 3; c++) g[k][c] = e->cen[c] + (w[k][0] * ax[0][c]) + (w[k][1] * ax[1][c]) + (w[k][2] * ax[2][c]);
+						if (im > 0) gp_pt(p, im, g[k]);
+					}
+					// 三角形の中心での M の値の分は閉形式、残り (1 次式) は求積。u = ∫ w4/R dS (局所の軸)
+					const double v0 = tri_field(g[0], g[1], g[2], pt, 1, h);
+					u[0] = v0 * yc[0];
+					u[1] = v0 * yc[1];
+					u[2] = -2 * v0 * yc[2];
+					for (int l = 0; l < nq; l++) {
+						double y[3], d2 = 0;
+						for (int c = 0; c < 3; c++) {
+							const double d = pt[c] - ((rule[l][0] * g[0][c]) + (rule[l][1] * g[1][c]) + (rule[l][2] * g[2][c]));
+							d2 += d * d;
+							y[c] = (rule[l][0] * w[0][c]) + (rule[l][1] * w[1][c]) + (rule[l][2] * w[2][c]) - yc[c];
+						}
+						if (d2 <= 0) continue;
+						const double r = ar * rule[l][3] / sqrt(d2);
+						u[0] += r * y[0];
+						u[1] += r * y[1];
+						u[2] -= 2 * r * y[2];
+					}
+					for (int c = 0; c < 3; c++) hv[c] = d_add(hv[c], d_rmul(fabs(sg) * h[c] / (4 * PI), s));
+					// M x n
+					d_complex_t mi[3];
+					double kr[3] = {0, 0, 0}, ki[3] = {0, 0, 0};
+					for (int c = 0; c < 3; c++) mi[c] = d_add(d_rmul(v0, mg[c]), d_rmul(u[c], mg[3]));
+					for (int c = 0; c < 3; c++) {
+						const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+						const d_complex_t k = d_sub(d_rmul(n[c2], mi[c1]), d_rmul(n[c1], mi[c2]));
+						for (int b = 0; b < 3; b++) {
+							kr[b] += ax[c][b] * k.r;
+							ki[b] += ax[c][b] * k.i;
+						}
+					}
+					if (im > 0) {
+						gp_vec(p, im, kr);
+						gp_vec(p, im, ki);
+					}
+					for (int c = 0; c < 3; c++) a[c] = d_add(a[c], d_rmul(sg, d_complex(kr[c], ki[c])));
+				}
+			}
+		}
+	}
+	for (int c = 0; c < 3; c++) ev[c] = d_add(ev[c], d_mul(d_complex(0, -omega * MU0 / (4 * PI)), a[c]));
 }
 
 // 要素 k の番号と中心・体積 q [4]、物体の番号を返す
@@ -730,7 +961,7 @@ double satv_hdc(const peec_t *p, int k)
 double satv_loss(const peec_t *p, int k, double f, const d_complex_t *x)
 {
 	const vcell_t *e = &p->vsf->c[k];
-	const d_complex_t *h = &x[(7 * k) + 3];
+	const d_complex_t *h = &x[(SATV_NST * k) + 3];
 	double s = 0;
 	for (int i = 0; i < 4; i++) {
 		for (int j = 0; j < 4; j++) s += e->n[i] * e->ex[i][j] * e->n[j] * ((h[i].r * h[j].r) + (h[i].i * h[j].i));

@@ -7072,13 +7072,13 @@ for n in 1 4; do
 	for f in zin sat core; do cp "$WORK/$f.csv" "$WORK/sc_$f$n.csv"; done
 done
 for f in zin sat core; do cmp -s "$WORK/sc_${f}1.csv" "$WORK/sc_${f}4.csv" || scbad=1; done
-for v in 's/^satcells = .*/satcells = 0/' 's/^satcells = .*/satcells = 65/' 's/^satcells = .*/satcells = 2 2/' '/^dcbias/d; /^bsat/d; /^bhcurve/d' 's/^corefield.*/planewave = 90 0 1 1/' 's/^corefield.*/nearfield = 0 0 0.1  0 0 0.1  0 0 0/' 's/^corefield.*/farfield = 10 10/' 's/^corefield.*/mball = 0.1 0 0 0.01 2 100/' 's/^satcells = .*/satcells = 64/'; do
+for v in 's/^satcells = .*/satcells = 0/' 's/^satcells = .*/satcells = 65/' 's/^satcells = .*/satcells = 2 2/' '/^dcbias/d; /^bsat/d; /^bhcurve/d' 's/^corefield.*/mball = 0.1 0 0 0.01 2 100/' 's/^satcells = .*/satcells = 64/'; do
 	sed "$v" "$WORK/sc_e.peec" > "$MR"
 	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && scbad=1
 	grep -q 'satcells' "$WORK/cf.out" || scbad=1
 done
 if [ "$scbad" = 0 ]; then
-	printf "%-24s -> OK (-n 1 = -n 4, 9 invalid inputs rejected)\n" "satcells threads/guard"
+	printf "%-24s -> OK (-n 1 = -n 4, 6 invalid inputs rejected)\n" "satcells threads/guard"
 else
 	printf "%-24s -> NG\n" "satcells threads/guard" >&2
 	status=1
@@ -7201,6 +7201,86 @@ if [ "$dlbad" = 0 ]; then
 	printf "%-24s -> OK (other columns unchanged, -n 1 = -n 4, 12 invalid inputs rejected)\n" "dcloss guard"
 else
 	printf "%-24s -> NG\n" "dcloss guard" >&2
+	status=1
+fi
+# (32) 場所ごとに飽和した芯のまわりの場 (satfield.peec)
+#      直流が小さい極限 : 表面だけで解く実装との、芯による増分の差。棒 (μr = 20、損失あり) と環、地板の有無
+sfg='mrod = 0.05 0.02 -0.006  0.053 0.022 0.004  0.02 0.01  2 12 2  200 20'
+for c in "s/200 20\$/20 0.1/" "s/200 20\$/20 0.1/; s/^port/groundplane = -0.05\nport/" "s/^mrod.*/$sfg/; s/200 20\$/20 0.1/"; do
+	sed "$c; s/^dcbias = .*/dcbias = 1 1e-6/; s/^farfield = .*/farfield = 6 8/" "$SRC/satfield.peec" > "$WORK/sf_1.peec"
+	sed '/^satcells/d; /^dcbias/d; /^bsat/d; s/  2 12 2  /  6 24 4  /' "$WORK/sf_1.peec" > "$WORK/sf_2.peec"
+	sed '/^mrod/d' "$WORK/sf_2.peec" > "$WORK/sf_0.peec"
+	for k in 0 1 2; do
+		cp "$WORK/sf_$k.peec" "$MR"
+		run mb.peec
+		for f in near nearpw far farpw pw; do tr -d '\r' < "$WORK/$f.csv" | sed "1d; s/^/$k,$f,/"; done
+	done
+done | awk -F, '
+	function put(id, x, i) {v[$1, id, i] = x + 0; if (i > nv[id]) nv[id] = i}
+	function done1(id,   i, a, b, s, t) {s = 0; t = 0;
+		for (i = 1; i <= nv[id]; i++) {a = v[1, id, i] - v[0, id, i]; b = v[2, id, i] - v[0, id, i]; s += (a - b) ^ 2; t += b ^ 2}
+		printf "%.4e case%d %s |d|=%.4e\n", sqrt(s / t), nc, id, sqrt(t)}
+	($1 == 0) && (last != 0) {for (k in nv) done1(k); split("", nv); split("", v); nr = 0; nc++}
+	{last = $1 + 0; if ($2 != pf || $1 != pk) nr = 0; pf = $2; pk = $1; nr++}
+	$2 ~ /^near/ {for (i = 0; i < 6; i++) {put($2 "E", $(7 + i), (6 * nr) + i - 5); put($2 "H", $(13 + i), (6 * nr) + i - 5)}}
+	$2 ~ /^far/ {for (i = 0; i < 4; i++) put($2, $(6 + i), (4 * nr) + i - 3)}
+	$2 == "pw" {put("Voc", $5, 1); put("Voc", $6, 2)}
+	BEGIN {last = 0; nc = 1}
+	END {for (k in nv) done1(k)}' | mbchk "satcells field vs surface" 4e-2 21 || status=1
+#      飽和した状態で rot E = -jω μ0 H (中心差分)
+for c in 's/a/a/' "s/^mrod.*/$sfg/; s/0.03 0.01 0.03/0.02 0.0215 0.012/g; s/0 0.0215 0.005/0.07 0.03 0.012/g" 's/^port/groundplane = -0.05\nport/'; do
+	sed "$c; /^farfield/d; /^planewave/d" "$SRC/satfield.peec" |
+		awk '$1 != "nearfield" {print; next} {for (a = 0; a < 7; a++) {for (i = 0; i < 3; i++) x[i] = $(3 + i) + ((int(a / 2) == i) && (a < 6) ? ((a % 2) ? -2e-5 : 2e-5) : 0);
+			printf "nearfield = %.9g %.9g %.9g %.9g %.9g %.9g 0 0 0\n", x[0], x[1], x[2], x[0], x[1], x[2]}}' > "$MR"
+	run mb.peec
+	tr -d '\r' < "$WORK/near.csv" | sed 1d
+done | awk -F, '{a = (NR - 1) % 7; for (i = 0; i < 6; i++) {e[a, i] = $(5 + i) + 0; h[i] = $(11 + i) + 0}}
+	a == 6 {w = 3e6 * 8 * atan2(1, 1) * 16e-7 * atan2(1, 1); s = 0; t = 0;
+		for (c = 0; c < 3; c++) {i = (c + 1) % 3; j = (c + 2) % 3;
+			for (q = 0; q < 2; q++) {
+				r = (e[2 * i, (2 * j) + q] - e[(2 * i) + 1, (2 * j) + q] - e[2 * j, (2 * i) + q] + e[(2 * j) + 1, (2 * i) + q]) / 4e-5;
+				x = (q == 0) ? w * h[(2 * c) + 1] : -w * h[2 * c];
+				s += (r - x) ^ 2; t += x ^ 2}}
+		printf "%.4e |curl E|=%.4e V/m2\n", sqrt(s / t), sqrt(t)}' | mbchk "satcells field curl E" 1e-4 6 || status=1
+#      枝に沿った線積分 -∫ΔE・dl = 1 A の端子電圧の増分 (Gauss の 2 点)
+sed '/^farfield/d; /^planewave/d; /^nearfield/d' "$SRC/satfield.peec" |
+	awk '/^port/ {n = sqrt(1.05); a[0] = 0.2 / n; a[1] = 0.1 / n; a[2] = 1 / n; for (k = 0; k < 3; k++) {c[k] = 0.03 * a[0] * a[k]; u[k] = ((k == 0) ? 0.03 : 0) - c[k]}
+			for (i = 0; i <= 24; i++) {t = 8 * atan2(1, 1) * 0.9998 * i / 24;
+				for (k = 0; k < 3; k++) {p = (k + 1) % 3; q = (k + 2) % 3; x[i, k] = c[k] + (u[k] * cos(t)) + (((a[p] * u[q]) - (a[q] * u[p])) * sin(t))}}
+			for (i = 0; i < 24; i++) for (s = -1; s <= 1; s += 2) {g = 0.5 * (1 + (s / sqrt(3))); l = "";
+				for (k = 0; k < 3; k++) l = l sprintf(" %.12g", ((1 - g) * x[i, k]) + (g * x[i + 1, k]));
+				print "nearfield =" l l " 0 0 0"}}
+		{print}' > "$WORK/sf_1.peec"
+sed '/^satcells/d; /^dcbias/d; /^bsat/d; /^mrod/d' "$WORK/sf_1.peec" > "$WORK/sf_0.peec"
+for k in 0 1; do
+	cp "$WORK/sf_$k.peec" "$MR"
+	run mb.peec
+	{ sed 1d "$csv"; sed 1d "$WORK/near.csv"; } | tr -d '\r' > "$WORK/sf_n$k.csv"
+done
+paste -d, "$WORK/sf_n0.csv" "$WORK/sf_n1.csv" | awk -F, '
+	NR == 1 {zr = $10 - $3; zi = $11 - $4; next}
+	{j = int(NR / 2); for (k = 0; k < 3; k++) {x[NR % 2, k] = $(2 + k); r[NR % 2, k] = $(23 + k + k) - $(5 + k + k); m[NR % 2, k] = $(24 + k + k) - $(6 + k + k)}}
+	NR % 2 {for (k = 0; k < 3; k++) {l = (x[1, k] - x[0, k]) * sqrt(3) / 2; sr -= l * (r[0, k] + r[1, k]); si -= l * (m[0, k] + m[1, k])}}
+	END {printf "%.4e dZ=%.6e%+.6ej\n", sqrt(((sr - zr) ^ 2) + ((si - zi) ^ 2)) / sqrt((zr ^ 2) + (zi ^ 2)), sr, si}' | mbchk "satcells field EMF" 5e-4 1 || status=1
+#      相反性 : 平面波の開放電圧と、遠方界の E
+for c in 's/a/a/' "s/^mrod.*/$sfg/" 's/^port/groundplane = -0.05\nport/'; do
+	sed "$c; /^nearfield/d; s/^frequency = .*/frequency = 3e6 3e9 1/" "$SRC/satfield.peec" > "$MR"
+	run mb.peec
+	{ tr -d '\r' < "$WORK/pw.csv" | awk -F, 'NR > 1 {print "V", $2, $3, $4}'; tr -d '\r' < "$WORK/far.csv" | awk -F, '($2 == 50) && ($3 == 20) {print "F", $1, $4, $5}'; } |
+		awk '$1 == "V" {k = $2 + 0; vr[k] = $3; vi[k] = $4}
+		$1 == "F" {k = $2 + 0; s = 1e-7 * 8 * atan2(1, 1) * k; er = $4 / s; ei = -$3 / s; printf "%.4e f=%g Voc=%.6e%+.6ej\n", sqrt(((vr[k] - er) ^ 2) + ((vi[k] - ei) ^ 2)) / sqrt((er * er) + (ei * ei)), k, vr[k], vi[k]}'
+done | mbchk "satcells reciprocity" 1e-7 6 || status=1
+sfbad=0
+cp "$SRC/satfield.peec" "$MR"
+for n in 1 4; do
+	(cd "$WORK" && "$PEEC" -n $n mb.peec > /dev/null) || sfbad=1
+	for f in zin near nearpw far farpw pw; do cp "$WORK/$f.csv" "$WORK/sf_$f$n.csv"; done
+done
+for f in zin near nearpw far farpw pw; do cmp -s "$WORK/sf_${f}1.csv" "$WORK/sf_${f}4.csv" || sfbad=1; done
+if [ "$sfbad" = 0 ]; then
+	printf "%-24s -> OK (near / nearpw / far / farpw / pw : -n 1 = -n 4)\n" "satcells field threads"
+else
+	printf "%-24s -> NG\n" "satcells field threads" >&2
 	status=1
 fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない

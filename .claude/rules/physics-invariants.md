@@ -1095,6 +1095,10 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   要素の中の H は発散の無い 4 関数 (一定 3 個と (x, y, −2z))、未知数は面の磁位。節点の磁位にすると、線の界との差が χ 倍に拡大される。
   損失は要素の 4 係数の 2 次形式で求める (平均の B からでは、端子抵抗の増分と合わない)。鏡像の線の界には電流の符号 (`gp_sign`) を掛ける。
   番人は `satcells closed form` / `satcells vs vie_core` / `satcells energy/image` / `satcells threads/guard`。
+- **`satcells` の芯のまわりの場は、要素ごとの磁化 M (4 係数) の、面の磁荷 M・n (H) と表面電流 M × n (E) から求める** : 4 番目の関数 (x, y, −2z) も回転・発散が無いので体積の項は無いが、
+  M × n が面の上で一様でない分を落とすと E が狂う (線に沿った −∫ΔE・dl が ΔZ と合わなくなる)。平面波の荷重 g = ∫w・H_inc dV と遠方界 ∫ψM dV は、どちらも「位相は要素の重心の値」の
+  同じ近似にする (片方だけ細かくすると相反性が崩れる)。鏡像では、磁荷と磁化には符号を掛けず (|`gp_sign`| = 重みだけ)、電流 M × n にだけ `gp_sign` を掛ける。
+  番人は `satcells field vs surface` / `satcells field curl E` / `satcells field EMF` / `satcells reciprocity` / `satcells field threads`。
 
 **番人**: `mball two, one dispersive` / `mball dispersion (series)` / `ferrite cores (exact)` / `ferrite table (exact)` / `mrod two solvers` / `mrod passive (mu' < 0)` /
 `mball loops (series)` / `mball loss (series)` / `mball two bodies` / `mrod solid (Bessel)` / `mrod toroid (exact)` /
