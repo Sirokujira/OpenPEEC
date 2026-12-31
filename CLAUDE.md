@@ -9,7 +9,7 @@ OpenFDTD の姉妹プロジェクトで、ビルド規約・移植性規則を�
 導体は丸線 (`wire`) / 角線 (`bar`) (どちらも断面分割で表皮・近接効果) / 面導体 (`plate` = 矩形、
 `quad` = 凸四辺形、`disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開。いずれも厚み方向の層分割可)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。ほかに無限 PEC 地板 (`groundplane`、
 鏡像法)、誘電体ブリック (`dielectric`、Ruehli の過剰容量)、曲面の誘電体 (`dball` / `drod`、表面の束縛電荷、準静的)、
-線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形・窓の閉じた芯、一定の複素透磁率か Debye / Lorentz 分散か表、準静的。芯の中の B と損失は `corefield` → `core.csv`、Steinmetz の式は `steinmetz`、正弦波でない電流は `corewave`、直流重畳による飽和は `dcbias` + `bsat` / `bhcurve`、μ は物体ごとに 1 つ、`satcells` で場所ごと → `sat.csv`、電流を振った L-I 曲線は `dcsweep` → `li.csv`)、
+線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形・窓の閉じた芯、一定の複素透磁率か Debye / Lorentz 分散か表、準静的。芯の中の B と損失は `corefield` → `core.csv`、Steinmetz の式は `steinmetz`、正弦波でない電流は `corewave`、直流重畳による飽和は `dcbias` + `bsat` / `bhcurve`、μ は物体ごとに 1 つ、`satcells` で場所ごと → `sat.csv`、電流を振った L-I 曲線は `dcsweep` → `li.csv`、直流による損失の倍率は `dcloss`)、
 遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`、`excitation` で多ポートの重み付き励振)、近傍界後処理 (`nearfield` →
 `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射 (`planewave` → `pw.csv`、
 EMC イミュニティ)、過渡応答 (`transient` → `tran.csv`、掃引の逆 FFT)、
@@ -26,7 +26,7 @@ S / Y / Z の有理モデルの受動性を全周波数で検査し、受動化�
 平面波の誘起端子電圧も当てはめられる (`vectfit = N V`)。
 逆に Touchstone ファイル (1.1 / 2.0) の S / Y / Z / H / G パラメータ (混合モードも可) を N ポートの素子として読める (`sparam`)。
 `capacitance` / `skineffect` / `retardation` / `groundplane` / `farfield` /
-`nearfield` / `corefield` / `steinmetz` / `corewave` / `dcbias` / `satcells` / `dcsweep` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` / `vftran` は既定で無効 (キー省略時は従来動作と
+`nearfield` / `corefield` / `steinmetz` / `corewave` / `dcbias` / `satcells` / `dcsweep` / `dcloss` / `planewave` / `transient` / `basis` / `spice` / `touchstone = 2` / `passivity` / `vectfit` / `vfspice` / `vfpassive` / `vftran` は既定で無効 (キー省略時は従来動作と
 完全一致)。
 
 CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本体は

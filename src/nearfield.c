@@ -807,7 +807,7 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 		ret = 1;
 		goto done;
 	}
-	fprintf(fp, "frequency[Hz],body,x[m],y[m],z[m],dV[m^3],Bx_real[T],Bx_imag[T],By_real[T],By_imag[T],Bz_real[T],Bz_imag[T],absB[T],loss[W/m^3]%s%s\n", (p->nstm > 0) ? ",peakB[T],steinmetz[W/m^3]" : "", (nw > 0) ? ",Bpp[T],igse[W/m^3]" : "");
+	fprintf(fp, "frequency[Hz],body,x[m],y[m],z[m],dV[m^3],Bx_real[T],Bx_imag[T],By_real[T],By_imag[T],Bz_real[T],Bz_imag[T],absB[T],loss[W/m^3]%s%s%s\n", (p->nstm > 0) ? ",peakB[T],steinmetz[W/m^3]" : "", (nw > 0) ? ",Bpp[T],igse[W/m^3]" : "", (p->ndcl > 0) ? ",absHdc[A/m],dcfactor" : "");
 	fprintf(fp_log, "=== flux density and loss in the magnetic bodies (%s) ===\n", (p->nexc > 0) ? "excitation" : "1 A into port #1");
 	fprintf(fp_log, "%14s %5s %8s %13s %13s %13s %13s%s%s\n", "frequency[Hz]", "body", "points", "volume[m^3]", "max|B|[T]", "rms|B|[T]", "loss[W]", (p->nstm > 0) ? "  steinmetz[W]" : "", (nw > 0) ? "       iGSE[W]" : "");
 
@@ -840,9 +840,18 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 			for (int k = 0; k < p->nstm; k++) {
 				if ((p->stm[k].body == b + 1) || ((p->stm[k].body == 0) && (st == NULL))) st = &p->stm[k];
 			}
+			// 直流重畳による損失の倍率
+			const dcl_t *dl = NULL;
+			double hx = 0;
+			for (int k = 0; k < p->ndcl; k++) {
+				if ((p->dcl[k].body == b + 1) || ((p->dcl[k].body == 0) && (dl == NULL))) dl = &p->dcl[k];
+			}
 			const double ki = ((nw > 0) && (st != NULL)) ? igse_ki(st) : 0;
 			for (int k = first[b]; k < first[b + 1]; k++) {
 				const double *x = &q[4 * k];
+				const double hd = (p->vsf != NULL) ? satv_hdc(p, k) : p->mbody[b].hdc;
+				const double fd = (dl != NULL) ? dcl_factor(dl, hd) : 1;
+				hx = fmax(hx, hd);
 				double s = 0;
 				d_complex_t bb = d_complex(0, 0);     // B・B (共役なし)
 				fprintf(fp, "%.9e,%d,%.9e,%.9e,%.9e,%.9e", f, b + 1, x[0], x[1], x[2], x[3]);
@@ -857,7 +866,7 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 				if (p->nstm > 0) {
 					// 1 周期の |B(t)| の最大値 = 偏波の楕円の長半径 (直線なら sqrt(s)、円なら sqrt(s / 2))
 					const double pk = sqrt(0.5 * (s + d_abs(bb)));
-					const double ps = (st != NULL) ? st->k * pow(f, st->alpha) * pow(pk, st->beta) : 0;
+					const double ps = (st != NULL) ? fd * st->k * pow(f, st->alpha) * pow(pk, st->beta) : 0;
 					fprintf(fp, ",%.9e,%.9e", pk, ps);
 					ls += ps * x[3];
 				}
@@ -872,10 +881,11 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 						}
 					}
 					double bpp;
-					const double pg = igse_loss(st, ki, f, nt, tw, bw, work, &bpp);
+					const double pg = fd * igse_loss(st, ki, f, nt, tw, bw, work, &bpp);
 					fprintf(fp, ",%.9e,%.9e", bpp, pg);
 					lg += pg * x[3];
 				}
+				if (p->ndcl > 0) fprintf(fp, ",%.9e,%.9e", hd, fd);
 				fprintf(fp, "\n");
 				vol += x[3];
 				b2 += s * x[3];
@@ -890,6 +900,12 @@ int output_core(const peec_t *p, const char *fn, FILE *fp_log)
 				else fprintf(fp_log, " %13s", "-");
 			}
 			fprintf(fp_log, "\n");
+			if ((ifreq == 0) && (dl != NULL) && (hx > dl->h[dl->n] * (1 + 1e-9))) {
+				char str[256];
+				snprintf(str, sizeof(str), "*** warning : body %d : the DC field (%.4g A/m) is beyond the last point of dcloss (%.4g A/m); the last factor is used", b + 1, hx, dl->h[dl->n]);
+				printf("%s\n", str);
+				fprintf(fp_log, "%s\n", str);
+			}
 		}
 	}
 	fflush(fp_log);

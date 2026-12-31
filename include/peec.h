@@ -76,6 +76,9 @@ typedef struct {int body; double k, alpha, beta;} stm_t;
 // 芯の損失の電流の波形 (corewave = ポート番号 t1 i1 t2 i2 ...) : 1 周期の折れ線。t は周期に対する割合 (0 以上 1 未満、昇順)、i は [A]。port は 0 始まり
 #define CW_MAX 48
 typedef struct {int port, n; double t[CW_MAX], i[CW_MAX];} cwave_t;
+// 直流重畳による芯の損失の倍率 (dcloss = 物体番号 H1 F1 H2 F2 ...) : 直流の |H| [A/m] (昇順) と steinmetz / iGSE の損失に掛ける比。
+// 節点 0 = (0, 1)、1 .. n。body は 1 始まり、0 = 全部の物体
+typedef struct {int body, n; double h[CW_MAX + 1], f[CW_MAX + 1];} dcl_t;
 // 磁性体の飽和 (sat.c) : bsat = Bs [物体番号] (n = 0、js [T]) か、bhcurve = 物体番号 H1 B1 ... (節点 0 = 原点、1 .. n。j = B - μ0 H)
 typedef struct {int body, n; double js, chi0, h[CW_MAX + 1], j[CW_MAX + 1], d[CW_MAX + 1];} satc_t;
 typedef struct {int port; double amp;} dcb_t;     // 直流重畳 (dcbias = ポート番号 電流[A])。port は 0 始まり
@@ -464,6 +467,8 @@ typedef struct {
 	stm_t  *stm;                  // [nstm] Steinmetz の係数
 	int    ncw;                   // corewave の行数 (0 で無効)
 	cwave_t *cw;                  // [ncw] 電流の波形
+	int    ndcl;                  // dcloss の行数 (0 で無効)
+	dcl_t  *dcl;                  // [ndcl] 直流による損失の倍率
 	int    ndc;                   // dcbias の行数 (0 で無効)
 	dcb_t  *dc;                   // [ndc] 直流の電流
 	int    satn;                  // satcells : 場所ごとの飽和の、厚さ方向の層の数 (0 = 物体ごとに 1 つの μ)
@@ -685,6 +690,7 @@ int    sat_setup(satc_t *c, double mur);
 int    sat_bias(peec_t *p, FILE *fp_log);
 int    sat_sweep(peec_t *p, FILE *fp_log);
 double sat_j(const satc_t *c, double h, double *dj);
+double dcl_factor(const dcl_t *c, double h);
 
 // satv.c
 int    satv_setup(peec_t *p, FILE *fp_log);
@@ -693,6 +699,7 @@ int    satv_freq(peec_t *p, double f);
 int    satv_ncell(const peec_t *p);
 void   satv_state(const peec_t *p, const d_complex_t *cur, d_complex_t *x);
 int    satv_cell(const peec_t *p, int k, double *q);
+double satv_hdc(const peec_t *p, int k);
 double satv_loss(const peec_t *p, int k, double f, const d_complex_t *x);
 void   satv_free(struct satv_t *m);
 

@@ -720,6 +720,12 @@ int satv_cell(const peec_t *p, int k, double *q)
 	return e->body;
 }
 
+// 要素 k の直流の |H| の実効値 [A/m]
+double satv_hdc(const peec_t *p, int k)
+{
+	return p->vsf->c[k].hr;
+}
+
 // 要素 k の磁気損失の密度 [W/m^3] : ω μ0 (-Im c)/2 h^H N E N h / 体積。x = 状態の先頭
 double satv_loss(const peec_t *p, int k, double f, const d_complex_t *x)
 {
