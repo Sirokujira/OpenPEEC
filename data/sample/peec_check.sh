@@ -7273,6 +7273,23 @@ for c in 's/a/a/' "s/^mrod.*/$sfg/; s/^dcbias = .*/dcbias = 1 30000/" 's/^port/g
 		awk '$1 == "V" {k = $2 + 0; vr[k] = $3; vi[k] = $4}
 		$1 == "F" {k = $2 + 0; s = 1e-7 * 8 * atan2(1, 1) * k; er = $4 / s; ei = -$3 / s; printf "%.4e f=%g Voc=%.6e%+.6ej\n", sqrt(((vr[k] - er) ^ 2) + ((vi[k] - ei) ^ 2)) / sqrt((er * er) + (ei * ei)), k, vr[k], vi[k]}'
 done | mbchk "satcells reciprocity" 1e-7 6 || status=1
+#      分散のある芯 (ferrite.peec に直流 1 μA と satcells) : ΔL(f) = Σ μ0 (μr(f) - 1) h ln(ro/ri)/2π。μ' > 0 (複素対称の分解) と μ' < 0 (LU) の両方
+sed 's/ 2 24 2  / 2 24 3  /; s/^port/bsat = 0.4 1\nbsat = 0.4 2\ndcbias = 1 1e-6\nsatcells = 1\nport/; s/^frequency = .*/frequency = 1e6 1.1e7 5/' "$SRC/ferrite.peec" > "$WORK/sf_1.peec"
+sed '/^mrod/d; /^bsat/d; /^dcbias/d; /^satcells/d' "$WORK/sf_1.peec" > "$WORK/sf_0.peec"
+for k in 0 1; do
+	cp "$WORK/sf_$k.peec" "$MR"
+	run mb.peec
+	sed 1d "$csv" | tr -d '\r' > "$WORK/sf_z$k.csv"
+done
+paste -d, "$WORK/sf_z0.csv" "$WORK/sf_z1.csv" | awk -F, '
+	{f = $2; w = 8 * atan2(1, 1) * f; f2 = 2.5e6; u = (f2 * f2) - (f * f); d = (u * u) + (f * f * 4e12);
+	a = (1500 * f2 * f2 * u / d) + (799 / (1 + ((f / 8e5) ^ 2))); b = -(1500 * f2 * f2 * f * 2e6 / d) - (799 * (f / 8e5) / (1 + ((f / 8e5) ^ 2)));
+	c = 4 + (90 / (1 + ((f / 2e7) ^ 2))) + (30 / (1 + ((f / 3e8) ^ 2))); e = -(90 * (f / 2e7) / (1 + ((f / 2e7) ^ 2))) - (30 * (f / 3e8) / (1 + ((f / 3e8) ^ 2)));
+	k1 = 2e-7 * 0.01 * log(2); k2 = 2e-7 * 0.006 * log(1.875); lr = (k1 * a) + (k2 * c); li = (k1 * b) + (k2 * e);
+	if (a + 1 < 0) neg = 1; else pos = 1;
+	xr = ($11 - $4) / w; xi = -($10 - $3) / w;
+	printf "%.4e f=%g mu1=%.4g L=%.5e%+.5ej\n", sqrt(((xr - lr) ^ 2) + ((xi - li) ^ 2)) / sqrt((lr * lr) + (li * li)), f, a + 1, xr, xi}
+	END {if (!neg || !pos) print "1 the sweep misses the resonance"}' | mbchk "satcells mu(f) (exact)" 2e-2 6 || status=1
 sfbad=0
 cp "$SRC/satfield.peec" "$MR"
 for n in 1 4; do

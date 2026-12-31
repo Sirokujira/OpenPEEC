@@ -715,7 +715,7 @@ double igse_loss(const stm_t *s, double ki, double f, int n, const double *t, co
 double cell_field(const seg_t *s, const peec_t *p, int im, const double *x, double *h);
 double tri_field(const double *y0, const double *y1, const double *y2, const double *x, double w, double *h);
 void branch_field(const seg_t *s, const peec_t *p, int im, const double *x, double *o);
-int  msurf_vmat(const peec_t *p, int n, const seg_t *pan, double *v);
+int  msurf_vmat(const peec_t *p, int n, const seg_t *pan, const int (*lay)[3], double *v);
 #define MS_NQ (7 * 16)                // 三角形の求積点の数の上限 (tri_quad)
 int  tri_quad(int lv, double (*q)[4]);
 double ddotn(int n, const double *a, const double *b);

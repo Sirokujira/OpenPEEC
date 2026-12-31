@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、562 判定)
+# 検証 (解析解・文献値との比較、563 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 562 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 563 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -505,6 +505,7 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     物体ごとに μ が変わるので、同じ材料でも 1 材料の三重対角の経路は使わない。(`dcbias closed form` / `dcbias coupled/guard`)
     `dcsweep` は動作点を変えるたびに `msurf_reset()` で Lp を作り直し、最後に `dcbias` の点へ戻す。(`dcsweep vs dcbias` / `dcsweep guard`)
     `satcells` (satv.c) は三角柱の要素の発散の無い 4 関数と面の磁位で解く。Newton 法の Hessian = 小信号の行列なので、χ のテンソル (沿う向き χi、直交 χs) を両方に使う。
+    面の行列 V は層の差だけで決まる組を写して使い回す (地板の鏡像の分は写さない)。複素の行列は、どの物体も Re c > 0 なら軸交換なしの複素対称分解、そうでなければ LU。
     まわりの場は面の磁荷 (H) と M × n (E)、遠方界は ∫ψM dV。平面波の荷重と遠方界は同じ「要素の中で位相は一定」の近似にそろえる (相反性)。磁化の鏡像には電流の符号を掛けない。
     (`satcells closed form` / `satcells vs vie_core` / `satcells energy/image` / `satcells field vs surface` / `satcells field EMF` / `satcells reciprocity`)
 

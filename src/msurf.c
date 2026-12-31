@@ -422,8 +422,13 @@ static double pair_single(const mpan_t *a, const mpan_t *s, int self, double (*c
 	return sum / (4 * PI);
 }
 
-// パネル pan [n] どうしの単層の Galerkin 積分 v [n x n] (鏡像を含む。対称にする)。0 = 正常
-int msurf_vmat(const peec_t *p, int n, const seg_t *pan, double *v)
+/*
+パネル pan [n] どうしの単層の Galerkin 積分 v [n x n] (鏡像を含む。対称にする)。0 = 正常
+
+lay [n x 3] = パネルの {物体, 層, 1 つ上の層の同じパネルまでの番号の差}。同じ物体の中では層の差だけで値が決まるので、
+低い方が 0 層目の組だけを積分し、残りはそれを写す。鏡像の分は層をずらすと変わるので、全部の組で求める
+*/
+int msurf_vmat(const peec_t *p, int n, const seg_t *pan, const int (*lay)[3], double *v)
 {
 	mpan_t *e = (mpan_t *)malloc((size_t)n * sizeof(mpan_t));
 	double (*rule)[4] = (double (*)[4])malloc((size_t)5 * MS_NQ * sizeof(*rule));
@@ -443,11 +448,25 @@ int msurf_vmat(const peec_t *p, int n, const seg_t *pan, double *v)
 		for (int k = i; k < n; k++) {
 			// 遠い組は小さい方の面で 1 回だけ積分し、近い組は両方向の平均を取る
 			const mpan_t *s = &e[k];
+			if ((lay[i][0] == lay[k][0]) && (lay[i][1] > 0) && (lay[k][1] > 0)) continue;
 			const int lv = (i == k) ? 3 : quad_level((s->rad < a->rad) ? s : a, (s->rad < a->rad) ? a : s);
 			double x = (s->rad < a->rad) ? pair_single(s, a, i == k, rule, nr, lv) : pair_single(a, s, i == k, rule, nr, lv);
 			if ((i != k) && (lv >= 2)) x = 0.5 * (pair_single(a, s, 0, rule, nr, quad_level(a, s)) + pair_single(s, a, 0, rule, nr, quad_level(s, a)));
-			if (gp_nimg(p) > 0) x += 0.5 * (image_single(p, a, s, rule, nr) + image_single(p, s, a, rule, nr));
 			v[((size_t)i * n) + k] = x;
+		}
+	}
+	for (int k = 0; k < n; k++) {
+		for (int q = k; q < n; q++) {
+			const int l = (lay[k][0] == lay[q][0]) ? ((lay[k][1] < lay[q][1]) ? lay[k][1] : lay[q][1]) : 0;
+			if (l > 0) v[((size_t)k * n) + q] = v[((size_t)(k - (l * lay[k][2])) * n) + q - (l * lay[q][2])];
+		}
+	}
+	if (gp_nimg(p) > 0) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4)
+#endif
+		for (i = 0; i < n; i++) {
+			for (int k = i; k < n; k++) v[((size_t)i * n) + k] += 0.5 * (image_single(p, &e[i], &e[k], rule, nr) + image_single(p, &e[k], &e[i], rule, nr));
 		}
 	}
 	for (int k = 0; k < n; k++) {

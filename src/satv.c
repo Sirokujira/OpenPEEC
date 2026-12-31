@@ -25,6 +25,7 @@ satv.c
 #define SV_MAXFACE 5000               // 面の総数の上限 (密行列)
 #define SV_MAXIT 100
 #define SV_TOL 1e-10
+#define SV_NB 64                      // csym() のブロックの幅
 
 typedef struct {
 	int    body, f[5];            // 面 : 側面 3 (辺 k -> k + 1)、下、上
@@ -43,7 +44,7 @@ struct satv_t {
 	double *g;                    // [ns x 4 nc]
 	double *vi, *a;               // [nf x nf] V^-1、作業域 (実)
 	d_complex_t *lp0, *ca;        // [ns x ns] 元の Lp、[nf x nf] 複素の行列 (損失か分散があるとき)
-	int    *piv;
+	int    *piv, sym;             // sym : ca は複素対称の L L^T (実部 [nf x nf]、虚部 [nf x nf] の順)、0 = LU
 	d_complex_t *y;               // [ns x nf] A^-1 b
 	d_complex_t *cb;              // [nb] 最後の周波数の c
 	double *chi0;                 // [nb] 曲線の初めの傾き
@@ -188,7 +189,7 @@ int satv_setup(peec_t *p, FILE *fp_log)
 	pmesh_t *g = (pmesh_t *)calloc((size_t)nb, sizeof(pmesh_t));
 	double *th = (double *)malloc((size_t)4 * nb * sizeof(double));
 	seg_t *pan = NULL;
-	int *adj = NULL, ret = 1, nr[5], i;
+	int *adj = NULL, (*lay)[3] = NULL, ret = 1, nr[5], i;
 	double (*rule)[4] = (double (*)[4])malloc((size_t)5 * MS_NQ * sizeof(*rule));
 	double *area = NULL, *yv = NULL;
 	p->vsf = m;
@@ -222,7 +223,8 @@ int satv_setup(peec_t *p, FILE *fp_log)
 	pan = (seg_t *)calloc((size_t)nf, sizeof(seg_t));
 	area = (double *)malloc((size_t)nf * sizeof(double));
 	adj = (int *)malloc(6 * mt * sizeof(int));
-	if ((m->c == NULL) || (pan == NULL) || (area == NULL) || (adj == NULL)) goto nomem;
+	lay = (int (*)[3])calloc((size_t)nf, sizeof(*lay));
+	if ((m->c == NULL) || (pan == NULL) || (area == NULL) || (adj == NULL) || (lay == NULL)) goto nomem;
 	for (int o = 0, n0 = 0; o < nb; o++) {
 		const pmesh_t *e = &g[o];
 		const int f0 = m->nf;
@@ -284,6 +286,12 @@ int satv_setup(peec_t *p, FILE *fp_log)
 				q->n[3] = q->vol * ((r2 / 12) + (dz * dz / 3));
 			}
 		}
+		for (int k = 0; k < (ne * nl) + (e->nt * (nl + 1)); k++) {
+			const int side = (k < ne * nl), st = side ? ne : e->nt;
+			lay[f0 + k][0] = o;
+			lay[f0 + k][1] = (side ? k : (k - (ne * nl))) / st;
+			lay[f0 + k][2] = st;
+		}
 		n0 += e->nt * nl;
 		m->nf = f0 + (ne * nl) + (e->nt * (nl + 1));
 	}
@@ -302,7 +310,7 @@ int satv_setup(peec_t *p, FILE *fp_log)
 	if ((m->vi == NULL) || (m->a == NULL) || (m->g == NULL) || (m->lp0 == NULL) || (m->y == NULL) || (m->cb == NULL) || (m->chi0 == NULL)) goto nomem;
 	memcpy(m->lp0, p->lp, (size_t)ns * ns * sizeof(d_complex_t));
 
-	if (msurf_vmat(p, n, pan, m->a)) goto nomem;
+	if (msurf_vmat(p, n, pan, (const int (*)[3])lay, m->a)) goto nomem;
 	for (int k = 0; k < n; k++) {
 		for (int q = 0; q < n; q++) m->a[((size_t)k * n) + q] /= area[k] * area[q];
 	}
@@ -354,10 +362,107 @@ done:
 	free(th);
 	free(pan);
 	free(adj);
+	free(lay);
 	free(rule);
 	free(area);
 	free(yv);
 	return ret;
+}
+
+// Σ (ar + j ai)(br + j bi) (共役を取らない。4 本に分けて足し、順序は固定)
+static void cdotn(int n, const double *ar, const double *ai, const double *br, const double *bi, double *s)
+{
+	double r[4] = {0, 0, 0, 0}, q[4] = {0, 0, 0, 0};
+	int i = 0;
+	for (; i + 3 < n; i += 4) {
+		for (int k = 0; k < 4; k++) {
+			r[k] += (ar[i + k] * br[i + k]) - (ai[i + k] * bi[i + k]);
+			q[k] += (ar[i + k] * bi[i + k]) + (ai[i + k] * br[i + k]);
+		}
+	}
+	for (; i < n; i++) {
+		r[0] += (ar[i] * br[i]) - (ai[i] * bi[i]);
+		q[0] += (ar[i] * bi[i]) + (ai[i] * br[i]);
+	}
+	s[0] = (r[0] + r[1]) + (r[2] + r[3]);
+	s[1] = (q[0] + q[1]) + (q[2] + q[3]);
+}
+
+/*
+複素対称行列 re + j im (下三角だけを見る) = L L^T (共役を取らない)。dchol() と同じ手順で、計算は LU の半分。
+実部が正定値なら軸の交換なしで安定に進む。対角の実部が正でなくなったら 1 を返す
+*/
+static int csym(int n, double *re, double *im)
+{
+	for (int j0 = 0; j0 < n; j0 += SV_NB) {
+		const int j1 = (j0 + SV_NB < n) ? (j0 + SV_NB) : n;
+		int i;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 16)
+#endif
+		for (i = j0; i < n; i++) {
+			double *ar = &re[(size_t)i * n], *ai = &im[(size_t)i * n], s[2];
+			for (int j = j0; (j < j1) && (j <= i); j++) {
+				cdotn(j0, ar, ai, &re[(size_t)j * n], &im[(size_t)j * n], s);
+				ar[j] -= s[0];
+				ai[j] -= s[1];
+			}
+		}
+		// 対角のブロック、その下の順 (下は行ごとに独立)
+		for (int part = 0; part < 2; part++) {
+			const int i0 = part ? j1 : j0, i1 = part ? n : j1;
+			int bad = 0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 16) if (part)
+#endif
+			for (i = i0; i < i1; i++) {
+				double *ar = &re[(size_t)i * n], *ai = &im[(size_t)i * n], s[2];
+				if (!part && bad) continue;
+				for (int k = j0; (k < j1) && (k <= i); k++) {
+					const double *br = &re[(size_t)k * n], *bi = &im[(size_t)k * n];
+					cdotn(k - j0, &ar[j0], &ai[j0], &br[j0], &bi[j0], s);
+					const d_complex_t t = d_complex(ar[k] - s[0], ai[k] - s[1]);
+					if (k < i) {
+						const d_complex_t u = d_div(t, d_complex(br[k], bi[k]));
+						ar[k] = u.r;
+						ai[k] = u.i;
+						continue;
+					}
+					if (!(t.r > 0)) {
+						bad = 1;
+						break;
+					}
+					// 実部が正の平方根
+					ar[k] = sqrt(0.5 * (t.r + sqrt((t.r * t.r) + (t.i * t.i))));
+					ai[k] = 0.5 * t.i / ar[k];
+				}
+			}
+			if (bad) return 1;
+		}
+	}
+	return 0;
+}
+
+// A x = y (x に上書き)。複素の行列のとき
+static void csolve(const struct satv_t *m, d_complex_t *x)
+{
+	const int n = m->nf;
+	if (!m->sym) {
+		lu_solve(n, m->ca, m->piv, x);
+		return;
+	}
+	const double *re = (const double *)m->ca, *im = &re[(size_t)n * n];
+	for (int i = 0; i < n; i++) {
+		const double *ar = &re[(size_t)i * n], *ai = &im[(size_t)i * n];
+		d_complex_t s = x[i];
+		for (int k = 0; k < i; k++) s = d_sub(s, d_mul(d_complex(ar[k], ai[k]), x[k]));
+		x[i] = d_div(s, d_complex(ar[i], ai[i]));
+	}
+	for (int i = n - 1; i >= 0; i--) {
+		const double *ar = &re[(size_t)i * n], *ai = &im[(size_t)i * n];
+		x[i] = d_div(x[i], d_complex(ar[i], ai[i]));
+		for (int k = 0; k < i; k++) x[k] = d_sub(x[k], d_mul(d_complex(ar[k], ai[k]), x[i]));
+	}
 }
 
 // 面の磁位 φ のときの、要素の H の係数 h と実効値
@@ -417,18 +522,19 @@ static double residual(struct satv_t *m, const satc_t **cv, const double *g, con
 }
 
 // a = V^-1 + Σ c F E F^T (実)。cb [物体] = c の実部 (NULL = 1)
-static void hessian(struct satv_t *m, const d_complex_t *cb)
+static void hessian(const struct satv_t *m, const d_complex_t *cb, int im, double *h)
 {
 	const int n = m->nf;
-	memcpy(m->a, m->vi, (size_t)n * n * sizeof(double));
+	if (im) memset(h, 0, (size_t)n * n * sizeof(double));
+	else memcpy(h, m->vi, (size_t)n * n * sizeof(double));
 	for (int k = 0; k < m->nc; k++) {
 		const vcell_t *e = &m->c[k];
-		const double c = (cb != NULL) ? cb[e->body].r : 1;
+		const double c = (cb == NULL) ? 1 : im ? cb[e->body].i : cb[e->body].r;
 		for (int q = 0; q < 5; q++) {
 			double t[4];
 			for (int l = 0; l < 4; l++) t[l] = (e->ex[l][0] * e->fl[q][0]) + (e->ex[l][1] * e->fl[q][1]) + (e->ex[l][2] * e->fl[q][2]) + (e->ex[l][3] * e->fl[q][3]);
 			for (int s = 0; s < 5; s++) {
-				m->a[((size_t)e->f[q] * n) + e->f[s]] += c * ((t[0] * e->fl[s][0]) + (t[1] * e->fl[s][1]) + (t[2] * e->fl[s][2]) + (t[3] * e->fl[s][3]));
+				h[((size_t)e->f[q] * n) + e->f[s]] += c * ((t[0] * e->fl[s][0]) + (t[1] * e->fl[s][1]) + (t[2] * e->fl[s][2]) + (t[3] * e->fl[s][3]));
 			}
 		}
 	}
@@ -504,7 +610,7 @@ int satv_bias(peec_t *p, const double *cur, const satc_t **cv, double f, FILE *f
 			cell_chi(cv[e->body], m->chi0[e->body], e->hr, &cs, &ci);
 			cell_e(e, cs, ci);
 		}
-		hessian(m, NULL);
+		hessian(m, NULL, 0, m->a);
 		if (dchol(n, m->a)) {
 			it = SV_MAXIT;
 			break;
@@ -579,12 +685,13 @@ int satv_freq(peec_t *p, double f)
 {
 	struct satv_t *m = p->vsf;
 	const int n = m->nf, nc = m->nc, ns = p->nseg;
-	int j, disp = 0, bad = 0;
+	int j, disp = 0, bad = 0, pos = 1;
 	if (m->done) return 0;
 	for (int o = 0; o < p->nmbody; o++) {
 		m->cb[o] = msurf_mu(&p->mbody[o], f);
 		m->cb[o].r -= 1;
 		m->cb[o] = d_rmul(1 / m->chi0[o], m->cb[o]);
+		pos = pos && (m->cb[o].r > 0);
 		disp = disp || (p->mbody[o].mat.npole > 0) || (p->mbody[o].nt > 0);
 	}
 	double *eg = (double *)malloc((size_t)ns * 4 * nc * sizeof(double)), *re = (double *)malloc((size_t)ns * n * sizeof(double));
@@ -618,23 +725,29 @@ int satv_freq(peec_t *p, double f)
 	}
 	memcpy(b, m->y, (size_t)ns * n * sizeof(d_complex_t));
 	if (m->ca == NULL) {
-		hessian(m, m->cb);
+		hessian(m, m->cb, 0, m->a);
 		bad = dchol(n, m->a);
 	}
 	else {
-		for (size_t k = 0; k < (size_t)n * n; k++) m->ca[k] = d_complex(m->vi[k], 0);
-		for (int k = 0; k < nc; k++) {
-			const vcell_t *e = &m->c[k];
-			for (int q = 0; q < 5; q++) {
-				double t[4];
-				for (int l = 0; l < 4; l++) t[l] = ddotn(4, e->ex[l], e->fl[q]);
-				for (int s = 0; s < 5; s++) {
-					d_complex_t *a = &m->ca[((size_t)e->f[q] * n) + e->f[s]];
-					*a = d_add(*a, d_rmul(ddotn(4, t, e->fl[s]), m->cb[e->body]));
-				}
+		// 実部が正定値 (どの物体も Re c > 0) なら複素対称の分解、μ' < 1 のときと失敗したときは軸を交換する LU
+		double *h = (double *)m->ca, *hi = &h[(size_t)n * n];
+		m->sym = pos;
+		for (int k = 0; k < 2; k++) {
+			hessian(m, m->cb, 0, h);
+			hessian(m, m->cb, 1, hi);
+			if (!m->sym || !csym(n, h, hi)) break;
+			m->sym = 0;
+		}
+		if (!m->sym) {
+			d_complex_t *c = (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t));
+			bad = (c == NULL);
+			for (size_t k = 0; !bad && (k < (size_t)n * n); k++) c[k] = d_complex(h[k], hi[k]);
+			if (!bad) {
+				free(m->ca);
+				m->ca = c;
+				bad = lu_decomp(n, m->ca, m->piv) >= 0;
 			}
 		}
-		bad = lu_decomp(n, m->ca, m->piv) >= 0;
 	}
 	if (bad) printf("%s\n", "*** satcells : the matrix is singular");
 #ifdef _OPENMP
@@ -644,7 +757,7 @@ int satv_freq(peec_t *p, double f)
 		d_complex_t *y = &m->y[(size_t)j * n];
 		if (bad) continue;
 		if (m->ca != NULL) {
-			lu_solve(n, m->ca, m->piv, y);
+			csolve(m, y);
 			continue;
 		}
 		double *x = &re[(size_t)j * n];
@@ -760,7 +873,7 @@ int satv_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int 
 		wave_load(m, w, nw, kw, gw);
 		wave_flux(m, gw, &gw[4 * nc], bw);
 		// 面の磁位 : bw <- A^-1 bw
-		if (m->ca != NULL) lu_solve(n, m->ca, m->piv, bw);
+		if (m->ca != NULL) csolve(m, bw);
 		else {
 			for (int k = 0; k < n; k++) {
 				re[k] = bw[k].r;
