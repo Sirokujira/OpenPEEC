@@ -337,7 +337,7 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
 	int    ctl = 0, cexcit = 0, csb = 0, cml = 0;
-	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cmb = 0, cnf = 0, chelix = 0;
+	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cmb = 0, cnf = 0, chelix = 0, cstm = 0;
 
 	// initialize (既定値 : キー省略時は従来動作)
 	memset(p, 0, sizeof(peec_t));
@@ -1493,6 +1493,27 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "steinmetz")) {
+			// steinmetz = k alpha beta [物体番号] : 損失 k f^alpha B^beta [W/m^3] (SI 単位、B は波高値)
+			if ((ntoken < 5) || (ntoken > 6)) err = 1;
+			else {
+				APPEND(p->stm, p->nstm, cstm, stm_t);
+				stm_t *e = &p->stm[p->nstm];
+				e->k     = num(strkey, token[2], &err);
+				e->alpha = num(strkey, token[3], &err);
+				e->beta  = num(strkey, token[4], &err);
+				e->body  = (ntoken > 5) ? nodeid(strkey, token[5], &err) : 0;
+				if ((e->k <= 0) || (e->alpha <= 0) || (e->beta <= 0) || ((ntoken > 5) && (e->body < 1))) err = 1;
+				for (int i = 0; i < p->nstm; i++) {
+					if (p->stm[i].body == e->body) err = 1;     // 同じ物体に 2 回
+				}
+				if (!err) p->nstm++;
+			}
+			if (err) {
+				printf(errfmt2, "steinmetz");
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "passivity")) {
 			// passivity = 1 : S の最大特異値 (受動性) と max|S - S^T| (相反性) を出す
 			p->passchk = inum(strkey, token[2], 0, 1, &err);
@@ -1848,6 +1869,16 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		printf("%s\n", "*** corefield requires mball / mrod / mprism and a port");
 		return 1;
 	}
+	if (p->nstm && !p->ncf) {
+		printf("%s\n", "*** steinmetz requires corefield");
+		return 1;
+	}
+	for (int i = 0; i < p->nstm; i++) {
+		if (p->stm[i].body > p->nmbody) {
+			printf("*** steinmetz : body %d does not exist (%d magnetic bodies)\n", p->stm[i].body, p->nmbody);
+			return 1;
+		}
+	}
 	if (p->vftran && (p->vfnp <= 0)) {
 		printf("%s\n", "*** vftran requires vectfit");
 		return 1;
@@ -2044,6 +2075,7 @@ void peec_free(peec_t *p)
 	}
 	free(p->ml);
 	free(p->exc);
+	free(p->stm);
 	free(p->port);
 	free(p->wire);
 	free(p->helix);

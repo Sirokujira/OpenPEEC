@@ -69,6 +69,8 @@ typedef struct {int n1, n2; double z0;} port_t;
 // (ポート j に 1 A、他は開放) を重み w_j = 振幅 e^{j 位相} で重ね合わせた電流・電荷で
 // 評価する。port は 0 始まり。行が無ければ従来どおり port #1 に 1 A
 typedef struct {int port; double amp, phase;} exc_t;
+// 芯の損失の Steinmetz の式 (steinmetz = k alpha beta [物体番号]) : P = k f^alpha B^beta [W/m^3] (f [Hz]、B は波高値 [T])。body は 1 始まり、0 = 全部の物体
+typedef struct {int body; double k, alpha, beta;} stm_t;
 // sparam : Touchstone ファイル (1.1 の .sNp / 2.0) の S パラメータを N ポートの素子にする
 #define SP_FNLEN 256
 typedef struct {
@@ -448,6 +450,8 @@ typedef struct {
 	int    basis;                 // basis = 1 : 区分線形の電流基底 (細線のみ、basis.c)
 	int    spice;                 // spice = 1 : 準静的な等価回路を SPICE ネットリストに出す (spice.c)
 	int    tsver;                 // touchstone = 2 : peec.sNp に加えて Touchstone 2.0 (peec.ts) も書く
+	int    nstm;                  // steinmetz の行数 (0 で無効)
+	stm_t  *stm;                  // [nstm] Steinmetz の係数
 	int    ncf;                   // corefield = n : 磁性体の中の B と磁気損失 (core.csv) の分割数 (0 で無効)
 	int    passchk;               // passivity = 1 : S の最大特異値と非対称性 (passivity.csv)
 	int    vfnp;                  // vectfit = npoles [S|Y|Z] [iterations] : 有理関数近似 (vfit.csv、0 で無効)
