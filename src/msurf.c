@@ -422,8 +422,13 @@ static double pair_single(const mpan_t *a, const mpan_t *s, int self, double (*c
 	return sum / (4 * PI);
 }
 
-// パネル pan [n] どうしの単層の Galerkin 積分 v [n x n] (鏡像を含む。対称にする)。0 = 正常
-int msurf_vmat(const peec_t *p, int n, const seg_t *pan, double *v)
+/*
+パネル pan [n] どうしの単層の Galerkin 積分 v [n x n] (鏡像を含む。対称にする)。0 = 正常
+
+lay [n x 3] = パネルの {物体, 層, 1 つ上の層の同じパネルまでの番号の差}。同じ物体の中では層の差だけで値が決まるので、
+低い方が 0 層目の組だけを積分し、残りはそれを写す。鏡像の分は層をずらすと変わるので、全部の組で求める
+*/
+int msurf_vmat(const peec_t *p, int n, const seg_t *pan, const int (*lay)[3], double *v)
 {
 	mpan_t *e = (mpan_t *)malloc((size_t)n * sizeof(mpan_t));
 	double (*rule)[4] = (double (*)[4])malloc((size_t)5 * MS_NQ * sizeof(*rule));
@@ -443,11 +448,25 @@ int msurf_vmat(const peec_t *p, int n, const seg_t *pan, double *v)
 		for (int k = i; k < n; k++) {
 			// 遠い組は小さい方の面で 1 回だけ積分し、近い組は両方向の平均を取る
 			const mpan_t *s = &e[k];
+			if ((lay[i][0] == lay[k][0]) && (lay[i][1] > 0) && (lay[k][1] > 0)) continue;
 			const int lv = (i == k) ? 3 : quad_level((s->rad < a->rad) ? s : a, (s->rad < a->rad) ? a : s);
 			double x = (s->rad < a->rad) ? pair_single(s, a, i == k, rule, nr, lv) : pair_single(a, s, i == k, rule, nr, lv);
 			if ((i != k) && (lv >= 2)) x = 0.5 * (pair_single(a, s, 0, rule, nr, quad_level(a, s)) + pair_single(s, a, 0, rule, nr, quad_level(s, a)));
-			if (gp_nimg(p) > 0) x += 0.5 * (image_single(p, a, s, rule, nr) + image_single(p, s, a, rule, nr));
 			v[((size_t)i * n) + k] = x;
+		}
+	}
+	for (int k = 0; k < n; k++) {
+		for (int q = k; q < n; q++) {
+			const int l = (lay[k][0] == lay[q][0]) ? ((lay[k][1] < lay[q][1]) ? lay[k][1] : lay[q][1]) : 0;
+			if (l > 0) v[((size_t)k * n) + q] = v[((size_t)(k - (l * lay[k][2])) * n) + q - (l * lay[q][2])];
+		}
+	}
+	if (gp_nimg(p) > 0) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4)
+#endif
+		for (i = 0; i < n; i++) {
+			for (int k = i; k < n; k++) v[((size_t)i * n) + k] += 0.5 * (image_single(p, &e[i], &e[k], rule, nr) + image_single(p, &e[k], &e[i], rule, nr));
 		}
 	}
 	for (int k = 0; k < n; k++) {
@@ -1181,22 +1200,12 @@ void msurf_reset(peec_t *p)
 	if (p->msf != NULL) p->msf->done = 0;
 }
 
-// 分散を持つ磁性体 : 周波数 f の p->lp を作る
-int msurf_freq(peec_t *p, double f)
+// m->chi [nb] での表面の行列を解く : m->gam <- (N/χ + V)^-1 g。0 = 正常
+static int chi_solve(const peec_t *p, struct msurf_t *m)
 {
-	struct msurf_t *m = p->msf;
-	if (p->vsf != NULL) return satv_freq(p, f);
 	const int nu = m->nu, ns = p->nseg;
-	int j;
-	d_complex_t *chi = m->chi;
-	if (m->done) return 0;
-	for (int o = 0; o < m->nb; o++) {
-		chi[o] = msurf_mu(&p->mbody[o], f);
-		chi[o].r -= 1;
-		// 高い周波数で μr -> 1 : 1/χ があふれないように (この χ の ΔLp は丸めより小さい)
-		if (d_abs(chi[o]) < 1e-12) chi[o] = d_complex(1e-12, 0);
-	}
-	int bad = 0;
+	int j, bad = 0;
+	const d_complex_t *chi = m->chi;
 	if (m->one) {
 		// g・(N/χ + V)^-1 g = χ y・(T + χ I)^-1 y
 		bad = tri_solve(nu, m->td, m->te, chi[0], ns, m->g, m->gam, m->lu, m->piv);
@@ -1221,9 +1230,40 @@ int msurf_freq(peec_t *p, double f)
 			lu_solve(nu, m->lu, m->piv, x);
 		}
 	}
+	return bad;
+}
+
+// 分散を持つ磁性体 : 周波数 f の p->lp を作る
+int msurf_freq(peec_t *p, double f)
+{
+	struct msurf_t *m = p->msf;
+	if (p->vsf != NULL) return satv_freq(p, f);
+	const int nu = m->nu;
+	d_complex_t *chi = m->chi;
+	if (m->done) return 0;
+	for (int o = 0; o < m->nb; o++) {
+		chi[o] = msurf_mu(&p->mbody[o], f);
+		chi[o].r -= 1;
+		// 高い周波数で μr -> 1 : 1/χ があふれないように (この χ の ΔLp は丸めより小さい)
+		if (d_abs(chi[o]) < 1e-12) chi[o] = d_complex(1e-12, 0);
+	}
+	const int bad = chi_solve(p, m);
 	if (bad) printf("*** mball / mrod / mprism : the surface matrix is singular at %g Hz\n", f);
 	else lp_add(p, m->lp0, nu, nu, m->g, m->gam, m->c, m->h0, m->qh, chi);
 	m->done = !has_disp(p);
+	return bad;
+}
+
+// 枝の直流 cur と、物体ごとの割線の χ = μ_sec - 1 による磁化の状態 x [msurf_nstate()]。小信号の行列を壊すので、この後で msurf_reset() する
+int msurf_dc(peec_t *p, const double *cur, const double *chi, d_complex_t *x)
+{
+	struct msurf_t *m = p->msf;
+	d_complex_t *c = (d_complex_t *)malloc(((size_t)p->nseg + 1) * sizeof(d_complex_t));
+	if (c == NULL) return 1;
+	for (int j = 0; j < p->nseg; j++) c[j] = d_complex(cur[j], 0);
+	for (int o = 0; o < m->nb; o++) m->chi[o] = d_complex(fmax(chi[o], 1e-12), 0);
+	const int bad = chi_solve(p, m) || msurf_state(p, c, NULL, 0, 0, x);
+	free(c);
 	return bad;
 }
 

@@ -11,7 +11,7 @@
 導体は丸線 (`wire`) / 角線 (`bar`) / 面導体 (`plate` = 矩形、`quad` = 凸四辺形、
 `disk` = 円板、`tube` = 円筒・円錐台を `quad` に展開)、らせん / 円形ループ (`helix`、直線 `wire` 列に展開)。`plate` は `分割数t` (省略時 1) を 2 以上にすると厚み方向にも
 分割し、体積セル (矩形バー) として厚み方向の電流分布 (表皮効果) を解く。
-ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形の芯、準静的。芯の中の B と損失は `corefield` → `core.csv`、Steinmetz の式は `steinmetz`、正弦波でない電流は `corewave`、直流重畳による飽和は `dcbias` + `bsat` / `bhcurve`、μ は物体ごとに 1 つ、`satcells` で場所ごと → `sat.csv`、電流を振った L-I 曲線は `dcsweep` → `li.csv`、直流による損失の倍率は `dcloss`)、誘電体ブリック (`dielectric`、
+ほかに無限 PEC 地板 (`groundplane`、鏡像法)、曲面の誘電体 (`dball` / `drod`、準静的)、線形の磁性体 (`mball` / `mrod` = 円柱・環状の芯 / `mprism` = 多角形の押し出し : 空隙付き・U 形・E 形の芯、準静的。芯の中の B と損失は `corefield` → `core.csv`、Steinmetz の式は `steinmetz`、正弦波でない電流は `corewave`、直流重畳による飽和は `dcbias` + `bsat` / `bhcurve`、μ は物体ごとに 1 つ、`satcells` で場所ごと → `sat.csv`、電流を振った L-I 曲線は `dcsweep` → `li.csv`、直流による損失の倍率は `dcloss`、直流の磁界は `dcfield` → `bdc.csv`)、誘電体ブリック (`dielectric`、
 Ruehli の過剰容量)、遠方界後処理 (`farfield` → `far.csv`、平面波併用時は散乱界・RCS `farpw.csv`)、近傍界後処理
 (`nearfield` → `near.csv`、平面波併用時は全界 `nearpw.csv`)、平面波入射
 (`planewave` → `pw.csv`、EMC イミュニティ)、過渡応答 (`transient` →
@@ -32,7 +32,7 @@ CSV → HDF5 の変換は `tools/peec2h5.py` (numpy + h5py)。**ソルバー本�
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値との比較、562 判定)
+# 検証 (解析解・文献値との比較、567 判定)
 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-check
 
 # メモリ健全性 (CI の sanitize ジョブと同じ)
@@ -43,7 +43,7 @@ cmake --build build-san -j"$(nproc)"
 ASAN_OPTIONS=detect_leaks=1 sh data/sample/peec_check.sh "$PWD/bin/peec" /tmp/peec-san
 ```
 
-**変更したら必ず `peec_check.sh` を通すこと。** 562 判定すべて OK (h5py が
+**変更したら必ず `peec_check.sh` を通すこと。** 567 判定すべて OK (h5py が
 無い環境の `peec2h5 converter` だけは SKIP) でなければ完了ではない。
 「実行が通る」だけでは不十分で、この検証群が物理の番人になっている。
 
@@ -504,7 +504,9 @@ Codex から使う場合も `sh .claude/hooks/check-portability.sh` を直接叩
     `dcbias` (sat.c) の動作点は割線の μ、交流は微分透磁率 μ_inc で解く。χ(f) は虚部も同じ比で縮める。|H| の実効値は ∫|H|² dV = τ·Nτ/χ² + ΣQcc を体積で割る。
     物体ごとに μ が変わるので、同じ材料でも 1 材料の三重対角の経路は使わない。(`dcbias closed form` / `dcbias coupled/guard`)
     `dcsweep` は動作点を変えるたびに `msurf_reset()` で Lp を作り直し、最後に `dcbias` の点へ戻す。(`dcsweep vs dcbias` / `dcsweep guard`)
+    `dcfield` は割線の μ での磁化から求める (near.csv は微分透磁率)。`satcells` の芯の中は要素の B を使う。(`dcfield sphere (exact)` / `dcfield vs near`)
     `satcells` (satv.c) は三角柱の要素の発散の無い 4 関数と面の磁位で解く。Newton 法の Hessian = 小信号の行列なので、χ のテンソル (沿う向き χi、直交 χs) を両方に使う。
+    面の行列 V は層の差だけで決まる組を写して使い回す (地板の鏡像の分は写さない)。複素の行列は、どの物体も Re c > 0 なら軸交換なしの複素対称分解、そうでなければ LU。
     まわりの場は面の磁荷 (H) と M × n (E)、遠方界は ∫ψM dV。平面波の荷重と遠方界は同じ「要素の中で位相は一定」の近似にそろえる (相反性)。磁化の鏡像には電流の符号を掛けない。
     (`satcells closed form` / `satcells vs vie_core` / `satcells energy/image` / `satcells field vs surface` / `satcells field EMF` / `satcells reciprocity`)
 

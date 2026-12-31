@@ -31,6 +31,7 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 #define FN_CORE "core.csv"
 #define FN_SAT  "sat.csv"
 #define FN_LI   "li.csv"
+#define FN_BDC  "bdc.csv"
 #define FN_MM "mixed.csv"
 #define FN_FARPW "farpw.csv"
 #define FN_CIR "peec.cir"
@@ -474,6 +475,7 @@ typedef struct {
 	int    satn;                  // satcells : 場所ごとの飽和の、厚さ方向の層の数 (0 = 物体ごとに 1 つの μ)
 	int    dsport, dsdiv;         // dcsweep : 直流を振るポート (0 始まり) と分割数 (0 で無効)
 	double dsi[2], dsfreq;          // dcsweep : 電流の範囲 [A] と周波数 [Hz] (0 = 掃引の最初)
+	int    dcfield;               // dcfield = 1 : nearfield の点の直流の B (bdc.csv)
 	struct satv_t *vsf;           // その要素 (satv_setup)
 	int    nsat;                  // 飽和の曲線の数
 	satc_t *sat;                  // [nsat] 物体ごとの B-H 曲線 (body は 1 始まり、入力の直後だけ 0 = 残り全部)
@@ -679,6 +681,7 @@ int  msurf_hrms(const peec_t *p, const double *cur, const double *chi, double *h
 int  msurf_disp(const peec_t *p);
 int  msurf_field(const peec_t *p);
 int  msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b);
+int  msurf_dc(peec_t *p, const double *cur, const double *chi, d_complex_t *x);
 int  msurf_nstate(const peec_t *p);
 int  msurf_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int nw, double kw, d_complex_t *x);
 void msurf_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double rh[3], d_complex_t nv[3]);
@@ -702,6 +705,7 @@ int    satv_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, i
 int    satv_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b);
 void   satv_ff_add(const peec_t *p, const d_complex_t *x, double kw, const double rh[3], d_complex_t nv[3]);
 void   satv_nf_add(const peec_t *p, const d_complex_t *x, double omega, const double *pt, d_complex_t *ev, d_complex_t *hv);
+void   satv_b(const peec_t *p, const d_complex_t *cur, const d_complex_t *x, const double *pt, d_complex_t *bv);
 int    satv_cell(const peec_t *p, int k, double *q);
 double satv_hdc(const peec_t *p, int k);
 double satv_loss(const peec_t *p, int k, double f, const d_complex_t *x);
@@ -715,7 +719,7 @@ double igse_loss(const stm_t *s, double ki, double f, int n, const double *t, co
 double cell_field(const seg_t *s, const peec_t *p, int im, const double *x, double *h);
 double tri_field(const double *y0, const double *y1, const double *y2, const double *x, double w, double *h);
 void branch_field(const seg_t *s, const peec_t *p, int im, const double *x, double *o);
-int  msurf_vmat(const peec_t *p, int n, const seg_t *pan, double *v);
+int  msurf_vmat(const peec_t *p, int n, const seg_t *pan, const int (*lay)[3], double *v);
 #define MS_NQ (7 * 16)                // 三角形の求積点の数の上限 (tri_quad)
 int  tri_quad(int lv, double (*q)[4]);
 double ddotn(int n, const double *a, const double *b);
@@ -848,6 +852,7 @@ int  output_farpw(const peec_t *p, const char *fn, FILE *fp_log);
 
 // nearfield.c
 int  output_core(const peec_t *p, const char *fn, FILE *fp_log);
+int  output_bdc(const peec_t *p, const double *cur, const d_complex_t *x, FILE *fp_log);
 int  output_near(const peec_t *p, const char *fn, const char *fnpw, FILE *fp_log);
 
 // transient.c

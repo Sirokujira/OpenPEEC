@@ -1090,11 +1090,17 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
 - **`dcsweep` の途中の点は、普通の出力に何も残さない** : 分散が無い芯の Lp は 1 回だけ作る (`done`) ので、動作点を変えたら `msurf_reset()` (satv.c は `satv_bias()` の中) で作り直す。
   掃引の後に `sat_bias()` で `dcbias` の点を解き直し、そこでは前の点の解を初期値にしない (`fp_log` が NULL の呼び出しだけが使う) ので、`dcsweep` の有無で `zin.csv` / `sat.csv` / `peec.cir` はビット一致。
   番人は `dcsweep toroid` / `dcsweep vs dcbias` / `dcsweep guard`。
+- **直流の磁界 (`dcfield`) は割線の透磁率、`near.csv` は微分透磁率** : 物体ごとの μ では `msurf_dc()` が小信号の行列 (`m->chi` / `m->gam`) を壊すので、その後で必ず `msurf_reset()` と `msurf_freq()` を通す。
+  `satcells` の芯の中の B は、その点を含む要素の H + M (発散の無い 1 次式) を使う。面の磁荷の界から求めると、要素の境目の磁荷を拾ってばらつく。`dcsweep` の途中の点では書かない。
+  番人は `dcfield sphere (exact)` / `dcfield toroid` / `dcfield vs near` / `dcfield threads/guard`。
 - **場所ごとの飽和 (`satcells`、satv.c) の小信号の行列は、直流の Newton 法の Hessian そのもの** : 微分透磁率は、動作点の H に沿う向きだけ χi = (dJ/dH)/μ0 で、直交する向きは
   割線の χs = J/(μ0 H)。等方の χi にも等方の χs にもしない。μ(f) との比 c は荷重 b と行列の両方に掛ける (片方だけだと、曲線の初めの傾きが μr と違うときに ΔL が 2 倍にもなる)。
   要素の中の H は発散の無い 4 関数 (一定 3 個と (x, y, −2z))、未知数は面の磁位。節点の磁位にすると、線の界との差が χ 倍に拡大される。
   損失は要素の 4 係数の 2 次形式で求める (平均の B からでは、端子抵抗の増分と合わない)。鏡像の線の界には電流の符号 (`gp_sign`) を掛ける。
   番人は `satcells closed form` / `satcells vs vie_core` / `satcells energy/image` / `satcells threads/guard`。
+- **`satcells` の面の行列 V は、同じ物体の中では層の差だけで決まる組を 1 回だけ積分して写す (`msurf_vmat()` の `lay`)** : 地板の鏡像の分は層をずらすと変わるので写さず、全部の組で足す。
+  損失があるときの行列は複素対称なので L Lᵀ (共役を取らない) で分解する。軸を交換しないので、実部が正定値 (どの物体も Re c > 0) のときだけ使い、μ' < 1 の周波数では LU にする。
+  番人は `satcells energy/image` / `satcells field vs surface` / `satcells mu(f) (exact)`。
 - **`satcells` の芯のまわりの場は、要素ごとの磁化 M (4 係数) の、面の磁荷 M・n (H) と表面電流 M × n (E) から求める** : 4 番目の関数 (x, y, −2z) も回転・発散が無いので体積の項は無いが、
   M × n が面の上で一様でない分を落とすと E が狂う (線に沿った −∫ΔE・dl が ΔZ と合わなくなる)。平面波の荷重 g = ∫w・H_inc dV と遠方界 ∫ψM dV は、どちらも「位相は要素の重心の値」の
   同じ近似にする (片方だけ細かくすると相反性が崩れる)。鏡像では、磁荷と磁化には符号を掛けず (|`gp_sign`| = 重みだけ)、電流 M × n にだけ `gp_sign` を掛ける。

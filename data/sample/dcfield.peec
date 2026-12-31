@@ -1,0 +1,23 @@
+OpenPEEC 1 0
+# 直流の磁界 (dcfield = 1 → bdc.csv) : 大きなループの中心に置いた、飽和した磁性体の球 (半径 10 mm、μr = 200、Bs = 0.4 T)
+#
+# nearfield の点での直流の B。導線の直流と、動作点での芯の磁化 (割線の透磁率) の界の和。near.csv は、その動作点での交流の値。
+#
+# 判定 (peec_check.sh の "dcfield ...") :
+#   (1) sphere (exact) : この入力。一様な界 H0 の中の球は一様に磁化する。H + J(H)/(3 μ0) = H0 を解き、中は B = μ0 H + J、外は μ0 H0 と双極子の界
+#   (2) toroid : 環状の芯の中の B = μ0 μ_sec I/2πr、外は I/2πr
+#   (3) vs near : 場所ごとの飽和 (satcells) で、直流を少し変えたときの B の変化 = 動作点での交流の B (near.csv の μ0 H)
+title = saturated sphere in a uniform DC field
+helix = 0 0 0  0 0 1  1 0 0  0 0.9999  1e-3 5.8e7 96  1 2
+mball = 0 0 0  0.01  6 200
+bsat = 0.4
+dcbias = 1 4e5
+dcfield = 1
+nearfield = 0 0 0  0 0 0  0 0 0
+nearfield = 0.004 0.003 -0.002  0.004 0.003 -0.002  0 0 0
+nearfield = 0 0 0.02  0 0 0.02  0 0 0
+nearfield = 0.015 0.005 0.01  0.015 0.005 0.01  0 0 0
+nearfield = 0.03 0 0  0.03 0 0  0 0 0
+port = 1 2 50
+frequency = 1e4 1e4 0
+end

@@ -1602,6 +1602,15 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "dcfield")) {
+			// dcfield = 0/1 : nearfield の点の直流の B
+			p->dcfield = (ntoken == 3) ? nodeid(strkey, token[2], &err) : -1;
+			if ((p->dcfield != 0) && (p->dcfield != 1)) err = 1;
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "satcells")) {
 			// satcells = n : 場所ごとの飽和。厚さ・軸の方向の層の数
 			p->satn = (ntoken == 3) ? count(strkey, token[2], &err) : 0;
@@ -2103,6 +2112,10 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 			printf("*** dcsweep requires dcbias for port %d\n", p->dsport + 1);
 			return 1;
 		}
+	}
+	if (p->dcfield && ((p->ndc <= 0) || (p->nnf <= 0))) {
+		printf("%s\n", "*** dcfield requires dcbias and nearfield");
+		return 1;
 	}
 	if ((p->satn > 0) && (p->ndc <= 0)) {
 		printf("%s\n", "*** satcells requires dcbias");

@@ -242,6 +242,10 @@ int main(int argc, char *argv[])
 		strcat(str, ", ");
 		strcat(str, FN_SAT);
 	}
+	if (peec.dcfield) {
+		strcat(str, ", ");
+		strcat(str, FN_BDC);
+	}
 	if (peec.dsdiv > 0) {
 		strcat(str, ", ");
 		strcat(str, FN_LI);
