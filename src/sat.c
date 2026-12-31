@@ -14,6 +14,8 @@ sat.c
 
 繰り返しは、物体ごとに 1/H = α + β χ (一様に磁化した物体の反磁界の式。β は直前の 2 回から決める) と曲線の交点へ進む。
 空隙のない芯では β = 0、空隙や開いた芯では β > 0 で、どちらも単純な代入より速く、振動しない。
+
+dcsweep = ポート番号 I1 I2 分割数 [周波数] は、1 個のポートの直流を振って 1. から 3. を繰り返し、小信号の L と R を li.csv に書く。
 */
 
 #include "peec.h"
@@ -151,21 +153,19 @@ static void slope_check(const peec_t *p, const satc_t **cv, FILE *fp_log)
 	}
 }
 
-// 動作点を求め、物体ごとの縮める比 mbody[].satk を決める (MNA の番号付けの後、掃引の前に呼ぶ)
-int sat_bias(peec_t *p, FILE *fp_log)
+// 枝の直流 cur [nseg] から動作点を求め、周波数 f の p->lp を動作点での小信号の値にする。0 = 正常
+// fp_log = NULL なら表も sat.csv も書かない (dcsweep の途中の点)
+static int bias_at(peec_t *p, const double *cur, double f, FILE *fp_log)
 {
 	const int nb = p->nmbody;
-	if (p->ndc <= 0) return 0;
 	int ret = 1, it = 0;
-	double *cur = (double *)malloc(((size_t)p->nseg + 1) * sizeof(double));
 	double *chi = (double *)malloc((size_t)5 * nb * sizeof(double));
 	const satc_t **cv = (const satc_t **)calloc((size_t)nb, sizeof(satc_t *));
-	if ((cur == NULL) || (chi == NULL) || (cv == NULL)) {
+	if ((chi == NULL) || (cv == NULL)) {
 		printf("%s\n", "*** memory allocation error (dcbias)");
 		goto done;
 	}
 	double *h = &chi[nb], *chp = &chi[2 * nb], *hp = &chi[3 * nb], *be = &chi[4 * nb];
-	if (dc_current(p, cur, fp_log)) goto done;
 	for (int o = 0; o < nb; o++) {
 		for (int k = 0; k < p->nsat; k++) {
 			if (p->sat[k].body == o + 1) cv[o] = &p->sat[k];
@@ -175,8 +175,8 @@ int sat_bias(peec_t *p, FILE *fp_log)
 	}
 	if (p->satn > 0) {
 		// 場所ごとの飽和 : 要素ごとに解く
-		slope_check(p, cv, fp_log);
-		ret = satv_bias(p, cur, cv, fp_log);
+		if (fp_log != NULL) slope_check(p, cv, fp_log);
+		ret = satv_bias(p, cur, cv, f, fp_log);
 		goto done;
 	}
 	for (it = 0; it < SAT_MAXIT; it++) {
@@ -205,6 +205,8 @@ int sat_bias(peec_t *p, FILE *fp_log)
 	}
 
 	for (int o = 0; o < nb; o++) {
+		p->mbody[o].hdc = h[o];
+		p->mbody[o].bdc = MU0 * (1 + chi[o]) * h[o];
 		be[o] = MU0 * chi[o];
 		if (cv[o] != NULL) {
 			double dj;
@@ -214,17 +216,145 @@ int sat_bias(peec_t *p, FILE *fp_log)
 			p->mbody[o].satk = fmax(dj / (MU0 * c0), 1e-15);
 		}
 	}
-	slope_check(p, cv, fp_log);
-	fprintf(fp_log, "=== DC bias of the magnetic bodies (%d iterations) ===\n", it);
-	fprintf(fp_log, "%5s %13s %13s %13s %13s %13s\n", "body", "rms|H|[A/m]", "B(H)[T]", "mu_initial", "mu_secant", "mu_incr");
-	for (int o = 0; o < nb; o++) {
-		fprintf(fp_log, "%5d %13.5e %13.5e %13.5e %13.5e %13.5e%s\n", o + 1, h[o], MU0 * (1 + chi[o]) * h[o], (cv[o] != NULL) ? 1 + cv[o]->chi0 : 1 + chi[o], 1 + chi[o], 1 + (be[o] / MU0), (cv[o] == NULL) ? "  (linear)" : "");
+	if (fp_log != NULL) {
+		slope_check(p, cv, fp_log);
+		fprintf(fp_log, "=== DC bias of the magnetic bodies (%d iterations) ===\n", it);
+		fprintf(fp_log, "%5s %13s %13s %13s %13s %13s\n", "body", "rms|H|[A/m]", "B(H)[T]", "mu_initial", "mu_secant", "mu_incr");
+		for (int o = 0; o < nb; o++) {
+			fprintf(fp_log, "%5d %13.5e %13.5e %13.5e %13.5e %13.5e%s\n", o + 1, h[o], MU0 * (1 + chi[o]) * h[o], (cv[o] != NULL) ? 1 + cv[o]->chi0 : 1 + chi[o], 1 + chi[o], 1 + (be[o] / MU0), (cv[o] == NULL) ? "  (linear)" : "");
+		}
 	}
-	// 分散が無ければ、ここで 1 回だけ p->lp に足す (spice = 1 の出力はこの後)
-	ret = msurf_freq(p, freq_at(p, 0));
+	msurf_reset(p);
+	ret = msurf_freq(p, f);
 done:
-	free(cur);
 	free(chi);
 	free((void *)cv);
+	return ret;
+}
+
+// 動作点を求め、物体ごとの縮める比 mbody[].satk を決める (MNA の番号付けの後、掃引の前に呼ぶ)。
+// 分散が無ければ、ここで 1 回だけ p->lp に足す (spice = 1 の出力はこの後)
+int sat_bias(peec_t *p, FILE *fp_log)
+{
+	if (p->ndc <= 0) return 0;
+	double *cur = (double *)malloc(((size_t)p->nseg + 1) * sizeof(double));
+	if (cur == NULL) {
+		printf("%s\n", "*** memory allocation error (dcbias)");
+		return 1;
+	}
+	const int ret = dc_current(p, cur, fp_log) || bias_at(p, cur, freq_at(p, 0), fp_log);
+	free(cur);
+	return ret;
+}
+
+// 今の p->lp で、周波数 f の各ポートの Zin (ほかのポートは開放) を z [nport] に求める。a [n x n]、b [n]、piv [n] は作業域
+static int zin_at(peec_t *p, double f, d_complex_t *a, d_complex_t *b, int *piv, d_complex_t *z)
+{
+	const int n = p->nunknown;
+	mna_assemble(p, f, a);
+	if (lu_decomp(n, a, piv) >= 0) {
+		printf("*** dcsweep : singular matrix at f = %.5e Hz\n", f);
+		return 1;
+	}
+	for (int k = 0; k < p->nport; k++) {
+		mna_rhs_port(p, k, b);
+		lu_solve(n, a, piv, b);
+		const int i1 = p->nodemap[p->port[k].n1], i2 = p->nodemap[p->port[k].n2];
+		z[k] = d_sub((i1 < 0) ? d_complex(0, 0) : b[i1], (i2 < 0) ? d_complex(0, 0) : b[i2]);
+		if (!isfinite(z[k].r) || !isfinite(z[k].i)) {
+			printf("*** dcsweep : non-finite solution at f = %.5e Hz\n", f);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+// 直流を振って、動作点ごとの小信号の L と R を li.csv に書く (dcsweep、sat_bias の前に呼ぶ)。
+// ほかのポートの直流は dcbias のまま。枝の直流は電流について線形なので 2 回だけ解く
+int sat_sweep(peec_t *p, FILE *fp_log)
+{
+	const int n = p->nunknown, np = p->nport, ns = p->nseg, nd = p->dsdiv;
+	if (nd <= 0) return 0;
+	const double f = (p->dsfreq > 0) ? p->dsfreq : freq_at(p, 0);
+	int ret = 1;
+	FILE *fp = NULL;
+	double *c0 = (double *)malloc(((size_t)3 * ns + 1) * sizeof(double));
+	double *am = (double *)malloc((size_t)p->ndc * sizeof(double)), *xl = (double *)malloc((size_t)3 * (nd + 1) * sizeof(double));
+	d_complex_t *a = (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t)), *b = (d_complex_t *)malloc((size_t)n * sizeof(d_complex_t));
+	d_complex_t *z = (d_complex_t *)malloc((size_t)np * sizeof(d_complex_t));
+	int *piv = (int *)malloc((size_t)n * sizeof(int));
+	if ((c0 == NULL) || (am == NULL) || (xl == NULL) || (a == NULL) || (b == NULL) || (z == NULL) || (piv == NULL)) {
+		printf("%s\n", "*** memory allocation error (dcsweep)");
+		goto done;
+	}
+	double *c1 = &c0[ns], *cur = &c0[2 * (size_t)ns], *li = &xl[nd + 1], *ri = &xl[2 * (nd + 1)];
+	for (int k = 0; k < p->ndc; k++) am[k] = p->dc[k].amp;
+	int bad = 0;
+	for (int t = 0; t < 2; t++) {
+		for (int k = 0; k < p->ndc; k++) p->dc[k].amp = (p->dc[k].port == p->dsport) ? t : (t ? 0 : am[k]);
+		bad = bad || dc_current(p, t ? c1 : c0, fp_log);
+	}
+	for (int k = 0; k < p->ndc; k++) p->dc[k].amp = am[k];
+	if (bad) goto done;
+	for (int k = 0; k < p->nml; k++) {
+		if (xs_toobig(&p->ml[k], f)) goto done;
+	}
+	// 曲面の誘電体の損失・分散 : 電位係数が周波数による
+	if ((p->ndbody > 0) && dsurf_lossy(p) && pot_fill(p, f, fp_log)) goto done;
+	if ((p->offQ < p->nunknown) && (p->ndbody > 0) && dsurf_lowrank(p, f)) goto done;
+
+	fp = fopen(FN_LI, "w");
+	if (fp == NULL) {
+		printf("*** file %s open error.\n", FN_LI);
+		goto done;
+	}
+	fprintf(fp, "%s", "I[A]");
+	for (int k = 0; k < np; k++) fprintf(fp, ",L%d[H],R%d[ohm]", k + 1, k + 1);
+	for (int o = 0; o < p->nmbody; o++) fprintf(fp, ",absH%d[A/m],absB%d[T]", o + 1, o + 1);
+	fprintf(fp, "\n");
+	fprintf(fp_log, "=== DC sweep of port %d (%d points, f = %.5e Hz) ===\n", p->dsport + 1, nd + 1, f);
+	fprintf(fp_log, "%13s %13s %13s %8s\n", "I[A]", "L[H]", "R[ohm]", "L/L0");
+	int k0 = 0;
+	for (int i = 0; i <= nd; i++) {
+		xl[i] = p->dsi[0] + ((p->dsi[1] - p->dsi[0]) * i / nd);
+		// 範囲が 0 をまたぐとき、丸めで 0 からずれた点は 0 とする
+		if (fabs(xl[i]) < 1e-12 * (fabs(p->dsi[0]) + fabs(p->dsi[1]))) xl[i] = 0;
+		for (int j = 0; j < ns; j++) cur[j] = c0[j] + (xl[i] * c1[j]);
+		if (bias_at(p, cur, f, NULL) || zin_at(p, f, a, b, piv, z)) {
+			printf("*** dcsweep : failed at %g A\n", xl[i]);
+			fprintf(fp_log, "*** dcsweep : failed at %g A\n", xl[i]);
+			goto done;
+		}
+		fprintf(fp, "%.9e", xl[i]);
+		for (int k = 0; k < np; k++) fprintf(fp, ",%.9e,%.9e", z[k].i / (2 * PI * f), z[k].r);
+		for (int o = 0; o < p->nmbody; o++) fprintf(fp, ",%.9e,%.9e", p->mbody[o].hdc, p->mbody[o].bdc);
+		fprintf(fp, "\n");
+		li[i] = z[p->dsport].i / (2 * PI * f);
+		ri[i] = z[p->dsport].r;
+		if (fabs(xl[i]) < fabs(xl[k0])) k0 = i;
+	}
+	for (int i = 0; i <= nd; i++) fprintf(fp_log, "%13.5e %13.5e %13.5e %8.4f\n", xl[i], li[i], ri[i], li[i] / li[k0]);
+	// L0 (|I| が最小の点の L) から決まった割合だけ下がる電流 : 両側へ順に見て、点の間は直線で補間
+	static const double drop[] = {0.1, 0.2, 0.3, 0.5};
+	fprintf(fp_log, "L0 = %.5e H at I = %.5e A\n", li[k0], xl[k0]);
+	for (int k = 0; (li[k0] > 0) && (k < 4); k++) {
+		const double lt = (1 - drop[k]) * li[k0];
+		for (int d = -1; d <= 1; d += 2) {
+			int i = k0;
+			while ((i >= 0) && (i <= nd) && (li[i] > lt)) i += d;
+			if ((i < 0) || (i > nd)) continue;
+			fprintf(fp_log, "L = L0 - %2.0f %% at I = %.5e A\n", 100 * drop[k], xl[i - d] + ((xl[i] - xl[i - d]) * (li[i - d] - lt) / (li[i - d] - li[i])));
+		}
+	}
+	ret = 0;
+done:
+	if (fp != NULL) fclose(fp);
+	free(c0);
+	free(am);
+	free(xl);
+	free(a);
+	free(b);
+	free(z);
+	free(piv);
 	return ret;
 }

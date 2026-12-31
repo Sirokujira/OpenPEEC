@@ -1558,6 +1558,25 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "dcsweep")) {
+			// dcsweep = ポート番号 I1 I2 分割数 [周波数] : 直流を振った L-I 曲線
+			if ((p->dsdiv > 0) || (ntoken < 6) || (ntoken > 7)) err = 1;
+			else {
+				p->dsport = nodeid(strkey, token[2], &err) - 1;
+				p->dsi[0] = num(strkey, token[3], &err);
+				p->dsi[1] = num(strkey, token[4], &err);
+				p->dsdiv  = count(strkey, token[5], &err);
+				if (ntoken > 6) {
+					p->dsfreq = num(strkey, token[6], &err);
+					if (!(p->dsfreq > 0)) err = 1;
+				}
+				if ((p->dsi[0] == p->dsi[1]) || (p->dsdiv < 1) || (p->dsdiv > 1000)) err = 1;
+			}
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "satcells")) {
 			// satcells = n : 場所ごとの飽和。厚さ・軸の方向の層の数
 			p->satn = (ntoken == 3) ? count(strkey, token[2], &err) : 0;
@@ -2042,6 +2061,14 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		printf("%s\n", (p->ndc > 0) ? "*** dcbias requires bsat or bhcurve" : "*** bsat / bhcurve requires dcbias");
 		return 1;
 	}
+	if (p->dsdiv > 0) {
+		int k = 0;
+		while ((k < p->ndc) && (p->dc[k].port != p->dsport)) k++;
+		if (k >= p->ndc) {
+			printf("*** dcsweep requires dcbias for port %d\n", p->dsport + 1);
+			return 1;
+		}
+	}
 	if ((p->satn > 0) && ((p->ndc <= 0) || (p->npw > 0) || (p->ffnth > 0) || (p->nnf > 0))) {
 		printf("%s\n", (p->ndc <= 0) ? "*** satcells requires dcbias" : "*** satcells cannot be used with planewave / farfield / nearfield");
 		return 1;
@@ -2105,8 +2132,9 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		// 透磁率の表は外挿しない (端の丸めは許す)
 		for (int b = 0; b < p->nmbody; b++) {
 			const dbody_t *e = &p->mbody[b];
-			for (int k = 0; (e->nt > 0) && (k < p->nfreq); k++) {
-				const double f = freq_at(p, k);
+			for (int k = 0; (e->nt > 0) && (k <= p->nfreq); k++) {
+				// 最後は dcsweep の周波数
+				const double f = (k < p->nfreq) ? freq_at(p, k) : ((p->dsfreq > 0) ? p->dsfreq : freq_at(p, 0));
 				if ((f >= e->tab[0] * (1 - 1e-9)) && (f <= e->tab[3 * (e->nt - 1)] * (1 + 1e-9))) continue;
 				printf("*** mball / mrod / mprism #%d : %g Hz is outside the permeability table (%g - %g Hz)\n", b + 1, f, e->tab[0], e->tab[3 * (e->nt - 1)]);
 				return 1;
