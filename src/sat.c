@@ -78,6 +78,15 @@ double sat_j(const satc_t *c, double h, double *dj)
 	return (a * u * u * (1 + (2 * t))) + (b * t * t * (3 - (2 * t))) + (da * t * u * u) - (db * t * t * u);
 }
 
+// 直流の |H| [A/m] での損失の倍率 (dcloss) : 点の間は直線、最後の点から先は一定
+double dcl_factor(const dcl_t *c, double h)
+{
+	if (h >= c->h[c->n]) return c->f[c->n];
+	int k = 0;
+	while (h >= c->h[k + 1]) k++;
+	return c->f[k] + ((c->f[k + 1] - c->f[k]) * (h - c->h[k]) / (c->h[k + 1] - c->h[k]));
+}
+
 // χ = J/(μ0 H)
 static double sat_chi(const satc_t *c, double h)
 {

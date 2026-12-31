@@ -337,7 +337,7 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 	const char errfmt2[] = "*** invalid %s data\n";
 	int    cres = 0, ccap = 0, cind = 0, cmut = 0, csrc = 0, cport = 0, cwire = 0, cnode = 0;
 	int    ctl = 0, cexcit = 0, csb = 0, cml = 0;
-	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cmb = 0, cnf = 0, chelix = 0, cstm = 0, ccw = 0, cdc = 0, csat = 0;
+	int    cplate = 0, cpanel = 0, cdiel = 0, cdb = 0, cmb = 0, cnf = 0, chelix = 0, cstm = 0, ccw = 0, cdc = 0, csat = 0, cdcl = 0;
 
 	// initialize (既定値 : キー省略時は従来動作)
 	memset(p, 0, sizeof(peec_t));
@@ -1539,6 +1539,31 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "dcloss")) {
+			// dcloss = 物体番号 H1 F1 H2 F2 ... : 直流の |H| [A/m] での、steinmetz / corewave の損失の倍率 (0 = 全部の物体。原点 (0, 1) は書かない)
+			if ((ntoken < 5) || ((ntoken % 2) == 0) || ((ntoken - 3) / 2 > CW_MAX)) err = 1;
+			else {
+				APPEND(p->dcl, p->ndcl, cdcl, dcl_t);
+				dcl_t *e = &p->dcl[p->ndcl];
+				e->body = nodeid(strkey, token[2], &err);
+				e->n    = (ntoken - 3) / 2;
+				e->h[0] = 0;
+				e->f[0] = 1;
+				for (int i = 1; i <= e->n; i++) {
+					e->h[i] = num(strkey, token[1 + (2 * i)], &err);
+					e->f[i] = num(strkey, token[2 + (2 * i)], &err);
+					if ((e->h[i] <= e->h[i - 1]) || (e->f[i] <= 0)) err = 1;
+				}
+				for (int i = 0; i < p->ndcl; i++) {
+					if (p->dcl[i].body == e->body) err = 1;     // 同じ物体に 2 回
+				}
+				if (!err) p->ndcl++;
+			}
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "dcbias")) {
 			// dcbias = ポート番号 電流[A] : 磁性体の動作点を決める直流
 			if (ntoken != 4) err = 1;
@@ -1982,6 +2007,16 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		printf("%s\n", "*** corewave requires steinmetz");
 		return 1;
 	}
+	if (p->ndcl && (!p->nstm || (p->ndc <= 0))) {
+		printf("%s\n", "*** dcloss requires steinmetz and dcbias");
+		return 1;
+	}
+	for (int i = 0; i < p->ndcl; i++) {
+		if (p->dcl[i].body > p->nmbody) {
+			printf("*** dcloss : body %d does not exist (%d magnetic bodies)\n", p->dcl[i].body, p->nmbody);
+			return 1;
+		}
+	}
 	for (int i = 0; i < p->ncw; i++) {
 		if (p->cw[i].port >= p->nport) {
 			printf("*** corewave : port %d does not exist (%d ports)\n", p->cw[i].port + 1, p->nport);
@@ -2252,6 +2287,7 @@ void peec_free(peec_t *p)
 	free(p->exc);
 	free(p->stm);
 	free(p->cw);
+	free(p->dcl);
 	free(p->dc);
 	free(p->sat);
 	satv_free(p->vsf);

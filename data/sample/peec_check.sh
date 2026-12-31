@@ -7141,6 +7141,68 @@ else
 	printf "%-24s -> NG\n" "dcsweep guard" >&2
 	status=1
 fi
+# (31) 直流重畳による損失の倍率 (dcloss) : 環状の芯 2 個の steinmetz と iGSE の閉形式。satcells では倍率も場所ごと
+for c in '' 'satcells = 1'; do
+	# satcells は半径方向の分割を増やす
+	sed "s/^bsat.*/&\n$c/" "$SRC/dcloss.peec" | if [ -n "$c" ]; then sed 's/2 24 2  1000/2 24 4  1000/'; else cat; fi > "$MR"
+	run mb.peec
+	{ grep -A3 '^=== flux density' "$log" | tail -2 | tr -d '\r' | awk '{print "t", $2, $8, $9}'; tr -d '\r' < "$WORK/core.csv"; } | awk -F '[, ]' -v c="$c" '
+		function ab(x) {return (x < 0) ? -x : x}
+		function pw(x, y) {return exp(y * log(x))}
+		function fac(o, h) {return (o == 2) ? ((h < 300) ? (1 + (0.5 * h / 300)) : 1.5) : ((h < 20) ? (1 + (0.01 * h)) : (h < 60) ? (1.2 + (0.02 * (h - 20))) : (h < 200) ? (2 + ((h - 60) / 70)) : 4)}
+		$1 == "t" {ts[$2] = $3; tg[$2] = $4; next}
+		/^freq/ {ok = ($(NF - 1) == "absHdc[A/m]") && ($NF == "dcfactor") && (NF == 20); next}
+		{s[$2] += $6 * $16; g[$2] += $6 * $18; e = ab($20 - fac($2, $19)); if (!(e <= ef)) ef = e;
+			d = (c == "") ? hr() : (10 / (2 * pi() * sqrt(($3 ^ 2) + ($4 ^ 2)))); e = ab(($19 / d) - 1); if (!(e <= eh)) eh = e; n++}
+		function pi() {return 4 * atan2(1, 1)}
+		function hr() {return 10 * sqrt(log(2) / (2 * pi() * pi() * 3e-4))}
+		END {a = 1.46; b = 2.75; m0 = 4e-7 * pi(); nq = 20000; for (k = 0; k < nq; k++) ca += pw(cos((k + 0.5) * pi() / (2 * nq)), a); ca *= 2 * pi() / nq;
+			ki = 3.2 / (pw(2 * pi(), a - 1) * pw(2, b - a) * ca); wv = ki * pw(2, b) * (pw(0.2, 1 - a) + pw(0.8, 1 - a));
+			for (o = 1; o <= 2; o++) {
+				q = 0; nr = 2000;
+				for (k = 0; k < nr; k++) {
+					r = 0.01 + (0.01 * (k + 0.5) / nr); h = (c == "") ? hr() : (10 / (2 * pi() * r)); x = 999 * m0 * h / 0.4;
+					q += fac(o, h) * pw(m0 * (1 + (999 / ((1 + x) ^ 2))) / (2 * pi() * r), b) * 2 * pi() * r * 0.01 * 0.01 / nr
+				}
+				q *= pw(1e5, a);
+				printf "%.4e body %d steinmetz %s\n%.4e body %d iGSE %s\n", (s[o] / (3.2 * q)) - 1, o, c, (g[o] / (wv * q)) - 1, o, c;
+				printf "%.4e body %d log %s\n", ab((ts[o] / s[o]) - 1) + ab((tg[o] / g[o]) - 1), o, c
+			}
+			printf "%.4e factor %s\n%.4e absHdc (1/5 of the relative error) %s\n", ok ? ef : 1, c, (n > 0) ? eh / 5 : 1, c}'
+done | mbchk "dcloss closed form" 1e-2 16 || status=1
+# 倍率以外の列は dcloss なしと同じ。スレッド数、表の外の警告、不正な入力
+dlbad=0
+sed 's/2 24 2  1000/2 12 2  1000/; s/^corefield = .*/corefield = 3/' "$SRC/dcloss.peec" > "$WORK/dl_s.peec"
+sed '/^dcloss/d' "$WORK/dl_s.peec" > "$MR"
+run mb.peec
+tr -d '\r' < "$WORK/core.csv" > "$WORK/dl_0.csv"
+for n in 1 4; do
+	(cd "$WORK" && cp "$WORK/dl_s.peec" mb.peec && "$PEEC" -n $n mb.peec > cf.out) || dlbad=1
+	cp "$WORK/core.csv" "$WORK/dl_$n.csv"
+	grep -q 'beyond the last point' "$WORK/cf.out" && dlbad=1
+done
+cmp -s "$WORK/dl_1.csv" "$WORK/dl_4.csv" || dlbad=1
+tr -d '\r' < "$WORK/dl_1.csv" | awk -F, -v f="$WORK/dl_0.csv" '{getline l < f; n = split(l, x, ","); if (n != 18) bad = 1; for (k = 1; k <= 18; k++) {if ((NR == 1) || ((k != 16) && (k != 18))) {if ($k != x[k]) bad = 1}
+	else {d = ($k / (x[k] * $20)) - 1; if (!((d < 1e-8) && (d > -1e-8))) bad = 1}}} END {exit (!bad && (NR > 100)) ? 0 : 1}' || dlbad=1
+sed '/^dcloss = 0/d; s/^dcloss = 2.*/dcloss = 2 50 1.5/' "$WORK/dl_s.peec" > "$MR"
+run mb.peec
+grep -q 'body 2 : the DC field (108.2 A/m) is beyond the last point of dcloss (50 A/m)' "$log" || dlbad=1
+tr -d '\r' < "$WORK/core.csv" | awk -F, 'NR > 1 && ($20 + 0) != (($2 == 1) ? 1 : 1.5) {bad = 1} END {exit bad ? 1 : 0}' || dlbad=1
+for v in '1 100' '1 100 2 200' '1 0 1' '1 100 2 50 3' '1 100 0' '1 100 -1' '3 100 2' 'x 100 2' '1 100 x' '1 100 2\ndcloss = 1 100 3' nost nodc; do
+	case $v in
+	nost) sed '/^steinmetz/d; /^corewave/d' "$WORK/dl_s.peec" > "$MR";;
+	nodc) sed '/^dcbias/d; /^bsat/d' "$WORK/dl_s.peec" > "$MR";;
+	*) sed "/^dcloss = 2/d; s/^dcloss = 0.*/dcloss = $v/" "$WORK/dl_s.peec" > "$MR";;
+	esac
+	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && dlbad=1
+	grep -q 'dcloss' "$WORK/cf.out" || dlbad=1
+done
+if [ "$dlbad" = 0 ]; then
+	printf "%-24s -> OK (other columns unchanged, -n 1 = -n 4, 12 invalid inputs rejected)\n" "dcloss guard"
+else
+	printf "%-24s -> NG\n" "dcloss guard" >&2
+	status=1
+fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない
 sed 's/^title/spice = 1\ntitle/; s/^frequency = .*/frequency = 1e3 1e5 1/' "$SRC/mball.peec" > "$WORK/mb_sp.peec"
 spexp "mball spice reimport" "$WORK/mb_sp.peec"
