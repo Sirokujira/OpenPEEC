@@ -16,6 +16,9 @@ sat.c
 空隙のない芯では β = 0、空隙や開いた芯では β > 0 で、どちらも単純な代入より速く、振動しない。
 
 dcsweep = ポート番号 I1 I2 分割数 [周波数] は、1 個のポートの直流を振って 1. から 3. を繰り返し、小信号の L と R を li.csv に書く。
+直流の磁束鎖交数 λ、割線の L、磁気エネルギー W も同じ行に書く。割線の透磁率で線形とした Lp を L_s、直流の枝の電流を i、そのポートだけに 1 A 流したときの電流を i1 として
+  λ = i1・L_s i、割線の L = i1・L_s i1 (ほかのポートの直流が無ければ λ/I)、
+  W = i・L_s i/2 + Σ 体積 (J H/2 - ∫J dH)      (∫i dλ と同じ。線形なら L I²/2。J dH の積分は 0 から H まで)
 */
 
 #include "peec.h"
@@ -78,6 +81,35 @@ double sat_j(const satc_t *c, double h, double *dj)
 	return (a * u * u * (1 + (2 * t))) + (b * t * t * (3 - (2 * t))) + (da * t * u * u) - (db * t * t * u);
 }
 
+// ∫J dH (0 から h まで) [J/m^3]
+double sat_g(const satc_t *c, double h)
+{
+	if (c->n <= 0) {
+		const double a = c->chi0 * MU0 / c->js, x = a * h;
+		// 小さい x では h - ln(1 + x)/a が桁落ちする
+		if (x < 1e-3) return c->js * h * x * (0.5 - (x * ((1.0 / 3) - (x * (0.25 - (0.2 * x))))));
+		return c->js * (h - (log1p(x) / a));
+	}
+	double s = 0;
+	for (int k = 0; k < c->n; k++) {
+		if (h <= c->h[k]) return s;
+		const double w = c->h[k + 1] - c->h[k], t = fmin(1, (h - c->h[k]) / w), t2 = t * t, t3 = t2 * t, t4 = t3 * t;
+		const double b = t3 - (0.5 * t4);
+		s += w * ((c->j[k] * (t - b)) + (c->j[k + 1] * b) + (c->d[k] * w * ((0.5 * t2) - (2 * t3 / 3) + (0.25 * t4))) + (c->d[k + 1] * w * ((0.25 * t4) - (t3 / 3))));
+	}
+	return (h > c->h[c->n]) ? s + (c->j[c->n] * (h - c->h[c->n])) : s;
+}
+
+// 物体 body (0 始まり) の曲線。NULL = 線形
+const satc_t *sat_curve(const peec_t *p, int body)
+{
+	const satc_t *c = NULL;
+	for (int k = 0; k < p->nsat; k++) {
+		if (p->sat[k].body == body + 1) c = &p->sat[k];
+	}
+	return c;
+}
+
 // 直流の |H| [A/m] での損失の倍率 (dcloss) : 点の間は直線、最後の点から先は一定
 double dcl_factor(const dcl_t *c, double h)
 {
@@ -108,7 +140,7 @@ static double sat_cross(const satc_t *c, double al, double be)
 	return 0.5 * (lo + hi);
 }
 
-// 直流の枝の電流 cur [nseg]。0 = 正常
+// 直流の解 cur [nunknown] (枝の電流は &cur[offS])。0 = 正常
 static int dc_current(const peec_t *p, double *cur, FILE *fp_log)
 {
 	const int n = p->nunknown;
@@ -125,7 +157,7 @@ static int dc_current(const peec_t *p, double *cur, FILE *fp_log)
 		printf("%s\n", "*** dcbias : singular matrix at DC (floating node?)");
 		goto done;
 	}
-	for (int j = 0; j < p->nseg; j++) cur[j] = 0;
+	for (int j = 0; j < n; j++) cur[j] = 0;
 	for (int k = 0; k < p->ndc; k++) {
 		const port_t *e = &p->port[p->dc[k].port];
 		mna_rhs_port(p, p->dc[k].port, b);
@@ -137,7 +169,7 @@ static int dc_current(const peec_t *p, double *cur, FILE *fp_log)
 			printf("*** dcbias : port %d has no DC path\n", p->dc[k].port + 1);
 			goto done;
 		}
-		for (int j = 0; j < p->nseg; j++) cur[j] += p->dc[k].amp * b[p->offS + j].r;
+		for (int j = 0; j < n; j++) cur[j] += p->dc[k].amp * b[j].r;
 	}
 	ret = 0;
 done:
@@ -176,9 +208,7 @@ static int bias_at(peec_t *p, const double *cur, double f, FILE *fp_log)
 	}
 	double *h = &chi[nb], *chp = &chi[2 * nb], *hp = &chi[3 * nb], *be = &chi[4 * nb];
 	for (int o = 0; o < nb; o++) {
-		for (int k = 0; k < p->nsat; k++) {
-			if (p->sat[k].body == o + 1) cv[o] = &p->sat[k];
-		}
+		cv[o] = sat_curve(p, o);
 		chi[o] = (cv[o] != NULL) ? cv[o]->chi0 : (msurf_mu0(&p->mbody[o]) - 1);
 		be[o] = 0;
 	}
@@ -216,6 +246,7 @@ static int bias_at(peec_t *p, const double *cur, double f, FILE *fp_log)
 	for (int o = 0; o < nb; o++) {
 		p->mbody[o].hdc = h[o];
 		p->mbody[o].bdc = MU0 * (1 + chi[o]) * h[o];
+		p->mbody[o].chs = chi[o];
 		be[o] = MU0 * chi[o];
 		if (cv[o] != NULL) {
 			double dj;
@@ -257,12 +288,12 @@ done:
 int sat_bias(peec_t *p, FILE *fp_log)
 {
 	if (p->ndc <= 0) return 0;
-	double *cur = (double *)malloc(((size_t)p->nseg + 1) * sizeof(double));
+	double *cur = (double *)malloc(((size_t)p->nunknown + 1) * sizeof(double));
 	if (cur == NULL) {
 		printf("%s\n", "*** memory allocation error (dcbias)");
 		return 1;
 	}
-	const int ret = dc_current(p, cur, fp_log) || bias_at(p, cur, freq_at(p, 0), fp_log);
+	const int ret = dc_current(p, cur, fp_log) || bias_at(p, &cur[p->offS], freq_at(p, 0), fp_log);
 	free(cur);
 	return ret;
 }
@@ -289,7 +320,55 @@ static int zin_at(peec_t *p, double f, d_complex_t *a, d_complex_t *b, int *piv,
 	return 0;
 }
 
-// 直流を振って、動作点ごとの小信号の L と R を li.csv に書く (dcsweep、sat_bias の前に呼ぶ)。
+/*
+磁性体を除いた回路の、直流の解 a と b [nunknown] についての a・L b : 導体の部分インダクタンス、表皮効果の内部インダクタンス (直流の値)、inductor / mutual。
+tline / mtl は、単位長さあたりの L (Z0 と遅延で与えた線路は Z0 x 遅延) の分だけ
+*/
+static double flux_form(const peec_t *p, const double *a, const double *b)
+{
+	const int ns = p->nseg;
+	const d_complex_t *lp = msurf_lp0(p);
+	double s = 0;
+	for (int i = 0; i < p->nind; i++) s += p->ind[i].val * a[p->offL + i] * b[p->offL + i];
+	for (int i = 0; i < p->nmut; i++) {
+		const int l1 = p->mut[i].l1, l2 = p->mut[i].l2;
+		const double m = p->mut[i].k * sqrt(p->ind[l1].val * p->ind[l2].val);
+		s += m * ((a[p->offL + l1] * b[p->offL + l2]) + (a[p->offL + l2] * b[p->offL + l1]));
+	}
+	for (int i = 0; i < p->ntl; i++) {
+		const tline_t *t = &p->tl[i];
+		s += (t->rlgc ? t->l * t->len : t->z0 * t->td) * a[p->offT + (2 * i)] * b[p->offT + (2 * i)];
+	}
+	for (int k = 0; k < p->nml; k++) {
+		const mtl_t *e = &p->ml[k];
+		for (int i = 0; i < e->n; i++) {
+			for (int j = 0; j < e->n; j++) s += e->len * e->l[(i * e->n) + j] * a[e->off + i] * b[e->off + j];
+		}
+	}
+	for (int k = 0; k < ns; k++) {
+		double t = 0;
+		for (int j = 0; j < ns; j++) t += lp[((size_t)k * ns) + j].r * b[p->offS + j];
+		if (p->skin && !p->seg[k].diel) t += zint_seg(&p->seg[k], SAT_FDC).i / (2 * PI * SAT_FDC) * b[p->offS + k];
+		s += a[p->offS + k] * t;
+	}
+	return s;
+}
+
+// 動作点 (bias_at() の後) の磁性体の分。q は msurf_dcq() と同じ、s = Σ 体積 (J H/2 - ∫J dH)。ve [nb] は作業域
+static int core_flux(peec_t *p, const double *cur, const double *c1, int self, double *ve, double q[3], double *s)
+{
+	if (p->vsf != NULL) return satv_dcq(p, cur, c1, self, q, s);
+	*s = 0;
+	if (msurf_dcq(p, cur, c1, self, q, ve)) return 1;
+	for (int o = 0; o < p->nmbody; o++) {
+		const satc_t *c = sat_curve(p, o);
+		const double h = p->mbody[o].hdc;
+		if (c != NULL) *s += ve[o] * ((0.5 * MU0 * p->mbody[o].chs * h * h) - sat_g(c, h));
+	}
+	return 0;
+}
+
+// 直流を振って、動作点ごとの小信号の L と R、直流の磁束鎖交数などを li.csv に書く (dcsweep、sat_bias の前に呼ぶ)。
 // ほかのポートの直流は dcbias のまま。枝の直流は電流について線形なので 2 回だけ解く
 int sat_sweep(peec_t *p, FILE *fp_log)
 {
@@ -298,8 +377,8 @@ int sat_sweep(peec_t *p, FILE *fp_log)
 	const double f = (p->dsfreq > 0) ? p->dsfreq : freq_at(p, 0);
 	int ret = 1;
 	FILE *fp = NULL;
-	double *c0 = (double *)malloc(((size_t)3 * ns + 1) * sizeof(double));
-	double *am = (double *)malloc((size_t)p->ndc * sizeof(double)), *xl = (double *)malloc((size_t)3 * (nd + 1) * sizeof(double));
+	double *c0 = (double *)malloc((((size_t)2 * n) + ns + p->nmbody + 1) * sizeof(double));
+	double *am = (double *)malloc((size_t)p->ndc * sizeof(double)), *xl = (double *)malloc((size_t)6 * (nd + 1) * sizeof(double));
 	d_complex_t *a = (d_complex_t *)malloc((size_t)n * n * sizeof(d_complex_t)), *b = (d_complex_t *)malloc((size_t)n * sizeof(d_complex_t));
 	d_complex_t *z = (d_complex_t *)malloc((size_t)np * sizeof(d_complex_t));
 	int *piv = (int *)malloc((size_t)n * sizeof(int));
@@ -307,7 +386,7 @@ int sat_sweep(peec_t *p, FILE *fp_log)
 		printf("%s\n", "*** memory allocation error (dcsweep)");
 		goto done;
 	}
-	double *c1 = &c0[ns], *cur = &c0[2 * (size_t)ns], *li = &xl[nd + 1], *ri = &xl[2 * (nd + 1)];
+	double *c1 = &c0[n], *cur = &c0[2 * (size_t)n], *ve = &cur[ns], *li = &xl[nd + 1], *ri = &xl[2 * (nd + 1)], *fx = &xl[3 * (nd + 1)], *lc = &xl[4 * (nd + 1)], *wm = &xl[5 * (nd + 1)];
 	for (int k = 0; k < p->ndc; k++) am[k] = p->dc[k].amp;
 	int bad = 0;
 	for (int t = 0; t < 2; t++) {
@@ -316,6 +395,10 @@ int sat_sweep(peec_t *p, FILE *fp_log)
 	}
 	for (int k = 0; k < p->ndc; k++) p->dc[k].amp = am[k];
 	if (bad) goto done;
+	// 磁性体を除いた分は電流の 2 次式
+	const double e00 = flux_form(p, c0, c0), e01 = flux_form(p, c1, c0), e11 = flux_form(p, c1, c1);
+	int oth = 0;
+	for (int k = 0; k < p->ndc; k++) oth = oth || ((p->dc[k].port != p->dsport) && (am[k] != 0));
 	for (int k = 0; k < p->nml; k++) {
 		if (xs_toobig(&p->ml[k], f)) goto done;
 	}
@@ -331,16 +414,18 @@ int sat_sweep(peec_t *p, FILE *fp_log)
 	fprintf(fp, "%s", "I[A]");
 	for (int k = 0; k < np; k++) fprintf(fp, ",L%d[H],R%d[ohm]", k + 1, k + 1);
 	for (int o = 0; o < p->nmbody; o++) fprintf(fp, ",absH%d[A/m],absB%d[T]", o + 1, o + 1);
-	fprintf(fp, "\n");
+	fprintf(fp, ",flux[Wb],Lsec[H],energy[J]\n");
 	fprintf(fp_log, "=== DC sweep of port %d (%d points, f = %.5e Hz) ===\n", p->dsport + 1, nd + 1, f);
-	fprintf(fp_log, "%13s %13s %13s %8s\n", "I[A]", "L[H]", "R[ohm]", "L/L0");
+	fprintf(fp_log, "%13s %13s %13s %8s %13s %13s %13s\n", "I[A]", "L[H]", "R[ohm]", "L/L0", "flux[Wb]", "Lsec[H]", "energy[J]");
 	int k0 = 0;
 	for (int i = 0; i <= nd; i++) {
 		xl[i] = p->dsi[0] + ((p->dsi[1] - p->dsi[0]) * i / nd);
 		// 範囲が 0 をまたぐとき、丸めで 0 からずれた点は 0 とする
 		if (fabs(xl[i]) < 1e-12 * (fabs(p->dsi[0]) + fabs(p->dsi[1]))) xl[i] = 0;
-		for (int j = 0; j < ns; j++) cur[j] = c0[j] + (xl[i] * c1[j]);
-		if (bias_at(p, cur, f, NULL) || zin_at(p, f, a, b, piv, z)) {
+		for (int j = 0; j < ns; j++) cur[j] = c0[p->offS + j] + (xl[i] * c1[p->offS + j]);
+		const int self = oth || (xl[i] == 0);
+		double q[3], s;
+		if (bias_at(p, cur, f, NULL) || zin_at(p, f, a, b, piv, z) || core_flux(p, cur, &c1[p->offS], self, ve, q, &s)) {
 			printf("*** dcsweep : failed at %g A\n", xl[i]);
 			fprintf(fp_log, "*** dcsweep : failed at %g A\n", xl[i]);
 			goto done;
@@ -348,12 +433,15 @@ int sat_sweep(peec_t *p, FILE *fp_log)
 		fprintf(fp, "%.9e", xl[i]);
 		for (int k = 0; k < np; k++) fprintf(fp, ",%.9e,%.9e", z[k].i / (2 * PI * f), z[k].r);
 		for (int o = 0; o < p->nmbody; o++) fprintf(fp, ",%.9e,%.9e", p->mbody[o].hdc, p->mbody[o].bdc);
-		fprintf(fp, "\n");
+		fx[i] = e01 + (xl[i] * e11) + q[1];
+		lc[i] = self ? e11 + q[2] : fx[i] / xl[i];
+		wm[i] = (0.5 * (e00 + (xl[i] * ((2 * e01) + (xl[i] * e11))) + q[0])) + s;
+		fprintf(fp, ",%.9e,%.9e,%.9e\n", fx[i], lc[i], wm[i]);
 		li[i] = z[p->dsport].i / (2 * PI * f);
 		ri[i] = z[p->dsport].r;
 		if (fabs(xl[i]) < fabs(xl[k0])) k0 = i;
 	}
-	for (int i = 0; i <= nd; i++) fprintf(fp_log, "%13.5e %13.5e %13.5e %8.4f\n", xl[i], li[i], ri[i], li[i] / li[k0]);
+	for (int i = 0; i <= nd; i++) fprintf(fp_log, "%13.5e %13.5e %13.5e %8.4f %13.5e %13.5e %13.5e\n", xl[i], li[i], ri[i], li[i] / li[k0], fx[i], lc[i], wm[i]);
 	// L0 (|I| が最小の点の L) から決まった割合だけ下がる電流 : 両側へ順に見て、点の間は直線で補間
 	static const double drop[] = {0.1, 0.2, 0.3, 0.5};
 	fprintf(fp_log, "L0 = %.5e H at I = %.5e A\n", li[k0], xl[k0]);

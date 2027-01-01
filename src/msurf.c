@@ -1268,32 +1268,28 @@ int msurf_dc(peec_t *p, const double *cur, const double *chi, d_complex_t *x)
 }
 
 /*
-枝の実の電流 cur [ns] と、物体ごとの実の χ (> 0) のときの、物体の中の |H| の実効値 h [nb] (体積平均)。
-∫|H|² dV = τ・Nτ/χ² + Σ Q c c (∇Γ と h は直交する)
+枝の実の電流 cur [ns] と、物体ごとの実の χ (> 0) のときの磁化の状態 t [nu]。荷重 g [nu]、穴の循環 c [nh] と、物体ごとの τ・Nτ/χ² を h2 [nb] に返す
 */
-int msurf_hrms(const peec_t *p, const double *cur, const double *chi, double *h)
+static int dc_state(const peec_t *p, const double *cur, const double *chi, double *g, double *c, d_complex_t *t, double *h2)
 {
 	struct msurf_t *m = p->msf;
 	const int nu = m->nu, ns = p->nseg, nb = m->nb, nh = m->h0[nb];
-	double *g = (double *)calloc((size_t)nu + nh + 1, sizeof(double)), *c = (g != NULL) ? &g[nu] : NULL;
-	d_complex_t *t = (d_complex_t *)malloc((size_t)nu * sizeof(d_complex_t));
-	int bad = (g == NULL) || (t == NULL);
-	if (bad) {
-		printf("%s\n", "*** memory allocation error (dcbias)");
-		goto done;
-	}
+	int bad;
+	for (int k = 0; k < nu; k++) g[k] = 0;
+	for (int k = 0; k < nh; k++) c[k] = 0;
 	for (int j = 0; j < ns; j++) {
 		for (int k = 0; k < nu; k++) g[k] += cur[j] * m->g[((size_t)j * nu) + k];
 		for (int k = 0; k < nh; k++) c[k] += cur[j] * m->c[((size_t)k * ns) + j];
 	}
-	for (int o = 0; o < nb; o++) h[o] = 0;
+	for (int o = 0; o < nb; o++) h2[o] = 0;
 	if (m->one) {
-		// 物体は 1 個 (disp_setup())。t = χ (T + χ I)^-1 y、τ・Nτ = t・T t
+		// 物体は 1 個 (disp_setup())。t = χ (T + χ I)^-1 y、τ・Nτ = t・T t。ここでは χ を後で掛ける
 		bad = tri_solve(nu, m->td, m->te, d_complex(chi[0], 0), 1, g, t, m->lu, m->piv);
 		for (int k = 0; !bad && (k < nu); k++) {
-			h[0] += m->td[k] * t[k].r * t[k].r;
-			if (k < nu - 1) h[0] += 2 * m->te[k] * t[k].r * t[k + 1].r;
+			h2[0] += m->td[k] * t[k].r * t[k].r;
+			if (k < nu - 1) h2[0] += 2 * m->te[k] * t[k].r * t[k + 1].r;
 		}
+		for (int k = 0; !bad && (k < nu); k++) t[k] = d_rmul(chi[0], t[k]);
 	}
 	else {
 		for (int k = 0; k < nu; k++) {
@@ -1309,24 +1305,96 @@ int msurf_hrms(const peec_t *p, const double *cur, const double *chi, double *h)
 		for (int k = 0; !bad && (k < nu); k++) {
 			double s = 0;
 			for (int q = 0; q < nu; q++) s += m->n[((size_t)k * nu) + q] * t[q].r;
-			h[m->own[k]] += s * t[k].r / (chi[m->own[k]] * chi[m->own[k]]);
+			h2[m->own[k]] += s * t[k].r / (chi[m->own[k]] * chi[m->own[k]]);
 		}
 	}
 	if (bad) printf("%s\n", "*** dcbias : the surface matrix is singular");
+	return bad;
+}
+
+// 物体 o の穴の循環の界の Σ Q a b
+static double hole_form(const struct msurf_t *m, int o, const double *a, const double *b)
+{
+	const int nh = m->h0[m->nb];
+	double s = 0;
+	for (int k = m->h0[o]; k < m->h0[o + 1]; k++) {
+		for (int l = m->h0[o]; l < m->h0[o + 1]; l++) s += m->qh[((size_t)k * nh) + l] * a[k] * b[l];
+	}
+	return s;
+}
+
+/*
+枝の実の電流 cur [ns] と、物体ごとの実の χ (> 0) のときの、物体の中の |H| の実効値 h [nb] (体積平均)。
+∫|H|² dV = τ・Nτ/χ² + Σ Q c c (∇Γ と h は直交する)
+*/
+int msurf_hrms(const peec_t *p, const double *cur, const double *chi, double *h)
+{
+	struct msurf_t *m = p->msf;
+	const int nu = m->nu, nb = m->nb, nh = m->h0[nb];
+	double *g = (double *)malloc(((size_t)nu + nh + 1) * sizeof(double)), *c = (g != NULL) ? &g[nu] : NULL;
+	d_complex_t *t = (d_complex_t *)malloc((size_t)nu * sizeof(d_complex_t));
+	int bad = (g == NULL) || (t == NULL);
+	if (bad) printf("%s\n", "*** memory allocation error (dcbias)");
+	else bad = dc_state(p, cur, chi, g, c, t, h);
 	for (int o = 0; !bad && (o < nb); o++) {
 		const dbody_t *b = &p->mbody[o];
 		// h の Q は元の形 (円筒) での積分なので、元の形の体積で割る
 		const double vh = (b->ri > 0) ? hole_vol(b) : m->vol[o];
-		double s = 0;
-		for (int k = m->h0[o]; k < m->h0[o + 1]; k++) {
-			for (int l = m->h0[o]; l < m->h0[o + 1]; l++) s += m->qh[((size_t)k * nh) + l] * c[k] * c[l];
-		}
-		h[o] = sqrt(fmax(h[o], 0) / m->vol[o] + (s / vh));
+		h[o] = sqrt(fmax(h[o], 0) / m->vol[o] + (hole_form(m, o, c, c) / vh));
 	}
-done:
 	free(g);
 	free(t);
 	return bad;
+}
+
+/*
+動作点の割線の χ (mbody[].chs) による、磁性体の鎖交磁束 (dcsweep)。枝の直流 cur と c1 [ns] について
+  q = {cur・ΔL cur, c1・ΔL cur, c1・ΔL c1} (q[2] は self のときだけ)
+ve [nb] = ∫|H|² dV/(|H| の実効値)² (エネルギーの体積。q[0] の χ についての微分が μ0 ve H² になる)
+*/
+int msurf_dcq(const peec_t *p, const double *cur, const double *c1, int self, double q[3], double *ve)
+{
+	struct msurf_t *m = p->msf;
+	const int nu = m->nu, nb = m->nb, nh = m->h0[nb];
+	double *g = (double *)malloc((((size_t)2 * (nu + nh)) + (3 * (size_t)nb) + 1) * sizeof(double));
+	d_complex_t *t = (d_complex_t *)malloc((size_t)nu * sizeof(d_complex_t));
+	int bad = (g == NULL) || (t == NULL);
+	if (bad) {
+		printf("%s\n", "*** memory allocation error (dcsweep)");
+		free(g);
+		free(t);
+		return 1;
+	}
+	double *c = &g[nu], *g1 = &c[nh], *cc = &g1[nu], *chi = &cc[nh], *h2 = &chi[nb], *w = &h2[nb];
+	q[0] = q[1] = q[2] = 0;
+	for (int o = 0; o < nb; o++) chi[o] = fmax(p->mbody[o].chs, 1e-12);
+	// 荷重 g は線形。c1 の状態を先に解き、ΔL の対称性で q[1] も cur の状態から求める
+	bad = dc_state(p, c1, chi, g1, cc, t, w);
+	if (self) {
+		for (int k = 0; k < nu; k++) q[2] += g1[k] * t[k].r;
+		for (int o = 0; o < nb; o++) q[2] += chi[o] * hole_form(m, o, cc, cc);
+	}
+	bad = bad || dc_state(p, cur, chi, g, c, t, h2);
+	for (int k = 0; k < nu; k++) {
+		q[0] += g[k] * t[k].r;
+		q[1] += g1[k] * t[k].r;
+	}
+	for (int o = 0; o < nb; o++) {
+		const double s = hole_form(m, o, c, c), h = p->mbody[o].hdc;
+		q[0] += chi[o] * s;
+		q[1] += chi[o] * hole_form(m, o, cc, c);
+		ve[o] = (h > 0) ? (h2[o] + s) / (h * h) : m->vol[o];
+	}
+	for (int k = 0; k < 3; k++) q[k] *= MU0;
+	free(g);
+	free(t);
+	return bad;
+}
+
+// 磁性体が無いときの Lp [nseg x nseg] (分散か直流重畳があるとき)
+const d_complex_t *msurf_lp0(const peec_t *p)
+{
+	return (p->vsf != NULL) ? satv_lp0(p) : p->msf->lp0;
 }
 
 // 分散を持つ磁性体の準備 : v = V、n = N、g (間隔 st)、c、qh はここが引き取る (呼ぶ側は NULL にする)。0 = 正常、1 = メモリ不足、2 = 正定値でない
