@@ -1090,6 +1090,8 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
 - **`dcsweep` の途中の点は、普通の出力に何も残さない** : 分散が無い芯の Lp は 1 回だけ作る (`done`) ので、動作点を変えたら `msurf_reset()` (satv.c は `satv_bias()` の中) で作り直す。
   掃引の後に `sat_bias()` で `dcbias` の点を解き直し、そこでは前の点の解を初期値にしない (`fp_log` が NULL の呼び出しだけが使う) ので、`dcsweep` の有無で `zin.csv` / `sat.csv` / `peec.cir` はビット一致。
   番人は `dcsweep toroid` / `dcsweep vs dcbias` / `dcsweep guard`。
+- **`li.csv` の磁束鎖交数 λ とエネルギー W は割線の透磁率から求め、λ = ∫L dI、W = ∫Σ I dλ を保つ** : W = (Σ I λ)/2 + Σ 体積 (J H/2 − ∫J dH)。物体ごとの μ での体積は `∫|H|² dV/(|H| の実効値)²` (`msurf_dcq()` の ve) を使う。パネルの体積をそのまま使うと、環状の芯で W が λ と食い違う。
+  磁性体が無いときの Lp は `msurf_lp0()` (p->lp は小信号の値に書き換わっている)。番人は `dcsweep flux toroid` / `dcsweep flux vs L`。
 - **直流の磁界 (`dcfield`) は割線の透磁率、`near.csv` は微分透磁率** : 物体ごとの μ では `msurf_dc()` が小信号の行列 (`m->chi` / `m->gam`) を壊すので、その後で必ず `msurf_reset()` と `msurf_freq()` を通す。
   `satcells` の芯の中の B は、その点を含む要素の H + M (発散の無い 1 次式) を使う。面の磁荷の界から求めると、要素の境目の磁荷を拾ってばらつく。`dcsweep` の途中の点では書かない。
   番人は `dcfield sphere (exact)` / `dcfield toroid` / `dcfield vs near` / `dcfield threads/guard`。

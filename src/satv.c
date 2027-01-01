@@ -808,6 +808,67 @@ int satv_freq(peec_t *p, double f)
 	return bad;
 }
 
+const d_complex_t *satv_lp0(const peec_t *p)
+{
+	return p->vsf->lp0;
+}
+
+/*
+動作点での磁性体の鎖交磁束 (dcsweep、satv_bias() の後)。枝の直流 cur と c1 [ns] について
+  q = {cur・ΔL cur, c1・ΔL cur, c1・ΔL c1} (ΔL は割線の χs で線形としたもの。q[2] は self のときだけ)、s = Σ 体積 (J H/2 - ∫J dH)
+鎖交磁束は相反性から μ0 ∫M・(c1 の線の界) dV。self は要素の E を割線の値に書き換える (次の satv_bias() が作り直す)
+*/
+int satv_dcq(peec_t *p, const double *cur, const double *c1, int self, double q[3], double *s)
+{
+	struct satv_t *m = p->vsf;
+	const int n = m->nf, nc = m->nc;
+	double *g = (double *)calloc((size_t)(8 * (size_t)nc) + (2 * (size_t)n), sizeof(double));
+	if (g == NULL) {
+		printf("%s\n", "*** memory allocation error (satcells)");
+		return 1;
+	}
+	double *g1 = &g[4 * (size_t)nc], *b = &g1[4 * (size_t)nc], *x = &b[n];
+	int bad = 0;
+	q[0] = q[1] = q[2] = *s = 0;
+	for (int j = 0; j < p->nseg; j++) {
+		const double *l = &m->g[(size_t)j * 4 * nc];
+		for (int k = 0; k < 4 * nc; k++) {
+			g[k] += cur[j] * l[k];
+			g1[k] += c1[j] * l[k];
+		}
+	}
+	for (int k = 0; k < nc; k++) {
+		vcell_t *e = &m->c[k];
+		const satc_t *cv = sat_curve(p, e->body);
+		double cs, ci;
+		cell_chi(cv, m->chi0[e->body], e->hr, &cs, &ci);
+		q[0] += cs * ddotn(4, &g[4 * k], e->h);
+		q[1] += cs * ddotn(4, &g1[4 * k], e->h);
+		if (cv != NULL) *s += e->vol * ((0.5 * MU0 * cs * e->hr * e->hr) - sat_g(cv, e->hr));
+		if (!self) continue;
+		cell_e(e, cs, cs);
+		for (int l = 0; l < 4; l++) {
+			const double t = e->ex[l][l] * g1[(4 * k) + l];
+			q[2] += t * g1[(4 * k) + l];
+			for (int f = 0; f < 5; f++) b[e->f[f]] += e->fl[f][l] * t;
+		}
+	}
+	if (self) {
+		hessian(m, NULL, 0, m->a);
+		bad = dchol(n, m->a);
+		if (bad) printf("%s\n", "*** satcells : the matrix is singular");
+		else {
+			memcpy(x, b, (size_t)n * sizeof(double));
+			dfsub(n, m->a, x);
+			bsub(n, m->a, x);
+			q[2] -= ddotn(n, b, x);
+		}
+	}
+	for (int k = 0; k < 3; k++) q[k] *= MU0;
+	free(g);
+	return bad;
+}
+
 // 交流の状態 [7 x 要素] : B/μ0 の 3 成分と、H の係数 4 個
 int satv_ncell(const peec_t *p)
 {

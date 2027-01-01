@@ -7101,13 +7101,56 @@ cmp -s "$csv" "$WORK/dw_z.csv" || dwbad=1
 		e = ab($2 - (-40 + (2 * (n - 1)))); if (!(e <= ei)) ei = e}
 	$1 == "d" {q = $2 / 100; x = (1 / sqrt(1 - (q * (g + l0) / g))) - 1; i = x * 0.4 / (999 * m0 * c); printf "%.4e L0 - %s %%\n", (ab($3) / i) - 1, $2; if ($3 < 0) neg++}
 	END {printf "%.4e L(I) / L(0)\n%.4e absH\n%.4e absB (10 times the relative error)\n%.4e currents, negative side\n", el, eh, 10 * eb, ((n == 121) && (neg == 4)) ? ei : 1}' | mbchk "dcsweep toroid" 2e-2 12 || status=1
+# 直流の磁束鎖交数 λ = (L 芯なし + g/(1 + x)) I、割線の L = λ/I、磁気エネルギー ∫I dλ の閉形式 (大きさの目安は芯が線形のときの値)
+tr -d '\r' < "$WORK/li.csv" | awk -F, -v l0="$l0" 'NR == 1 {ok = ($6 == "flux[Wb]") && ($7 == "Lsec[H]") && ($8 == "energy[J]"); next}
+	{pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; g = m0 * 999 * 0.01 * log(2) / (2 * pi); i = ($1 < 0) ? -$1 : $1; a = 999 * m0 * sqrt(log(2) / (2 * pi * pi * 3e-4)) / 0.4;
+		n++; q = l0 + (g / (1 + (a * i))); w = (q * i * i) - (0.5 * l0 * i * i) - (g * ((a * i) - log(1 + (a * i))) / (a * a));
+		e[1] = ($7 - q) / (g + l0); if (i > 0) {e[2] = ($6 - (q * $1)) / ((g + l0) * i); e[3] = ($8 - w) / (0.5 * (g + l0) * i * i)} else {e[2] = $6; e[3] = $8}
+		for (k = 1; k <= 3; k++) {d = (e[k] < 0) ? -e[k] : e[k]; if (!(d <= v[k])) v[k] = d}}
+	END {if (!ok || (n != 121)) print "1 columns"; printf "%.4e Lsec\n%.4e flux\n%.4e energy\n", v[1], v[2], v[3]}' | mbchk "dcsweep flux toroid" 2e-2 3 || status=1
+: > "$WORK/dw_ls.txt"
+# ∫L dI = λ、∫I dλ = W (Simpson)。巻線 2 個、inductor / mutual / tline / mtl / 表皮効果、B-H 曲線の表、satcells の有無。W は 2 つのポートの経路を組み合わせる
+# 物体ごとに 1 つの μ で表の最後まで飽和させると、小信号の L (一様な微分透磁率) は λ の微分と 1 % ほどまで食い違う (刻みによらない) ので、そこだけ 1/20 にして比べる
+for c in '' 'satcells = 1'; do
+	for b in 'bsat = 0.4' 'bhcurve = 1 10 0.012 30 0.03 60 0.045 100 0.055'; do
+		{ grep -E '^(OpenPEEC|title|node|wire)' "$SRC/dcsweep.peec"
+			printf 'node = 11 0.002 0.001 -0.03\nnode = 12 0.002 0.0011 -0.03\nwire = 0.002 0.001 -0.03 0.002 0.001 0.03 1e-4 5.8e7 2\nwire = 0.002 0.001 0.03 -0.05 0.001 0.03 1e-4 5.8e7 1\nwire = -0.05 0.001 0.03 -0.05 0.001 -0.03 1e-4 5.8e7 1\nwire = -0.05 0.001 -0.03 0.002 0.0011 -0.03 1e-4 5.8e7 1\n'
+			printf 'mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 2 12 2 1034.5071300973\n%s\n%s\nskineffect = 1\ninductor = La 2 20 3e-7\ninductor = Lb 12 0 2e-7\ninductor = Lc 20 24 2.5e-7\nmutual = La Lb 0.5\nmutual = La Lc 0.4\ntline = 24 0 21 0 rlgc 0.3 0.1 2.5e-7 0 1e-10\n' "$b" "$c"
+			printf 'mtl = 0.4 0 0 21 22 21 23\nmtl_l = 3e-7 1e-7 2.8e-7\nmtl_c = 1e-10 -2e-11 1e-10\nresistor = 22 0 1e-3\nresistor = 23 0 2e-3\nport = 1 0 50\nport = 11 0 50\nfrequency = 0.1 0.1 0\n'; } > "$WORK/dw_f.peec"
+		# 掃引 : (I1, I2) = (0 〜 20, 0)、(0 〜 20, -8)、(0, 0 〜 -8)、(20, 0 〜 -8)
+		for v in '1 20 0 1 20' '2 20 -8 1 20' '3 0 -8 2 -8' '4 20 -8 2 -8'; do
+			set -- $v
+			{ cat "$WORK/dw_f.peec"; printf 'dcbias = 1 %s\ndcbias = 2 %s\ndcsweep = %s 0 %s 200\nend\n' "$2" "$3" "$4" "$5"; } > "$MR"
+			run mb.peec
+			tr -d '\r' < "$WORK/li.csv" | awk -F, -v s="$1" -v q="$4" 'NR > 1 {print s, $1, $(2 * q), $8, $9, $10, ($6 > 0) ? $7 / $6 : 0}'
+		done > "$WORK/dw_s.txt"
+		awk -v c="$c" -v b="${b%% *}" 'function ab(x) {return (x < 0) ? -x : x}
+			$1 != p {k = 0; p = $1} {k++; f[p, k] = $4; w[p, k] = $6; ls[p, k] = $5; l0[p, k] = $3; h = (k == 1) ? -$2 : (k == 2) ? h + $2 : h; u = ((k == 1) || (k == 201)) ? 1 : (k % 2) ? 2 : 4; sl[p] += u * $3; sw[p] += u * $3 * $2; if (k == 2) d[p] = h}
+			END {for (s = 1; s <= 4; s++) {sl[s] *= d[s] / 3; sw[s] *= d[s] / 3}
+				t = " " c " " b; g = ((c == "") && (b == "bhcurve")) ? 0.05 : 1; for (s = 1; s <= 4; s++) printf "%.4e int L dI, sweep %d%s\n", g * ab(((f[s, 201] - f[s, 1]) / sl[s]) - 1), s, t
+				printf "%.4e energy, one current%s\n", g * ab((w[1, 201] / sw[1]) - 1), t
+				printf "%.4e energy, two currents%s\n", g * ab(((w[2, 201] - w[2, 1]) / (sw[2] - (8 * (f[4, 201] - f[3, 201])))) - 1), t
+				printf "%.4e energy, other path%s\n", ab((w[2, 201] / w[4, 201]) - 1), t
+				printf "%.4e Lsec at I = 0%s\n", ab((ls[1, 1] / l0[1, 1]) - 1), t}' "$WORK/dw_s.txt"
+		# ほかの巻線の直流があるときの割線の L = 割線の透磁率の線形の芯の L (要素ごとの芯では、物体ごとの値との差が形の違いの分だけ)
+		l=$(awk '($1 == 2) && ($2 == 20) {printf "%.10e %.10e", $5, $7 / (16e-7 * atan2(1, 1))}' "$WORK/dw_s.txt")
+		if [ -z "$c" ]; then
+			{ sed "/^bsat/d; /^bhcurve/d; s/1034.5071300973/${l#* }/" "$WORK/dw_f.peec"; echo end; } > "$MR"
+			run mb.peec
+			tr -d '\r' < "$csv" | awk -F, -v l="${l% *}" -v b="${b%% *}" 'NR == 2 {e = (l * 0.8 * atan2(1, 1) / $4) - 1; printf "%.4e Lsec, other winding biased %s\n", (e < 0) ? -e : e, b}'
+			echo "${b%% *} ${l% *}" >> "$WORK/dw_ls.txt"
+		else
+			awk -v l="${l% *}" -v b="${b%% *}" '$1 == b {e = (l / $2) - 1; printf "%.4e Lsec, satcells / one mu (1/100) %s\n", 1e-2 * ((e < 0) ? -e : e), b}' "$WORK/dw_ls.txt"
+		fi
+	done
+done | mbchk "dcsweep flux vs L" 5e-4 36 || status=1
 # 各行 = その電流の dcbias だけの計算 (芯 2 個、損失と分散、もう 1 つの巻線の直流は一定、掃引と別の周波数)。satcells の有無の両方
 for c in '' 'satcells = 1'; do
 	{ printf 'OpenPEEC 1 0\ntitle = two windings\n'; mbrect 0.001 0.03 0.03 1; mbrect -0.001 -0.03 0.03 3
 		printf 'mrod = 0 0 -0.005 0 0 0.005 0.02 0.01 2 12 2 1000 0.1\nmrod = 0 0 0.01 0 0 0.02 0.02 0.01 2 12 2 501 0 1 lorentz 1e6 500 5e5\nbsat = 0.4\nport = 1 2 50\nport = 3 4 50\nresistor = 1 3 1e6\n%s\n' "$c"; } > "$WORK/dw_b.peec"
 	{ cat "$WORK/dw_b.peec"; printf 'dcbias = 1 7\ndcbias = 2 15\ndcsweep = 1 60 -30 3 2e6\nfrequency = 1e5 1e5 0\nend\n'; } > "$MR"
 	run mb.peec
-	tr -d '\r' < "$WORK/li.csv" | sed '1d; s/,/ /g' > "$WORK/dw_l.txt"
+	tr -d '\r' < "$WORK/li.csv" | cut -d, -f1-9 | sed '1d; s/,/ /g' > "$WORK/dw_l.txt"
 	for i in 60 30 0 -30; do
 		{ cat "$WORK/dw_b.peec"; printf 'dcbias = 1 %s\ndcbias = 2 15\nfrequency = 2e6 2e6 0\nend\n' "$i"; } > "$MR"
 		run mb.peec

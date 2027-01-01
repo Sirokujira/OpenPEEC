@@ -242,6 +242,7 @@ typedef struct {
 	double *tab;                  // [3 nt] f [Hz], μ', μ''
 	double satk;                  // 直流重畳 : μ - 1 を縮める比 (0 = 直流重畳なし)
 	double hdc, bdc;              // 直流の動作点 : |H| [A/m] と |B| [T] の実効値
+	double chs;                   // 直流の動作点の割線の χ = B/(μ0 H) - 1 (物体ごとに 1 つの μ のとき)
 	// 多角形の押し出し (c1, c2 = 端面の外接長方形の中心、r = 外接円の半径。prism_check() が決める)
 	double ax[3][3], thick, h;    // 面内の軸 u, v と押し出しの向き (単位ベクトル)、厚さ、パネルの目標の辺長
 	int    npoly;
@@ -679,6 +680,8 @@ d_complex_t msurf_mu(const dbody_t *b, double f);
 double msurf_mu0(const dbody_t *b);
 int  msurf_hrms(const peec_t *p, const double *cur, const double *chi, double *h);
 int  msurf_disp(const peec_t *p);
+int  msurf_dcq(const peec_t *p, const double *cur, const double *c1, int self, double q[3], double *ve);
+const d_complex_t *msurf_lp0(const peec_t *p);
 int  msurf_field(const peec_t *p);
 int  msurf_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b);
 int  msurf_dc(peec_t *p, const double *cur, const double *chi, d_complex_t *x);
@@ -693,6 +696,8 @@ int    sat_setup(satc_t *c, double mur);
 int    sat_bias(peec_t *p, FILE *fp_log);
 int    sat_sweep(peec_t *p, FILE *fp_log);
 double sat_j(const satc_t *c, double h, double *dj);
+double sat_g(const satc_t *c, double h);
+const satc_t *sat_curve(const peec_t *p, int body);
 double dcl_factor(const dcl_t *c, double h);
 
 // satv.c
@@ -700,6 +705,8 @@ int    satv_setup(peec_t *p, FILE *fp_log);
 int    satv_bias(peec_t *p, const double *cur, const satc_t **cv, double f, FILE *fp_log);
 int    satv_freq(peec_t *p, double f);
 int    satv_ncell(const peec_t *p);
+int    satv_dcq(peec_t *p, const double *cur, const double *c1, int self, double q[3], double *s);
+const d_complex_t *satv_lp0(const peec_t *p);
 #define SATV_NST 8                    // satv_state() の要素 1 個の状態の数
 int    satv_state(const peec_t *p, const d_complex_t *cur, const pw_wave_t *w, int nw, double kw, d_complex_t *x);
 int    satv_rhs(const peec_t *p, double f, const pw_wave_t *w, int nw, double kw, d_complex_t *b);
