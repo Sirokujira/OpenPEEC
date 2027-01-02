@@ -1092,6 +1092,7 @@ msurf.c は源の界を H_j = ∇g_j + c_j h (+ w) と分け、ΔLp_ij = μ0 [g_
   番人は `dcsweep toroid` / `dcsweep vs dcbias` / `dcsweep guard`。
 - **`li.csv` の磁束鎖交数 λ とエネルギー W は割線の透磁率から求め、λ = ∫L dI、W = ∫Σ I dλ を保つ** : W = (Σ I λ)/2 + Σ 体積 (J H/2 − ∫J dH)。物体ごとの μ での体積は `∫|H|² dV/(|H| の実効値)²` (`msurf_dcq()` の ve) を使う。パネルの体積をそのまま使うと、環状の芯で W が λ と食い違う。
   磁性体が無いときの Lp は `msurf_lp0()` (p->lp は小信号の値に書き換わっている)。番人は `dcsweep flux toroid` / `dcsweep flux vs L`。
+  `dcspice` の `li.cir` はこの λ を使う。磁束の基準は I = 0 (ほかの巻線の直流による分を引く)、奇関数として逆の側を作るのは、ほかのポートに直流が無いときだけ。番人は `dcspice toroid` / `dcspice vs li.csv`。
 - **直流の磁界 (`dcfield`) は割線の透磁率、`near.csv` は微分透磁率** : 物体ごとの μ では `msurf_dc()` が小信号の行列 (`m->chi` / `m->gam`) を壊すので、その後で必ず `msurf_reset()` と `msurf_freq()` を通す。
   `satcells` の芯の中の B は、その点を含む要素の H + M (発散の無い 1 次式) を使う。面の磁荷の界から求めると、要素の境目の磁荷を拾ってばらつく。`dcsweep` の途中の点では書かない。
   番人は `dcfield sphere (exact)` / `dcfield toroid` / `dcfield vs near` / `dcfield threads/guard`。

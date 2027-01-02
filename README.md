@@ -497,6 +497,10 @@ same portability rules, no external numerical libraries.
   `inductor` / `mutual`、`skineffect = 1` の導体の内部インダクタンス (直流の値)、`tline` / `mtl` の単位長さあたりの L (導体の内部の分は除く) も含みます。
   `bhcurve` の初めの傾きと μr が違うと、小信号の L だけが μr に合わせて縮尺されるので、dλ/dI と食い違います (傾きを μr に合わせてください)。
   物体ごとに 1 つの μ の計算では、芯の中の磁界の分布が変わる分だけ dλ/dI と小信号の L が違います (検証の例で 2e-4、`bhcurve` の最後の点を超えて飽和させた例で 7e-3)。`satcells` ではこの差は出ません。
+- `dcspice = 1` で、`dcsweep` の λ(I) を飽和するインダクタの SPICE サブサーキット `li.cir` に書きます (例 `dcspice.peec`)。回路の側では `.include li.cir` と `X1 n1 n2 PEECLSAT` で使い、電源のリップル電流などを過渡解析できます。
+  中身は直流の抵抗 Rs と、端子電圧を積分した磁束 (容量 Cf) から電流を決める電流源 (B 素子) です。関数は `abs()` だけなので、B 素子のある SPICE なら読めるはずです。動作を確かめたのは ngspice 42 です。
+  表の点の間は直線なので、L は区間ごとに一定です。誤差の目安を `peec.log` に書き、最大電流の 0.5 % を超えると警告します。表の外は端の直線の延長で、飽和が進む分は入らないので、使う電流より広い範囲を振ってください。
+  ほかのポートに直流が無ければ、片側だけ振っても逆向きの電流の分は対称に作ります。ほかのポートの直流は一定とみなすので、巻線どうしの結合は入りません。表皮効果、芯の損失、ヒステリシス、寄生容量も入りません。
 - 誘電体 (`dielectric`) の単位は直交直方体です。ほかの形は、接する面の格子を揃えたブリックを並べて階段状に
   組んでください (接する面の節点は共有され、1 個のブリックと同じになります。曲面は `dball` / `drod` で
   そのまま扱えます)。損失は一定 tanδ または
@@ -523,7 +527,7 @@ same portability rules, no external numerical libraries.
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 
-# 検証 (解析解・文献値と比較、569 判定。許容は判定ごとに 1e-12 〜 3%)
+# 検証 (解析解・文献値と比較、572 判定。許容は判定ごとに 1e-12 〜 3%)
 # 実行ファイルは相対パスでもよい (スクリプトが絶対パスに直す)
 sh data/sample/peec_check.sh bin/peec /tmp/peec-check
 
@@ -623,6 +627,7 @@ peec [-n <threads>] input.peec
 | `sat.csv` | 場所ごとの飽和の動作点 (`body,x[m],y[m],z[m],dV[m^3],Bx[T],By[T],Bz[T],absH[A/m],absB[T],mu_secant,mu_incr`。1 行 = 要素 1 個、`satcells` 指定時のみ。Bx 〜 Bz は要素の平均、`absH` / `absB` は要素の中の実効値) |
 | `bdc.csv` | 直流の磁束密度 (`x[m],y[m],z[m],Bx[T],By[T],Bz[T],absB[T]`。1 行 = `nearfield` の点 1 個、`dcfield = 1` 指定時のみ) |
 | `li.csv` | L-I 曲線 (`I[A],L1[H],R1[ohm],...,absH1[A/m],absB1[T],...,flux[Wb],Lsec[H],energy[J]`。L と R はポートごとの Zin から (ほかのポートは開放)、absH / absB は磁性体ごとの直流の |H| と |B| の実効値、flux / Lsec は振ったポートの直流の磁束鎖交数と割線の L、energy は回路全体の磁気エネルギー、`dcsweep` 指定時のみ) |
+| `li.cir` | 飽和するインダクタの SPICE サブサーキット (`PEECLSAT p n`、λ(I) の折れ線と直流の抵抗、`dcspice = 1` 指定時のみ) |
 | `core.csv` | 磁性体の中の磁束密度と損失の密度 (`frequency[Hz],body,x[m],y[m],z[m],dV[m^3],Bx_real[T],...,absB[T],loss[W/m^3]`。1 行 = 体積要素 1 個、`corefield` 指定時のみ。`steinmetz` 指定時は `peakB[T],steinmetz[W/m^3]`、`corewave` 指定時はさらに `Bpp[T],igse[W/m^3]`、`dcloss` 指定時は `absHdc[A/m],dcfactor` (直流の \|H\| と、損失に掛けた倍率) が増える) |
 | `pw.csv` | 平面波入射の端子電圧・実効長・利用可能電力 (`planewave` 指定時のみ) |
 | `tran.csv` | 過渡波形 (励振 / S 行列の時間応答 / 誘起電圧、`transient` 指定時のみ) |
@@ -744,6 +749,7 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `dcfield` | `dcfield = 0/1` | `nearfield` の点での、`dcbias` の直流による B を `bdc.csv` に書く。`dcbias` と `nearfield` が必要。省略時は無効 |
 | `dcloss` | `dcloss = 物体番号 H1 F1 H2 F2 ...` | 直流重畳による芯の損失の倍率。直流の \|H\| [A/m] (昇順、1 〜 48 点) と、直流が無いときに対する損失の比。H = 0 の 1 倍は書かない。間は直線、最後の点から先は一定 (超えると警告)。物体番号 0 は全部の物体 (物体を指定した行が優先)。`steinmetz` と `dcbias` が必要。`core.csv` に 2 列増える |
 | `dcsweep` | `dcsweep = ポート番号 I1 I2 分割数 [周波数]` | そのポートの直流を I1 から I2 [A] まで等分に振り、動作点ごとの小信号の L と R、直流の磁束鎖交数・割線の L・磁気エネルギーを `li.csv` に書く (分割数 1 〜 1000、点の数は分割数 + 1)。周波数 [Hz] の省略時は掃引の最初の周波数。そのポートの `dcbias` が必要 (普通の出力はその値の動作点)。1 回だけ書ける |
+| `dcspice` | `dcspice = 0/1` | `dcsweep` の λ(I) を SPICE のサブサーキット `li.cir` に書く。`dcsweep` が必要。ほかのポートに 0 でない直流があるときは、`dcsweep` の範囲に 0 A を含めること。省略時は無効 |
 | `corewave` | `corewave = ポート番号 t1 i1 t2 i2 ...` | 三角波など正弦波でない電流での芯の損失を iGSE (改良一般化 Steinmetz 方程式) で求める (`steinmetz` の係数を使う)。電流 [A] の 1 周期の折れ線で、t は周期に対する割合 (0 以上 1 未満、昇順、2 〜 48 点)、最後の点から次の周期の最初の点へ直線でつながる。周期は 1 / 周波数。巻線ごとに 1 行 (書かないポートは 0 A)。`excitation` とは独立。`core.csv` に 2 列、ログの表に 1 列増える。省略時は無効 |
 | `planewave` | `planewave = θ φ 偏波 振幅 [位相deg]` | 平面波入射 (外部界励振)。(θ, φ) は**到来方向**、偏波 1 = θ / 2 = φ、振幅 [V/m]。複数行 (8 行まで) で同時入射 (重ね合わせ)。leff と RCS は 1 行目の振幅で規格化 |
 | `transient` | `transient = 1 [減衰dB]` | 過渡応答 (掃引の逆フーリエ変換、`tran.csv` 出力)。等間隔・DC の整数倍の掃引が必須。減衰は帯域端でのガウス励振の減衰 (省略時 40 dB) |
@@ -864,6 +870,8 @@ d1..dP、c1..cP、対に入らない単端ポート (番号順) で、例えば 
 | `dcsweep.peec` L-I 曲線 | 環状の芯の閉形式 (アンペールの法則) の L(I)・\|H\|・\|B\| と、L が 10 〜 50 % 下がる電流 (補間の誤差を含めて 1.4e-2 以内) | 2e-2 |
 | `dcsweep.peec` 磁束鎖交数・エネルギー | 環状の芯の λ(I)・割線の L・∫I dλ の閉形式 (芯が線形のときの値に対して 4.1e-3) | 2e-2 |
 | `dcsweep` 積分の整合 | ∫L dI = λ、∫Σ I dλ = W (2 つのポートの経路)、割線の透磁率の線形の芯の L。巻線 2 個と `inductor` / `mutual` / `tline` / `mtl` / 表皮効果、`bsat` と `bhcurve`、`satcells` の有無。実測 3.3e-4 (物体ごとに 1 つの μ で `bhcurve` の表の先まで飽和させた組は 6.6e-3) | 5e-4 (その組は 1e-2) |
+| `dcspice.peec` 飽和するインダクタの SPICE モデル | `li.cir` だけを読んで解いた 1 V の階段応答を、環状の芯の閉形式の λ(I) による v = RI + dλ/dt の解と比較 (最大電流に対して 2.5e-3)。表の点の間の I(λ) (1.8e-2) | 2e-2 |
+| `dcspice` 整合 | 表の点 = `li.csv`、直列抵抗 = 直流の抵抗。掃引の向き、片側だけの範囲、ほかの巻線の直流、`satcells`。実測 2.7e-10 | 1e-8 |
 | `dcsweep.peec` 整合 | 各行 = その電流の `dcbias` だけの計算 (芯 2 個、損失と分散、別の巻線の直流は一定、`satcells` の有無)。実測 1e-10 | 1e-7 |
 | `dcloss.peec` 直流による損失の倍率 | 環状の芯 2 個の `steinmetz` と iGSE の閉形式 (倍率は物体ごと、`satcells` では場所ごとの H から)。実測 6.4e-3 以内 | 1e-2 |
 | 芯の iGSE の損失 (`corewave`) | 環状の芯の閉形式 (デューティ 0.2 の三角波、入れ子のマイナーループ、2 つの巻線に分けた波形)、正弦波で `steinmetz` に戻ること、回る磁界の中の球に一致 (3.2e-3 以内) | 5e-3 |

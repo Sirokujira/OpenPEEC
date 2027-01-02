@@ -7121,6 +7121,7 @@ for c in '' 'satcells = 1'; do
 		for v in '1 20 0 1 20' '2 20 -8 1 20' '3 0 -8 2 -8' '4 20 -8 2 -8'; do
 			set -- $v
 			{ cat "$WORK/dw_f.peec"; printf 'dcbias = 1 %s\ndcbias = 2 %s\ndcsweep = %s 0 %s 200\nend\n' "$2" "$3" "$4" "$5"; } > "$MR"
+			rm -f "$WORK/li.csv"
 			run mb.peec
 			tr -d '\r' < "$WORK/li.csv" | awk -F, -v s="$1" -v q="$4" 'NR > 1 {print s, $1, $(2 * q), $8, $9, $10, ($6 > 0) ? $7 / $6 : 0}'
 		done > "$WORK/dw_s.txt"
@@ -7427,6 +7428,82 @@ if [ "$dfbad" = 0 ]; then
 	printf "%-24s -> OK (other outputs unchanged, -n 1 = -n 4, 4 invalid inputs rejected)\n" "dcfield threads/guard"
 else
 	printf "%-24s -> NG\n" "dcfield threads/guard" >&2
+	status=1
+fi
+# (34) 飽和するインダクタの SPICE モデル (dcspice) : li.cir だけを読み、電流 I(x) (x = 節点 f の電圧) を式のとおりに計算する
+cat > "$WORK/licir.awk" <<'EOF'
+function ab(x) {return (x < 0) ? -x : x}
+function inum(s) {gsub(/[()]/, "", s); return s + 0}
+function cur(x,  k, s) {s = A + (B * x); for (k = 1; k <= nk; k++) s += C[k] * ab(x - X[k]); return s}
+{sub(/\r$/, "")}
+FILENAME ~ /li\.cir$/ {
+	if (/^\.subckt PEECLSAT p n$/) ok++; if (/^\.ends PEECLSAT$/) ok++
+	if ($1 == "Rs") {R = $4 + 0; if ($2 " " $3 == "p a") ok++}
+	if ($1 == "Gf") {if ($0 == "Gf 0 f a n 1") ok++}
+	if ($1 == "Cf") {F = $4 + 0; if ($2 " " $3 == "f 0") ok++}
+	if ($1 == "Bl") {if ($0 !~ /^Bl a n I=\([^()]*\)\+\([^()]*\)\*V\(f\)$/) ok = -99; s = $4; sub(/^I=/, "", s); i = index(s, ")+("); A = inum(substr(s, 1, i)); s = substr(s, i + 2); B = inum(substr(s, 1, index(s, ")")))}
+	if (/^\+/) {if ($0 !~ /^\+\+\([^()]*\)\*abs\(V\(f\)-\([^()]*\)\)$/) ok = -99; s = substr($0, 3); nk++; C[nk] = inum(substr(s, 1, index(s, ")"))); i = index(s, "V(f)-("); X[nk] = inum(substr(s, i + 5))}
+	next
+}
+EOF
+cp "$SRC/dcspice.peec" "$MR"
+run mb.peec
+l0=$(sed '/^mrod/d; /^bsat/d; /^dc/d' "$SRC/dcspice.peec" > "$WORK/ls_0.peec"; cd "$WORK"; "$PEEC" ls_0.peec > /dev/null; tail -1 zin.csv | tr -d '\r' | awk -F, '{printf "%.12e", $4 / (8e5 * atan2(1, 1))}')
+# 階段電圧 1 V の応答 (4 次の Runge-Kutta)。e は 1 us 毎 20 us までの、最大電流に対する差
+awk -v l0="$l0" "$(cat "$WORK/licir.awk")"'
+	function lc(i) {return (l0 + (g / (1 + (a * ab(i))))) * i}
+	function ld(i) {return l0 + (g / ((1 + (a * ab(i))) ^ 2))}
+	function di(i) {return (1 - (R * i)) / ld(i)}
+	function dx(x) {return (1 - (R * cur(x))) / F}
+	END {pi = 4 * atan2(1, 1); m0 = 4e-7 * pi; g = m0 * 999 * 0.01 * log(2) / (2 * pi); a = 999 * m0 * sqrt(log(2) / (2 * pi * pi * 3e-4)) / 0.4; h = 5e-8; i = x = 0; m = 1 / R
+		for (n = 1; n <= 400; n++) {
+			k1 = di(i); k2 = di(i + (0.5 * h * k1)); k3 = di(i + (0.5 * h * k2)); k4 = di(i + (h * k3)); i += h * (k1 + (2 * k2) + (2 * k3) + k4) / 6
+			k1 = dx(x); k2 = dx(x + (0.5 * h * k1)); k3 = dx(x + (0.5 * h * k2)); k4 = dx(x + (h * k3)); x += h * (k1 + (2 * k2) + (2 * k3) + k4) / 6
+			d = ab(cur(x) - i) / m; if (!(d <= e)) e = d
+			if (n == 200) printf "%.4e I(10 us) = %.4f A\n", ab((cur(x) / i) - 1), i
+		}
+		printf "%.4e step response\n", ((ok == 5) && (nk == 119)) ? e : 1
+		for (i = -57.5; i < 100; i += 5) {d = ab(cur(lc(i) / F) - i) / 60; if ((i < 60) && !(d <= q)) q = d; if ((i > 60) && !(d <= u)) u = d}
+		printf "%.4e I(flux)\n%.4e beyond the table, to 100 A (1/10)\n", q, u / 10}' "$WORK/li.cir" | mbchk "dcspice toroid" 2e-2 4 || status=1
+# 表の点と一致、傾き = 小信号の L、Rs = 直流の抵抗。掃引の向き、負の側だけ、0 をまたぐ範囲、2 つ目の巻線の直流 (奇関数でない)、satcells
+for v in '1 0 60 60|0' '1 60 0 60|0' '1 -60 0 60|0' '1 -20 60 80|0' '1 60 15 45|0' '1 -40 60 100|7' '1 50 -50 100|-7|satcells = 1'; do
+	o=${v#*|}; b=${o%%|*}; c=
+	[ "$o" = "$b" ] || c=${o#*|}
+	{ sed '/^frequency/d; /^dcsweep/d; /^end/d' "$SRC/dcspice.peec"; printf 'node = 11 0.002 0.001 -0.03\nnode = 12 0.002 0.0011 -0.03\nwire = 0.002 0.001 -0.03 0.002 0.001 0.03 1e-4 5.8e7 2\nwire = 0.002 0.001 0.03 -0.05 0.001 0.03 1e-4 5.8e7 1\nwire = -0.05 0.001 0.03 -0.05 0.001 -0.03 1e-4 5.8e7 1\nwire = -0.05 0.001 -0.03 0.002 0.0011 -0.03 1e-4 5.8e7 1\nresistor = 1 11 1e6\nport = 11 12 50\ndcbias = 2 %s\ndcsweep = %s\n%s\nfrequency = 1e5 1e5 0\nend\n' "$b" "${v%%|*}" "$c"; } > "$MR"
+	rm -f "$WORK/li.csv" "$WORK/li.cir"
+	run mb.peec
+	tr -d '\r' < "$WORK/li.csv" | sed '1d; s/,/ /g' > "$WORK/ls_t.txt"
+	awk -v t="$v" "$(cat "$WORK/licir.awk")"'
+		{n++; I[n] = $1; L[n] = $2; Q[n] = $8; r = $3; if ($1 == 0) q0 = $8; if (ab($1) > im) im = ab($1)}
+		END {for (k = 1; k <= n; k++) {x = (Q[k] - q0) / F; d = ab(cur(x) - I[k]) / im; if (!(d <= e)) e = d
+				if ((k > 1) && (k < n)) {y = (Q[k - 1] - q0) / F; z = (Q[k + 1] - q0) / F; s = ((cur((x + z) / 2) - cur((x + y) / 2)) * L[k] / (F * (z - y) / 2)) - 1; w += s; nw++}}
+			printf "%.4e table %s\n%.4e mean slope x L - 1 (1/1e6) %s\n%.4e Rs %s\n", (ok == 5) ? e : 1, t, 1e-6 * ab(w / nw), t, ab((R / r) - 1), t}' "$WORK/li.cir" "$WORK/ls_t.txt"
+done | mbchk "dcspice vs li.csv" 1e-8 21 || status=1
+# ほかの出力を変えない。スレッド数によらない。不正な入力は拒否
+lsbad=0
+cp "$SRC/dcspice.peec" "$MR"
+for n in 1 4; do
+	(cd "$WORK" && "$PEEC" -n $n mb.peec > /dev/null) || lsbad=1
+	cp "$WORK/li.cir" "$WORK/ls_$n.cir"
+done
+cmp -s "$WORK/ls_1.cir" "$WORK/ls_4.cir" || lsbad=1
+cp "$WORK/li.csv" "$WORK/ls_li.csv"
+cp "$csv" "$WORK/ls_z.csv"
+sed '/^dcspice/d' "$SRC/dcspice.peec" > "$MR"
+rm -f "$WORK/li.cir"
+run mb.peec
+[ ! -e "$WORK/li.cir" ] || lsbad=1
+cmp -s "$WORK/li.csv" "$WORK/ls_li.csv" || lsbad=1
+cmp -s "$csv" "$WORK/ls_z.csv" || lsbad=1
+for v in 's/^dcspice = .*/dcspice = 2/' 's/^dcspice = .*/dcspice = 1 1/' '/^dcsweep/d' 's/^dcsweep = .*/dcsweep = 1 5 60 55/; s/^port = .*/port = 1 2 50\nport = 2 1 50\ndcbias = 2 3/'; do
+	sed "$v" "$SRC/dcspice.peec" > "$MR"
+	(cd "$WORK" && "$PEEC" -n 1 mb.peec > cf.out 2>&1) && lsbad=1
+	grep -q 'dcspice' "$WORK/cf.out" || lsbad=1
+done
+if [ "$lsbad" = 0 ]; then
+	printf "%-24s -> OK (other outputs unchanged, -n 1 = -n 4, 4 invalid inputs rejected)\n" "dcspice threads/guard"
+else
+	printf "%-24s -> NG\n" "dcspice threads/guard" >&2
 	status=1
 fi
 # SPICE の読み戻し、μr = 1 は磁性体なしとビット一致、スレッド数によらない

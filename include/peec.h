@@ -31,6 +31,7 @@ OpenPEEC : 準静的 PEEC (部分要素等価回路) 回路ソルバー
 #define FN_CORE "core.csv"
 #define FN_SAT  "sat.csv"
 #define FN_LI   "li.csv"
+#define FN_LICIR "li.cir"
 #define FN_BDC  "bdc.csv"
 #define FN_MM "mixed.csv"
 #define FN_FARPW "farpw.csv"
@@ -476,6 +477,7 @@ typedef struct {
 	int    satn;                  // satcells : 場所ごとの飽和の、厚さ方向の層の数 (0 = 物体ごとに 1 つの μ)
 	int    dsport, dsdiv;         // dcsweep : 直流を振るポート (0 始まり) と分割数 (0 で無効)
 	double dsi[2], dsfreq;          // dcsweep : 電流の範囲 [A] と周波数 [Hz] (0 = 掃引の最初)
+	int    dcspice;               // dcspice = 1 : λ(I) を非線形インダクタの SPICE サブサーキットに書く (li.cir)
 	int    dcfield;               // dcfield = 1 : nearfield の点の直流の B (bdc.csv)
 	struct satv_t *vsf;           // その要素 (satv_setup)
 	int    nsat;                  // 飽和の曲線の数

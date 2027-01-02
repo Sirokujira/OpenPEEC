@@ -246,6 +246,10 @@ int main(int argc, char *argv[])
 		strcat(str, ", ");
 		strcat(str, FN_BDC);
 	}
+	if (peec.dcspice) {
+		strcat(str, ", ");
+		strcat(str, FN_LICIR);
+	}
 	if (peec.dsdiv > 0) {
 		strcat(str, ", ");
 		strcat(str, FN_LI);
