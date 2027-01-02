@@ -1,0 +1,22 @@
+OpenPEEC 1 0
+# 飽和するインダクタの SPICE モデル (dcspice = 1 → li.cir) : 空隙の無い環状の芯を 1 回貫く線 (dcsweep.peec と同じ形) の λ(I) を 0 -> 60 A で求め、非線形インダクタのサブサーキットに書く
+#
+# 判定 (peec_check.sh の "dcspice ...") : li.cir だけを読んで
+#   (1) toroid : 1 V の階段電圧を加えたときの電流の立ち上がり (途中で飽和して急に増える) を、閉形式 λ(I) = (L(芯なし) + μ0 (μr - 1) h ln(b/a) / (2π) / (1 + x)) I、
+#       x = (μr - 1) μ0 |H|/Bs (|H| = |I| sqrt(ln(b/a) / (2 π^2 (b^2 - a^2)))) による v = R I + dλ/dt の解と比べる
+#   (2) vs li.csv : 表の各点の λ と I、傾き = 小信号の L、直列抵抗 = 直流の抵抗
+title = toroid, saturable inductor for SPICE
+node = 1 0 0 -0.02
+node = 2 1e-6 0 -0.02
+wire = 0 0 -0.02  0 0 0.02  1e-4 5.8e7 1
+wire = 0 0 0.02  0.04 0 0.02  1e-4 5.8e7 1
+wire = 0.04 0 0.02  0.04 0 -0.02  1e-4 5.8e7 1
+wire = 0.04 0 -0.02  1e-6 0 -0.02  1e-4 5.8e7 1
+mrod = 0 0 -0.005  0 0 0.005  0.02 0.01  2 24 2  1000
+bsat = 0.4
+dcbias = 1 0
+dcsweep = 1 0 60 60
+dcspice = 1
+port = 1 2 50
+frequency = 1e5 1e5 0
+end

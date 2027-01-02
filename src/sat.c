@@ -19,6 +19,9 @@ dcsweep = ポート番号 I1 I2 分割数 [周波数] は、1 個のポートの
 直流の磁束鎖交数 λ、割線の L、磁気エネルギー W も同じ行に書く。割線の透磁率で線形とした Lp を L_s、直流の枝の電流を i、そのポートだけに 1 A 流したときの電流を i1 として
   λ = i1・L_s i、割線の L = i1・L_s i1 (ほかのポートの直流が無ければ λ/I)、
   W = i・L_s i/2 + Σ 体積 (J H/2 - ∫J dH)      (∫i dλ と同じ。線形なら L I²/2。J dH の積分は 0 から H まで)
+
+dcspice = 1 なら λ(I) を SPICE の非線形インダクタのサブサーキット li.cir に書く。直流の抵抗 Rs と直列に、電流源 I(λ) を置き、λ は端子電圧を容量 Cf で積分して作る
+(Cf = 最大の λ とするので、節点 f の電圧は λ/最大の λ)。I(λ) は表の点を結ぶ折れ線で、どの SPICE でも読めるように a + b x + Σ c |x - x_k| と書く
 */
 
 #include "peec.h"
@@ -368,6 +371,110 @@ static int core_flux(peec_t *p, const double *cur, const double *c1, int self, d
 	return 0;
 }
 
+// λ(I) の表 (xl、fx [nd + 1]) を非線形インダクタのサブサーキットに書く (dcspice)。rdc = ポートの直流の抵抗、oth = ほかのポートに直流がある
+static int li_spice(const peec_t *p, int nd, const double *xl, const double *fx, double rdc, int oth, FILE *fp_log)
+{
+	int m = 0, ret = 1;
+	FILE *fp = NULL;
+	double *ci = (double *)malloc((size_t)4 * (nd + 2) * sizeof(double));
+	if (ci == NULL) {
+		printf("%s\n", "*** memory allocation error (dcspice)");
+		return 1;
+	}
+	double *cf = &ci[2 * (nd + 2)];
+	const int up = (xl[nd] > xl[0]);
+	if (oth) {
+		// そのまま (電流の昇順)。I = 0 の λ を引く
+		for (int i = 0; i <= nd; i++) {
+			ci[m] = xl[up ? i : nd - i];
+			cf[m++] = fx[up ? i : nd - i];
+		}
+		int k = 0;
+		while ((k < m - 2) && (ci[k + 1] < 0)) k++;
+		const double f0 = cf[k] - (ci[k] * (cf[k + 1] - cf[k]) / (ci[k + 1] - ci[k]));
+		for (int i = 0; i < m; i++) cf[i] -= f0;
+	}
+	else {
+		// λ は電流の奇関数 : 範囲の広い側の点と原点を、逆の側へ写す
+		const double sg = (fabs(xl[nd]) > fabs(xl[0])) ? ((xl[nd] > 0) ? 1 : -1) : ((xl[0] > 0) ? 1 : -1);
+		const int inc = (sg * (xl[nd] - xl[0]) > 0);
+		int q = 0;
+		for (int i = 0; i <= nd; i++) q += (sg * xl[i] > 0);
+		ci[q] = cf[q] = 0;
+		for (int i = 0; i <= nd; i++) {
+			const int j = inc ? i : nd - i;
+			if (!(sg * xl[j] > 0)) continue;
+			m++;
+			ci[q + m] = sg * xl[j];
+			cf[q + m] = sg * fx[j];
+			ci[q - m] = -ci[q + m];
+			cf[q - m] = -cf[q + m];
+		}
+		m = (2 * q) + 1;
+	}
+	for (int i = 1; i < m; i++) {
+		if (!(cf[i] > cf[i - 1])) {
+			printf("%s\n", "*** dcspice : the flux linkage does not increase with the current");
+			goto done;
+		}
+	}
+	// 折れ線の誤差の目安 : 1 点おきの折れ線が間の点から外れる量の 1/4
+	double er = 0;
+	for (int i = 1; i < m - 1; i++) {
+		er = fmax(er, 0.25 * fabs(ci[i] - ci[i - 1] - ((ci[i + 1] - ci[i - 1]) * (cf[i] - cf[i - 1]) / (cf[i + 1] - cf[i - 1]))));
+	}
+	const double im = fmax(fabs(ci[0]), fabs(ci[m - 1])), fm = fmax(fabs(cf[0]), fabs(cf[m - 1]));
+	er /= im;
+
+	fp = fopen(FN_LICIR, "w");
+	if (fp == NULL) {
+		printf("*** file %s open error.\n", FN_LICIR);
+		goto done;
+	}
+	fprintf(fp, "* OpenPEEC : saturable inductor seen from port %d (flux linkage versus DC current)\n", p->dsport + 1);
+	fprintf(fp, "* %d points, %.6g A to %.6g A, straight lines between the points and beyond both ends\n", m, ci[0], ci[m - 1]);
+	fprintf(fp, "* Rs = DC resistance. No skin effect, core loss or capacitance\n");
+	for (int k = 0; oth && (k < p->ndc); k++) {
+		if (p->dc[k].port != p->dsport) fprintf(fp, "* port %d is held at %.6g A\n", p->dc[k].port + 1, p->dc[k].amp);
+	}
+	fprintf(fp, "* usage : X1 n1 n2 PEECLSAT\n.subckt PEECLSAT p n\n");
+	if (rdc > 0) fprintf(fp, "Rs p a %.12e\n", rdc);
+	else fprintf(fp, "Vs p a 0\n");
+	fprintf(fp, "* V(f) = flux linkage / %.12e Wb\nGf 0 f a n 1\nCf f 0 %.12e IC=0\nRf f 0 1e12\n", fm, fm);
+	// 傾き s_k の折れ線 : b = (最初 + 最後の傾き)/2、c_k = (s_k - s_(k-1))/2
+	double s0 = 0, sa = 0, sb = 0, a;
+	for (int i = 0; i < m - 1; i++) {
+		const double s = (ci[i + 1] - ci[i]) * fm / (cf[i + 1] - cf[i]);
+		if (i == 0) sa = s;
+		sb = s;
+	}
+	const double b = 0.5 * (sa + sb);
+	a = ci[0] - (b * cf[0] / fm);
+	for (int i = 0; i < m - 1; i++) {
+		const double s = (ci[i + 1] - ci[i]) * fm / (cf[i + 1] - cf[i]);
+		if (i > 0) a -= 0.5 * (s - s0) * (cf[i] - cf[0]) / fm;
+		s0 = s;
+	}
+	fprintf(fp, "Bl a n I=(%.15e)+(%.15e)*V(f)\n", a, b);
+	for (int i = 0; i < m - 1; i++) {
+		const double s = (ci[i + 1] - ci[i]) * fm / (cf[i + 1] - cf[i]);
+		if (i > 0) fprintf(fp, "++(%.15e)*abs(V(f)-(%.15e))\n", 0.5 * (s - s0), cf[i] / fm);
+		s0 = s;
+	}
+	fprintf(fp, ".ends PEECLSAT\n");
+	fprintf(fp_log, "dcspice : %s, %d points, Rs = %.5e ohm, error of the straight lines about %.1e of the maximum current\n", FN_LICIR, m, rdc, er);
+	if (er > 0.005) {
+		static const char msg[] = "*** warning : dcspice : the table of the flux linkage is coarse (use more points in dcsweep)";
+		printf("%s\n", msg);
+		fprintf(fp_log, "%s\n", msg);
+	}
+	ret = 0;
+done:
+	if (fp != NULL) fclose(fp);
+	free(ci);
+	return ret;
+}
+
 // 直流を振って、動作点ごとの小信号の L と R、直流の磁束鎖交数などを li.csv に書く (dcsweep、sat_bias の前に呼ぶ)。
 // ほかのポートの直流は dcbias のまま。枝の直流は電流について線形なので 2 回だけ解く
 int sat_sweep(peec_t *p, FILE *fp_log)
@@ -453,6 +560,10 @@ int sat_sweep(peec_t *p, FILE *fp_log)
 			if ((i < 0) || (i > nd)) continue;
 			fprintf(fp_log, "L = L0 - %2.0f %% at I = %.5e A\n", 100 * drop[k], xl[i - d] + ((xl[i] - xl[i - d]) * (li[i - d] - lt) / (li[i - d] - li[i])));
 		}
+	}
+	if (p->dcspice) {
+		const int i1 = p->nodemap[p->port[p->dsport].n1], i2 = p->nodemap[p->port[p->dsport].n2];
+		if (li_spice(p, nd, xl, fx, ((i1 < 0) ? 0 : c1[i1]) - ((i2 < 0) ? 0 : c1[i2]), oth, fp_log)) goto done;
 	}
 	ret = 0;
 done:

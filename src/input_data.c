@@ -1602,6 +1602,15 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 				return 1;
 			}
 		}
+		else if (!strcmp(strkey, "dcspice")) {
+			// dcspice = 0/1 : dcsweep の λ(I) を SPICE のサブサーキットに書く
+			p->dcspice = (ntoken == 3) ? nodeid(strkey, token[2], &err) : -1;
+			if ((p->dcspice != 0) && (p->dcspice != 1)) err = 1;
+			if (err) {
+				printf(errfmt2, strkey);
+				return 1;
+			}
+		}
 		else if (!strcmp(strkey, "dcfield")) {
 			// dcfield = 0/1 : nearfield の点の直流の B
 			p->dcfield = (ntoken == 3) ? nodeid(strkey, token[2], &err) : -1;
@@ -2110,6 +2119,17 @@ int input_data(FILE *fp, FILE *fp_log, peec_t *p)
 		while ((k < p->ndc) && (p->dc[k].port != p->dsport)) k++;
 		if (k >= p->ndc) {
 			printf("*** dcsweep requires dcbias for port %d\n", p->dsport + 1);
+			return 1;
+		}
+	}
+	if (p->dcspice && (p->dsdiv <= 0)) {
+		printf("%s\n", "*** dcspice requires dcsweep");
+		return 1;
+	}
+	for (int k = 0; p->dcspice && (k < p->ndc); k++) {
+		// 電流 0 を磁束の基準にする。ほかの巻線の直流があると λ は奇関数でなく、符号の逆の側を作れない
+		if ((p->dc[k].port != p->dsport) && (p->dc[k].amp != 0) && (p->dsi[0] * p->dsi[1] > 0)) {
+			printf("%s\n", "*** dcspice : the range of dcsweep must include 0 A when another port has a DC current");
 			return 1;
 		}
 	}
